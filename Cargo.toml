@@ -2,5 +2,14 @@
 name = "endstone"
 version = "0.1.0"
 edition = "2024"
+description = "A Minecraft: Java Edition server framework built on sandstone"
 
 [dependencies]
+# Use the GitHub version of sandstone. Cargo.lock pins the commit; run `cargo update -p sandstone` to move it.
+sandstone = { git = "https://github.com/dec4234/sandstone" }
+tokio = { version = "1", features = ["full"] }
+log = "0.4"
+simple_logger = "5"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+anyhow = "1"

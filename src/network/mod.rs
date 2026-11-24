@@ -1,0 +1,59 @@
+//! The network layer. Each client connection runs in its own task and talks to the game loop
+//! only through channels. The game loop never touches a socket.
+
+pub mod connection;
+
+use sandstone::protocol::packets::Packet;
+use std::fmt::{Display, Formatter};
+use tokio::sync::mpsc;
+
+/// A unique ID for each connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConnectionId(pub u64);
+
+impl Display for ConnectionId {
+	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+		write!(f, "#{}", self.0)
+	}
+}
+
+/// A message from the game loop to a connection task.
+#[derive(Debug)]
+pub enum Outbound {
+	Packet(Packet),
+	/// Close the connection.
+	Disconnect,
+}
+
+/// A message from a connection task to the game loop.
+#[derive(Debug)]
+pub enum Inbound {
+	/// A client finished login and is now in the PLAY state.
+	Joined { handle: ConnectionHandle },
+	/// A client sent a packet in the PLAY state.
+	Packet { id: ConnectionId, packet: Packet },
+	/// The connection closed.
+	Left { id: ConnectionId },
+}
+
+/// The game loop uses this to send packets to one client.
+#[derive(Debug, Clone)]
+pub struct ConnectionHandle {
+	pub id: ConnectionId,
+	tx: mpsc::UnboundedSender<Outbound>,
+}
+
+impl ConnectionHandle {
+	pub fn new(id: ConnectionId, tx: mpsc::UnboundedSender<Outbound>) -> Self {
+		Self { id, tx }
+	}
+
+	/// Queue a packet. Returns false if the connection is closed.
+	pub fn send(&self, packet: Packet) -> bool {
+		self.tx.send(Outbound::Packet(packet)).is_ok()
+	}
+
+	pub fn disconnect(&self) {
+		let _ = self.tx.send(Outbound::Disconnect);
+	}
+}
