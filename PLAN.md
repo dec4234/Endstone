@@ -13,12 +13,14 @@ the test passes.
 TcpListener (server.rs)
    |  one tokio task for each connection
    v
-connection.rs: handshake -> status OR login -> play_loop
+connection.rs: handshake -> status OR login + configuration -> play_loop
    |  Inbound (mpsc)                ^  Outbound (mpsc, through ConnectionHandle)
    v                                |
 game/mod.rs: Game loop at config.tps (20). It owns all game state (GameContext).
-   |-- plugins (plugin.rs): on_enable, on_tick, on_player_join, on_player_leave, on_packet
-   '-- world (world/mod.rs): ChunkProvider trait, SuperflatProvider
+   |-- game/join.rs: load player data, send Login (play), spawn point, position, chunks
+   |-- plugin/ (PluginManager): on_enable, on_disable, on_tick, on_player_join, on_player_leave, on_packet
+   |-- world/ (Worlds): one World for each dimension (overworld, the_nether, the_end by default)
+   '-- storage/ (LevelStorage): vanilla folder layout, player data files
 ```
 
 Rules for the architecture:
@@ -32,16 +34,29 @@ Files:
 
 | File | Purpose |
 |---|---|
-| `src/main.rs` | Loads config, starts logging, adds plugins, runs the server. |
+| `src/lib.rs` | The core library. Plugin crates and other binaries use it. |
+| `src/main.rs` | The default binary: loads config, starts logging, adds plugins, runs the server. |
 | `src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. |
-| `src/server.rs` | `Server` and `ServerBuilder`. Accept loop and Ctrl+C. |
+| `src/server.rs` | `Server` and `ServerBuilder` (worlds, plugins). Accept loop, Ctrl+C and graceful shutdown. |
 | `src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
 | `src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
-| `src/network/login.rs` | Login and configuration: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
-| `src/game/mod.rs` | `Game` tick loop, `GameContext`, packet dispatch, keep-alive. |
-| `src/game/player.rs` | `Player` state. |
-| `src/plugin.rs` | `Plugin` trait, `EventResult`, example `LoggingPlugin`. |
-| `src/world/mod.rs` | `ChunkProvider` trait, superflat world, spawn chunk sending. |
+| `src/network/login.rs` | LOGIN and CONFIGURATION: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
+| `src/game/mod.rs` | `Game` tick loop, `GameContext`, packet dispatch, movement, keep-alive, autosave. |
+| `src/game/join.rs` | Puts a new player in the world (vanilla `placeNewPlayer`). |
+| `src/game/player.rs` | `Player` state: position, rotation, dimension, game mode, teleport. |
+| `src/game/gamemode.rs` | `GameMode`. |
+| `src/plugin/` | `Plugin` trait, `PluginManager`, built-in plugins. See `docs/plugins.md`. |
+| `src/world/mod.rs` | `World`, `Worlds`, `SpawnPoint`, chunk sending. |
+| `src/world/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
+| `src/world/generator.rs` | `ChunkGenerator` trait, `FlatGenerator`. |
+| `src/storage/` | `LevelStorage` (vanilla 26.x folders), gzip NBT files, `PlayerData`. |
+
+Save folder (`level_name`, default `world/`), the same layout as vanilla 26.x:
+
+```
+world/dimensions/<namespace>/<path>/   one folder for each dimension (region files: step 5)
+world/players/data/<uuid>.dat          player data: Pos, Rotation, Dimension, playerGameType, OnGround
+```
 
 Done when: `cargo run` starts the server, the server list shows the MOTD and player count, a
 client can join a superflat world, and the client stays connected (keep-alive works).
@@ -102,13 +117,18 @@ Done when: a player can fly far in any direction and the world keeps loading wit
 
 ## Step 5: World model and storage
 
-1. Make a `World` type that holds loaded chunks in memory (`HashMap<ChunkPos, Chunk>`), with
+Done: `World` and `Worlds` with one world for each dimension; the three vanilla dimensions are
+loaded by default and all are sent in Login (play). Player data (position, rotation, dimension,
+game mode) is saved at leave, every 6000 ticks and at shutdown, and is used again at join.
+
+1. Make `World` hold loaded chunks in memory (`HashMap<ChunkPos, Chunk>`), with
    `get_block` and `set_block`.
 2. Make `ChunkProvider` (or a new `WorldGenerator` trait) generate chunks that are not loaded.
 3. Add Anvil (region file) read and write. Note: sandstone lists sNBT and Anvil as TODO. Put the
    NBT and region code in sandstone if possible.
 4. Save chunks that changed, at an interval and at shutdown.
-5. Support more than one dimension (overworld, nether, end) as separate `World` values.
+5. Move a player between dimensions with the Respawn packet (`Player::change_dimension`).
+6. Save a `level.dat` with the world spawn point.
 
 Done when: a world from vanilla loads, and a block change stays after a restart.
 
@@ -150,8 +170,8 @@ Done when: Ctrl+C saves the world with no data loss.
 2. Add a scheduler for plugins (run a task after N ticks, or every N ticks).
 3. Give plugins a safe API (`ctx.broadcast`, `ctx.player(id).send_message`) so they do not
    build raw packets.
-4. Think about the plugin model. Compiled-in Rust crates are the simplest. Dynamic loading
-   (WASM, for example `wasmtime`) gives isolation but costs more work.
+4. Plugin model: see the investigation in `docs/plugins.md`. Recommended order: stable typed
+   Rust API, then a Lua host (`mlua`, Luau sandbox), then optional WASM.
 
 Done when: an example plugin (spawn protection, for example) works with only the public API.
 

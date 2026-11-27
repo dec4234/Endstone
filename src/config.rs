@@ -1,5 +1,6 @@
 //! Server configuration, read from a TOML file.
 
+use crate::game::gamemode::GameMode;
 use log::LevelFilter;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -18,6 +19,10 @@ pub struct ServerConfig {
 	pub compression_threshold: Option<i32>,
 	pub view_distance: i32,
 	pub simulation_distance: i32,
+	/// The save folder (vanilla: `level-name`).
+	pub level_name: String,
+	/// The game mode of new players (vanilla: `gamemode`).
+	pub default_gamemode: GameMode,
 	/// Server ticks per second. Vanilla uses 20.
 	pub tps: u32,
 	/// One of: error, warn, info, debug, trace.
@@ -41,6 +46,8 @@ impl Default for ServerConfig {
 			compression_threshold: Some(256),
 			view_distance: 10,
 			simulation_distance: 10,
+			level_name: "world".to_string(),
+			default_gamemode: GameMode::Survival,
 			tps: 20,
 			log_level: "info".to_string(),
 			whitelist_enabled: false,

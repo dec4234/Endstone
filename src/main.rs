@@ -1,15 +1,8 @@
-//! Endstone: a Minecraft: Java Edition server framework built on sandstone.
+//! The default Endstone server binary.
 
-mod config;
-mod game;
-mod network;
-mod plugin;
-mod server;
-mod world;
-
-use crate::config::ServerConfig;
-use crate::plugin::LoggingPlugin;
-use crate::server::Server;
+use endstone::ServerConfig;
+use endstone::plugin::builtin::LoggingPlugin;
+use endstone::server::Server;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

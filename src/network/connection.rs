@@ -13,8 +13,8 @@ use sandstone::protocol::packets::packet_definer::{PacketDirection, PacketState}
 use sandstone::protocol::packets::packet_parts::status::StatusResponseSpec;
 use sandstone::protocol_types::protocol_verison::ProtocolVerison;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -31,7 +31,11 @@ pub struct SharedState {
 
 impl SharedState {
 	pub fn new(config: ServerConfig) -> Self {
-		Self { config, online_players: AtomicUsize::new(0), sessions: Mutex::new(HashSet::new()) }
+		Self {
+			config,
+			online_players: AtomicUsize::new(0),
+			sessions: Mutex::new(HashSet::new()),
+		}
 	}
 }
 
@@ -52,7 +56,10 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 
 	// The guard keeps the player's session until this function returns.
 	let (profile, _guard) = match login(&mut conn, id, &shared).await? {
-		LoginResult::Accepted { profile, guard } => (profile, guard),
+		LoginResult::Accepted {
+			profile,
+			guard,
+		} => (profile, guard),
 		LoginResult::Refused => {
 			conn.close().await;
 			return Ok(());
@@ -61,13 +68,21 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 	info!("Connection {id} ({}) logged in as {} ({})", conn.socket_addr, profile.name, profile.uuid);
 
 	let (out_tx, out_rx) = mpsc::unbounded_channel();
-	if game_tx.send(Inbound::Joined { handle: ConnectionHandle::new(id, out_tx), profile }).is_err() {
+	if game_tx
+		.send(Inbound::Joined {
+			handle: ConnectionHandle::new(id, out_tx),
+			profile,
+		})
+		.is_err()
+	{
 		conn.close().await;
 		return Ok(());
 	}
 
 	let result = play_loop(&mut conn, id, &game_tx, out_rx).await;
-	let _ = game_tx.send(Inbound::Left { id });
+	let _ = game_tx.send(Inbound::Left {
+		id,
+	});
 	conn.close().await;
 	result
 }
@@ -77,12 +92,7 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 /// `CraftConnection::receive_packet` is not cancel safe: if a `select!` drops it in the middle of
 /// a frame, the bytes it read are lost. So this loop waits on `readable()` (which is cancel safe)
 /// and then reads with `try_receive_packet`, which keeps partial frames between calls.
-async fn play_loop(
-	conn: &mut CraftConnection,
-	id: ConnectionId,
-	game_tx: &mpsc::UnboundedSender<Inbound>,
-	mut out_rx: mpsc::UnboundedReceiver<Outbound>,
-) -> Result<(), NetworkError> {
+async fn play_loop(conn: &mut CraftConnection, id: ConnectionId, game_tx: &mpsc::UnboundedSender<Inbound>, mut out_rx: mpsc::UnboundedReceiver<Outbound>) -> Result<(), NetworkError> {
 	loop {
 		tokio::select! {
 			ready = conn.tcp_stream.readable() => {

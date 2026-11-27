@@ -47,7 +47,10 @@ pub struct ConnectionHandle {
 
 impl ConnectionHandle {
 	pub fn new(id: ConnectionId, tx: mpsc::UnboundedSender<Outbound>) -> Self {
-		Self { id, tx }
+		Self {
+			id,
+			tx,
+		}
 	}
 
 	/// Queue a packet. Returns false if the connection is closed.

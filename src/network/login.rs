@@ -1,4 +1,4 @@
-//! The Endstone login sequence: LOGIN and CONFIGURATION states, then the first PLAY packets.
+//! The Endstone login sequence: LOGIN and CONFIGURATION states.
 //!
 //! This is a copy of sandstone's `DefaultServerLoginHandler` with these changes:
 //! - It returns the player's `GameProfile` (name, UUID, skin properties).
@@ -11,7 +11,6 @@ use crate::network::ConnectionId;
 use crate::network::connection::SharedState;
 use log::{debug, info};
 use md5::{Digest, Md5};
-use sandstone::game::player::{PlayerGamemode, PreviousGamemode};
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_handler_impl::DefaultServerEncryptionHandler;
@@ -19,16 +18,14 @@ use sandstone::network::server::server_handler_trait::ServerEncryptionHandler;
 use sandstone::protocol::game::info::registry::registry_generator;
 use sandstone::protocol::game::info::registry::vanilla_registries::{VANILLA_TAGS, VANILLA_VERSION};
 use sandstone::protocol::packets::packet_definer::PacketState;
-use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
 use sandstone::protocol::packets::packet_parts::{ProtocolPropertyElement, ResourcePackEntry, Tag};
 use sandstone::protocol::packets::{
-	ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, FinishConfigurationPacket, LoginDisconnectPacket, LoginInfoPacket, LoginSuccessPacket, Packet,
-	SetCompressionPacket, SyncPlayerPositionPacket, UpdateTagsPacket,
+	ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, FinishConfigurationPacket, LoginDisconnectPacket, LoginSuccessPacket, Packet, SetCompressionPacket, UpdateTagsPacket,
 };
 use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use sandstone::protocol::serialization::{McSerialize, McSerializer};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
-use sandstone::protocol_types::datatypes::internal_types::Mapping;
+use sandstone::protocol_types::datatypes::internal_types::{Identifier, Mapping};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -144,11 +141,14 @@ fn admit(shared: &Arc<SharedState>, profile: &GameProfile) -> Result<SessionGuar
 		return Err("The server is full.".to_string());
 	}
 	sessions.insert(profile.uuid);
-	Ok(SessionGuard { shared: shared.clone(), uuid: profile.uuid })
+	Ok(SessionGuard {
+		shared: shared.clone(),
+		uuid: profile.uuid,
+	})
 }
 
-/// Do the full login sequence. On `Accepted`, the connection is in the PLAY state and the client
-/// has the Login (play) and Synchronize Player Position packets.
+/// Do the LOGIN and CONFIGURATION states. On `Accepted`, the connection is in the PLAY state. The
+/// game loop sends Login (play) and the rest of the join packets (see `game::join`).
 pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<SharedState>) -> Result<LoginResult, NetworkError> {
 	let config = &shared.config;
 	debug!("Beginning login sequence for {conn}");
@@ -161,16 +161,23 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 	let joined = DefaultServerEncryptionHandler::handle_encryption(conn, config.online_mode, username.clone(), None).await?;
 	let profile = match joined {
 		Some(response) => GameProfile {
-			uuid: Uuid::parse_str(&response.id)
-				.map_err(|e| NetworkError::ExpectedDifferentPacket(format!("Mojang sent an invalid UUID {:?}: {e}", response.id)))?,
+			uuid: Uuid::parse_str(&response.id).map_err(|e| NetworkError::ExpectedDifferentPacket(format!("Mojang sent an invalid UUID {:?}: {e}", response.id)))?,
 			name: response.name,
 			properties: response
 				.properties
 				.into_iter()
-				.map(|p| ProfileProperty { name: p.name, value: p.value, signature: p.signature })
+				.map(|p| ProfileProperty {
+					name: p.name,
+					value: p.value,
+					signature: p.signature,
+				})
 				.collect(),
 		},
-		None => GameProfile { uuid: offline_uuid(&username), name: username, properties: Vec::new() },
+		None => GameProfile {
+			uuid: offline_uuid(&username),
+			name: username,
+			properties: Vec::new(),
+		},
 	};
 
 	let guard = match admit(shared, &profile) {
@@ -197,8 +204,13 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 		})
 		.collect();
 	// TODO(sandstone): LoginSuccessPacket has an extra `session_id` field that is not in the protocol.
-	conn.send_packet(Packet::LoginSuccess(LoginSuccessPacket::new(profile.uuid, profile.name.clone(), PrefixedArray::new(properties), profile.uuid)))
-		.await?;
+	conn.send_packet(Packet::LoginSuccess(LoginSuccessPacket::new(
+		profile.uuid,
+		profile.name.clone(),
+		PrefixedArray::new(properties),
+		profile.uuid,
+	)))
+	.await?;
 
 	match conn.receive_packet().await? {
 		Packet::LoginAcknowledged(..) => conn.change_state(PacketState::CONFIGURATION),
@@ -206,9 +218,11 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 	}
 
 	configure(conn).await?;
-	enter_play(conn, id, config).await?;
 
-	Ok(LoginResult::Accepted { profile, guard })
+	Ok(LoginResult::Accepted {
+		profile,
+		guard,
+	})
 }
 
 /// The CONFIGURATION state: brand, known packs, registries, tags.
@@ -216,7 +230,7 @@ async fn configure(conn: &mut CraftConnection) -> Result<(), NetworkError> {
 	let mut serializer = McSerializer::new();
 	"endstone".to_string().mc_serialize(&mut serializer)?;
 	conn.send_packet(Packet::ClientboundPluginMessage(ClientboundPluginMessagePacket {
-		channel: "minecraft:brand".to_string(),
+		channel: Identifier::minecraft("brand")?,
 		data: serializer.output,
 	}))
 	.await?;
@@ -240,7 +254,11 @@ async fn configure(conn: &mut CraftConnection) -> Result<(), NetworkError> {
 
 	// With the core pack, send only the vanilla entry IDs and the client uses its own data.
 	// Without it, send the minimal registries with full data.
-	let registries = if client_has_core_pack { registry_generator::vanilla_known_pack() } else { registry_generator::default() };
+	let registries = if client_has_core_pack {
+		registry_generator::vanilla_known_pack()
+	} else {
+		registry_generator::default()
+	};
 	for packet in registries {
 		conn.send_packet(packet).await?;
 	}
@@ -249,33 +267,42 @@ async fn configure(conn: &mut CraftConnection) -> Result<(), NetworkError> {
 	let tags = if client_has_core_pack {
 		VANILLA_TAGS
 			.iter()
-			.map(|(registry, tags)| Mapping {
-				key: registry.to_string(),
-				value: PrefixedArray::new(
-					tags.iter()
-						.map(|(tag, ids)| Tag {
-							identifier: tag.to_string(),
+			.map(|(registry, tags)| {
+				let tags = tags
+					.iter()
+					.map(|(tag, ids)| {
+						Ok(Tag {
+							identifier: tag.parse()?,
 							entries: PrefixedArray::new(ids.iter().map(|id| VarInt(*id)).collect()),
 						})
-						.collect(),
-				),
+					})
+					.collect::<Result<Vec<_>, NetworkError>>()?;
+				Ok(Mapping {
+					key: registry.to_string(),
+					value: PrefixedArray::new(tags),
+				})
 			})
-			.collect()
+			.collect::<Result<Vec<_>, NetworkError>>()?
 	} else {
 		// The minimum tags that registry_generator::default() needs.
-		let tag = |identifier: &str, entries: Vec<VarInt>| Tag { identifier: identifier.to_string(), entries: PrefixedArray::new(entries) };
+		let tag = |identifier: &str, entries: Vec<VarInt>| -> Result<Tag, NetworkError> {
+			Ok(Tag {
+				identifier: identifier.parse()?,
+				entries: PrefixedArray::new(entries),
+			})
+		};
 		vec![
 			Mapping {
 				key: "minecraft:timeline".to_string(),
-				value: PrefixedArray::new(vec![tag("minecraft:in_overworld", vec![VarInt(0), VarInt(2)])]),
+				value: PrefixedArray::new(vec![tag("minecraft:in_overworld", vec![VarInt(0), VarInt(2)])?]),
 			},
 			Mapping {
 				key: "minecraft:block".to_string(),
-				value: PrefixedArray::new(vec![tag("minecraft:infiniburn_overworld", vec![])]),
+				value: PrefixedArray::new(vec![tag("minecraft:infiniburn_overworld", vec![])?]),
 			},
 			Mapping {
 				key: "minecraft:damage_type".to_string(),
-				value: PrefixedArray::new(VANILLA_DAMAGE_TYPE_TAGS.iter().map(|name| tag(&format!("minecraft:{name}"), vec![])).collect()),
+				value: PrefixedArray::new(VANILLA_DAMAGE_TYPE_TAGS.iter().map(|name| tag(name, vec![])).collect::<Result<_, _>>()?),
 			},
 		]
 	};
@@ -290,45 +317,6 @@ async fn configure(conn: &mut CraftConnection) -> Result<(), NetworkError> {
 	Ok(())
 }
 
-/// Send Login (play) and the first Synchronize Player Position.
-///
-/// This does not wait for Confirm Teleportation. The client can send other PLAY packets first, and
-/// the play loop reads all of them.
-async fn enter_play(conn: &mut CraftConnection, id: ConnectionId, config: &ServerConfig) -> Result<(), NetworkError> {
-	conn.send_packet(Packet::LoginInfo(LoginInfoPacket::new(
-		// The client treats entity ID 0 as "not assigned" and crashes, so start at 1.
-		// TODO(plan step 6): use an entity ID allocator.
-		id.0 as i32 + 1,
-		false,
-		PrefixedArray::new(vec!["minecraft:overworld".to_string(), "minecraft:the_nether".to_string(), "minecraft:the_end".to_string()]),
-		config.max_players.into(),
-		config.view_distance.into(),
-		config.simulation_distance.into(),
-		false,
-		true,
-		false,
-		VarInt(0),
-		"minecraft:overworld".to_string(),
-		0,
-		PlayerGamemode::SURVIVAL,
-		PreviousGamemode(PlayerGamemode::UNDEFINED),
-		false,
-		true,
-		false,
-		None,
-		None,
-		VarInt(0),
-		VarInt(63),
-		config.online_mode,
-		false,
-	)))
-	.await?;
-
-	conn.send_packet(Packet::SyncPlayerPosition(SyncPlayerPositionPacket::new(VarInt(2), 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, TeleportFlags::default())))
-		.await?;
-	Ok(())
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -340,7 +328,11 @@ mod tests {
 	}
 
 	fn profile(name: &str) -> GameProfile {
-		GameProfile { name: name.to_string(), uuid: offline_uuid(name), properties: Vec::new() }
+		GameProfile {
+			name: name.to_string(),
+			uuid: offline_uuid(name),
+			properties: Vec::new(),
+		}
 	}
 
 	fn shared(config: ServerConfig) -> Arc<SharedState> {
@@ -349,7 +341,10 @@ mod tests {
 
 	#[test]
 	fn refuses_banned_by_name_or_uuid() {
-		let shared = shared(ServerConfig { banned_players: vec!["alice".into(), offline_uuid("Bob").to_string()], ..Default::default() });
+		let shared = shared(ServerConfig {
+			banned_players: vec!["alice".into(), offline_uuid("Bob").to_string()],
+			..Default::default()
+		});
 		assert!(admit(&shared, &profile("Alice")).unwrap_err().contains("banned"));
 		assert!(admit(&shared, &profile("Bob")).unwrap_err().contains("banned"));
 		assert!(admit(&shared, &profile("Carol")).is_ok());
@@ -357,14 +352,21 @@ mod tests {
 
 	#[test]
 	fn whitelist() {
-		let shared = shared(ServerConfig { whitelist_enabled: true, whitelist: vec!["Alice".into()], ..Default::default() });
+		let shared = shared(ServerConfig {
+			whitelist_enabled: true,
+			whitelist: vec!["Alice".into()],
+			..Default::default()
+		});
 		assert!(admit(&shared, &profile("Alice")).is_ok());
 		assert!(admit(&shared, &profile("Bob")).unwrap_err().contains("whitelisted"));
 	}
 
 	#[test]
 	fn duplicate_and_full() {
-		let shared = shared(ServerConfig { max_players: 1, ..Default::default() });
+		let shared = shared(ServerConfig {
+			max_players: 1,
+			..Default::default()
+		});
 		let guard = admit(&shared, &profile("Alice")).unwrap();
 		assert!(admit(&shared, &profile("Alice")).unwrap_err().contains("already connected"));
 		assert!(admit(&shared, &profile("Bob")).unwrap_err().contains("full"));
