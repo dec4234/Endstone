@@ -21,13 +21,12 @@ use crate::attachment::{Attachments, impl_attachments};
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::chunk::ChunkPos;
+use crate::item::ItemStack;
 use crate::player::{Hand, PlayerId, Vec3};
 use meta::Metadata;
-use sandstone::protocol::game::player::inventory::slotdata::SlotData;
 use sandstone::protocol::game::world::block_state_table::ENTITY_TYPES;
 use sandstone::protocol::packets::packet_parts::{EquipmentEntry, EquipmentList};
 use sandstone::protocol_types::datatypes::game_types::EquipmentSlot as ProtocolSlot;
-use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
@@ -156,21 +155,20 @@ impl From<Hand> for EquipmentSlot {
 	}
 }
 
-/// The items that other players see on an entity. An item is an item ID (see
-/// `instance::block::item_by_name`). TODO(plan milestone 6): item stacks with components.
+/// The items that other players see on an entity.
 #[derive(Debug, Clone, Default)]
 pub struct Equipment {
-	items: [Option<i32>; 8],
+	items: [Option<ItemStack>; 8],
 	/// One bit for each slot that changed since the last sync.
 	dirty: u8,
 }
 
 impl Equipment {
-	pub fn get(&self, slot: EquipmentSlot) -> Option<i32> {
-		self.items[slot.index()]
+	pub fn get(&self, slot: EquipmentSlot) -> Option<&ItemStack> {
+		self.items[slot.index()].as_ref()
 	}
 
-	pub fn set(&mut self, slot: EquipmentSlot, item: Option<i32>) {
+	pub fn set(&mut self, slot: EquipmentSlot, item: Option<ItemStack>) {
 		if self.items[slot.index()] != item {
 			self.items[slot.index()] = item;
 			self.dirty |= 1 << slot.index();
@@ -181,7 +179,7 @@ impl Equipment {
 		let entries: Vec<EquipmentEntry> = slots
 			.map(|slot| EquipmentEntry {
 				slot: slot.to_protocol(),
-				item: slot_data(self.items[slot.index()]),
+				item: ItemStack::slot_data(self.items[slot.index()].as_ref()),
 			})
 			.collect();
 		(!entries.is_empty()).then_some(EquipmentList {
@@ -198,15 +196,6 @@ impl Equipment {
 	pub(crate) fn take_changes(&mut self) -> Option<EquipmentList> {
 		let dirty = std::mem::take(&mut self.dirty);
 		self.list(EquipmentSlot::ALL.into_iter().filter(|s| dirty & (1 << s.index()) != 0))
-	}
-}
-
-fn slot_data(item: Option<i32>) -> SlotData {
-	SlotData {
-		item_count: VarInt(item.is_some() as i32),
-		item_id: item.map(VarInt),
-		components_to_add: vec![],
-		components_to_remove: vec![],
 	}
 }
 
@@ -490,7 +479,7 @@ impl Entity {
 		&self.tracked.equipment
 	}
 
-	pub fn set_equipment(&mut self, slot: EquipmentSlot, item: Option<i32>) {
+	pub fn set_equipment(&mut self, slot: EquipmentSlot, item: Option<ItemStack>) {
 		self.tracked.equipment.set(slot, item);
 	}
 
@@ -669,8 +658,8 @@ mod tests {
 	fn equipment_changes() {
 		let mut e = Equipment::default();
 		assert!(e.full().is_none());
-		e.set(EquipmentSlot::Head, Some(5));
-		e.set(EquipmentSlot::MainHand, Some(7));
+		e.set(EquipmentSlot::Head, ItemStack::of("iron_helmet"));
+		e.set(EquipmentSlot::MainHand, ItemStack::of("stone"));
 		let changes = e.take_changes().unwrap();
 		assert_eq!(changes.entries.len(), 2);
 		assert!(e.take_changes().is_none());

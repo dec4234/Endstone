@@ -4,6 +4,9 @@ use crate::entity::EntityRef;
 use crate::event::{Event, cancellable};
 use crate::instance::InstanceId;
 use crate::instance::block::BlockPos;
+use crate::inventory::ClickType;
+use crate::inventory::click::menu_window_slot;
+use crate::item::ItemStack;
 use crate::network::login::GameProfile;
 use crate::player::gamemode::GameMode;
 use crate::player::store::SavedPlayer;
@@ -345,7 +348,7 @@ cancellable!(BlockBreak);
 ///
 /// Change `block` to place another state. Cancel the event to place nothing. The server sends
 /// the old blocks to the client again, so the client does not show a block that is not there.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct BlockPlace {
 	pub player: PlayerId,
 	pub instance: InstanceId,
@@ -358,8 +361,9 @@ pub struct BlockPlace {
 	/// The position of the crosshair on the face, from 0 to 1 on each axis.
 	pub cursor: Vec3,
 	pub hand: Hand,
-	/// The item in the hand (a protocol ID in the `minecraft:item` registry).
-	pub item: i32,
+	/// The item in the hand. In survival and adventure mode, one item is removed after the
+	/// event if no listener cancelled it.
+	pub item: ItemStack,
 	/// The state to place.
 	pub block: i32,
 	cancelled: bool,
@@ -367,7 +371,7 @@ pub struct BlockPlace {
 
 impl BlockPlace {
 	#[allow(clippy::too_many_arguments)]
-	pub(crate) fn new(player: PlayerId, instance: InstanceId, position: BlockPos, against: BlockPos, face: BlockFace, cursor: Vec3, hand: Hand, item: i32, block: i32) -> Self {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, position: BlockPos, against: BlockPos, face: BlockFace, cursor: Vec3, hand: Hand, item: ItemStack, block: i32) -> Self {
 		Self {
 			player,
 			instance,
@@ -618,3 +622,148 @@ impl Event for PlayerToggleSprint {
 		Some(self.instance)
 	}
 }
+
+/// A player clicked in an inventory window: the player inventory or a menu. The event comes
+/// before the server does the click. A cancelled click changes nothing, and the client gets all
+/// slots of the window again.
+///
+/// The slot numbers are the slots of the window: in a menu, the menu slots come first and the
+/// player main and hotbar slots follow (see `menu_slot` and `player_slot`).
+#[derive(Debug, Clone)]
+pub struct InventoryClick {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The number of menu slots at the top of the window, or `None` in the player inventory.
+	pub menu_size: Option<usize>,
+	/// The clicked window slot. `None` for a click outside the window and for a drag.
+	pub slot: Option<usize>,
+	pub click: ClickType,
+	/// The item in the slot before the click.
+	pub item: Option<ItemStack>,
+	/// The item on the cursor before the click.
+	pub cursor: Option<ItemStack>,
+	cancelled: bool,
+}
+
+impl InventoryClick {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, menu_size: Option<usize>, slot: Option<usize>, click: ClickType, item: Option<ItemStack>, cursor: Option<ItemStack>) -> Self {
+		Self {
+			player,
+			instance,
+			menu_size,
+			slot,
+			click,
+			item,
+			cursor,
+			cancelled: false,
+		}
+	}
+
+	/// The menu slot of the click, if the click is on a menu slot.
+	pub fn menu_slot(&self) -> Option<usize> {
+		self.slot.filter(|s| self.menu_size.is_some_and(|size| *s < size))
+	}
+
+	/// The player inventory slot (see `inventory::slot`) of the click, if the click is on a slot
+	/// of the player inventory.
+	pub fn player_slot(&self) -> Option<usize> {
+		let slot = self.slot?;
+		match self.menu_size {
+			None => Some(slot),
+			Some(size) => (crate::inventory::slot::MAIN.start..crate::inventory::slot::HOTBAR.end).find(|p| menu_window_slot(size, *p) == Some(slot)),
+		}
+	}
+}
+
+impl Event for InventoryClick {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(InventoryClick);
+
+/// A player used the item in a hand (a right click) on the air, or on a block or entity that did
+/// not use the click. A right click that places a block fires `BlockPlace`, not this event.
+///
+/// The core does nothing after this event. A cancelled event sends the hand slot to the client
+/// again, in case the client changed it.
+#[derive(Debug, Clone)]
+pub struct ItemUse {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub hand: Hand,
+	pub item: ItemStack,
+	cancelled: bool,
+}
+
+impl ItemUse {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, hand: Hand, item: ItemStack) -> Self {
+		Self {
+			player,
+			instance,
+			hand,
+			item,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for ItemUse {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(ItemUse);
+
+/// A player drops items: the drop key, a click outside a window, or a drop click in a window.
+/// The items are already out of the inventory in the event. The core does not make an item
+/// entity; a plugin can spawn one. A cancelled drop gives the items back.
+#[derive(Debug, Clone)]
+pub struct PlayerDropItem {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub item: ItemStack,
+	cancelled: bool,
+}
+
+impl PlayerDropItem {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, item: ItemStack) -> Self {
+		Self {
+			player,
+			instance,
+			item,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerDropItem {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerDropItem);

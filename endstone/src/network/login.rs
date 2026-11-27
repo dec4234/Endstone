@@ -209,7 +209,6 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 			signature: PrefixedOptional::new(p.signature.clone()),
 		})
 		.collect();
-	// TODO(sandstone): LoginSuccessPacket has an extra `session_id` field that is not in the protocol.
 	conn.send_packet(Packet::LoginSuccess(LoginSuccessPacket::new(
 		profile.uuid,
 		profile.name.clone(),

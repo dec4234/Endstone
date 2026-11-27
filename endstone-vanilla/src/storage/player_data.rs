@@ -1,13 +1,18 @@
 //! Player data files: `players/data/<uuid>.dat`. The tag names are the same as vanilla, so a
 //! vanilla server can read the position, the dimension and the game mode, and the reverse.
 //!
-//! A save keeps the tags of the old file that Endstone does not use (for example the inventory
-//! of a player from a vanilla server).
+//! A save keeps the tags of the old file that Endstone does not use (for example the health of a
+//! player from a vanilla server).
+//!
+//! The inventory uses the vanilla 26.x tags: `Inventory` (slots 0 to 35), `equipment` (armor and
+//! off hand) and `SelectedItemSlot`. Only some item components are saved (see
+//! `ItemStack::to_nbt`).
 
 use crate::storage::{read_nbt_file, write_nbt_file};
 use endstone::instance::dimension::DimensionKey;
+use endstone::inventory::slot;
 use endstone::player::gamemode::GameMode;
-use endstone::{PlayerStore, SavedPlayer, Vec3};
+use endstone::{ItemStack, PlayerStore, SavedPlayer, Vec3};
 use sandstone::protocol::game::world::anvil::DATA_VERSION;
 use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use std::path::PathBuf;
@@ -18,8 +23,8 @@ pub const ATTACHMENTS_TAG: &str = "endstone:attachments";
 
 /// The saved state of a player.
 ///
-/// TODO: add the other vanilla tags (health, food, inventory, ender items, abilities) when the
-/// game has them.
+/// TODO: add the other vanilla tags (health, food, ender items, abilities) when the game has
+/// them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerData {
 	/// `None` if the player was in an instance with no name. Vanilla always writes a dimension.
@@ -30,8 +35,40 @@ pub struct PlayerData {
 	pub on_ground: bool,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
+	/// The items by player inventory window slot (see `endstone::inventory::slot`).
+	pub inventory: Vec<(usize, ItemStack)>,
+	pub held_slot: u8,
 	/// The saved attachments (`ATTACHMENTS_TAG`).
 	pub attachments: NbtCompound,
+}
+
+/// The `equipment` tag names of the window slots.
+const EQUIPMENT: [(&str, usize); 5] = [("head", slot::HEAD), ("chest", slot::CHEST), ("legs", slot::LEGS), ("feet", slot::FEET), ("offhand", slot::OFF_HAND)];
+
+/// The vanilla `Inventory` slot (0 to 8 hotbar, 9 to 35 main) of a window slot.
+fn vanilla_slot(window_slot: usize) -> Option<i8> {
+	if slot::HOTBAR.contains(&window_slot) {
+		Some((window_slot - slot::HOTBAR.start) as i8)
+	} else if slot::MAIN.contains(&window_slot) {
+		Some(window_slot as i8)
+	} else {
+		None
+	}
+}
+
+/// The window slot of a vanilla `Inventory` slot. Also reads the armor and off hand slots of
+/// files from before 1.21.5 (100 to 103 and -106).
+fn window_slot(vanilla: i8) -> Option<usize> {
+	match vanilla {
+		0..=8 => Some(slot::HOTBAR.start + vanilla as usize),
+		9..=35 => Some(vanilla as usize),
+		100 => Some(slot::FEET),
+		101 => Some(slot::LEGS),
+		102 => Some(slot::CHEST),
+		103 => Some(slot::HEAD),
+		-106 => Some(slot::OFF_HAND),
+		_ => None,
+	}
 }
 
 impl PlayerData {
@@ -57,6 +94,20 @@ impl PlayerData {
 			Some(previous) => nbt.add("previousPlayerGameType", previous.id()),
 			None => nbt.remove("previousPlayerGameType"),
 		}
+		let mut inventory = Vec::new();
+		let mut equipment = NbtCompound::new_no_name();
+		for (window_slot, item) in &self.inventory {
+			if let Some(vanilla) = vanilla_slot(*window_slot) {
+				let mut tag = item.to_nbt();
+				tag.add("Slot", vanilla);
+				inventory.push(tag);
+			} else if let Some((name, _)) = EQUIPMENT.iter().find(|(_, s)| s == window_slot) {
+				equipment.add(*name, item.to_nbt());
+			}
+		}
+		nbt.add("Inventory", inventory);
+		nbt.add("equipment", equipment);
+		nbt.add("SelectedItemSlot", self.held_slot as i32);
 		nbt.add(ATTACHMENTS_TAG, self.attachments.clone());
 	}
 
@@ -70,6 +121,8 @@ impl PlayerData {
 			on_ground: self.on_ground,
 			game_mode: self.game_mode,
 			previous_game_mode: self.previous_game_mode,
+			inventory: self.inventory.clone(),
+			held_slot: self.held_slot,
 			attachments: self.attachments.clone(),
 		}
 	}
@@ -83,6 +136,8 @@ impl PlayerData {
 			on_ground: saved.on_ground,
 			game_mode: saved.game_mode,
 			previous_game_mode: saved.previous_game_mode,
+			inventory: saved.inventory.clone(),
+			held_slot: saved.held_slot,
 			attachments: saved.attachments.clone(),
 		}
 	}
@@ -106,6 +161,30 @@ impl PlayerData {
 			_ => None,
 		};
 
+		let mut inventory = Vec::new();
+		if let Some(NbtTag::List(list)) = nbt.get("Inventory") {
+			for tag in &list.list {
+				let NbtTag::Compound(item) = tag else { continue };
+				let Some(NbtTag::Byte(vanilla)) = item.get("Slot") else { continue };
+				if let (Some(window_slot), Some(stack)) = (window_slot(*vanilla), ItemStack::from_nbt(item)) {
+					inventory.push((window_slot, stack));
+				}
+			}
+		}
+		if let Some(NbtTag::Compound(equipment)) = nbt.get("equipment") {
+			for (name, window_slot) in EQUIPMENT {
+				if let Some(NbtTag::Compound(item)) = equipment.get(name)
+					&& let Some(stack) = ItemStack::from_nbt(item)
+				{
+					inventory.push((window_slot, stack));
+				}
+			}
+		}
+		let held_slot = match nbt.get("SelectedItemSlot") {
+			Some(NbtTag::Int(s)) => (*s).clamp(0, 8) as u8,
+			_ => 0,
+		};
+
 		Ok(Self {
 			dimension: nbt.get_string("Dimension").map(DimensionKey::new),
 			position: Vec3 {
@@ -118,6 +197,8 @@ impl PlayerData {
 			on_ground: matches!(nbt.get("OnGround"), Some(NbtTag::Byte(b)) if *b != 0),
 			game_mode,
 			previous_game_mode,
+			inventory,
+			held_slot,
 			attachments: match nbt.get(ATTACHMENTS_TAG) {
 				Some(NbtTag::Compound(c)) => {
 					let mut c = c.clone();
@@ -214,6 +295,13 @@ mod tests {
 			on_ground: true,
 			game_mode: GameMode::Creative,
 			previous_game_mode: Some(GameMode::Survival),
+			inventory: vec![
+				(slot::hotbar(0), ItemStack::of("stone").unwrap().with_count(12)),
+				(slot::MAIN.start, ItemStack::of("diamond_sword").unwrap().with_name("Blade")),
+				(slot::HEAD, ItemStack::of("iron_helmet").unwrap()),
+				(slot::OFF_HAND, ItemStack::of("shield").unwrap()),
+			],
+			held_slot: 3,
 			attachments,
 		}
 	}
@@ -241,6 +329,35 @@ mod tests {
 	#[test]
 	fn nbt_round_trip() {
 		assert_eq!(PlayerData::from_nbt(&sample().to_nbt()).unwrap(), sample());
+	}
+
+	#[test]
+	fn inventory_uses_the_vanilla_tags() {
+		let nbt = sample().to_nbt();
+		let Some(NbtTag::List(items)) = nbt.get("Inventory") else { panic!("no Inventory list") };
+		let slots: Vec<&NbtTag> = items
+			.list
+			.iter()
+			.filter_map(|t| match t {
+				NbtTag::Compound(c) => c.get("Slot"),
+				_ => None,
+			})
+			.collect();
+		assert_eq!(slots, vec![&NbtTag::Byte(0), &NbtTag::Byte(9)], "hotbar slot 0 is 0, the first main slot is 9");
+		let Some(NbtTag::Compound(equipment)) = nbt.get("equipment") else { panic!("no equipment") };
+		assert!(equipment.get("head").is_some() && equipment.get("offhand").is_some());
+		assert_eq!(nbt.get("SelectedItemSlot"), Some(&NbtTag::Int(3)));
+	}
+
+	#[test]
+	fn reads_old_armor_slots() {
+		let mut nbt = sample().to_nbt();
+		let mut boots = ItemStack::of("iron_boots").unwrap().to_nbt();
+		boots.add("Slot", 100i8);
+		nbt.add("Inventory", vec![boots]);
+		nbt.remove("equipment");
+		let data = PlayerData::from_nbt(&nbt).unwrap();
+		assert_eq!(data.inventory, vec![(slot::FEET, ItemStack::of("iron_boots").unwrap())]);
 	}
 
 	#[test]

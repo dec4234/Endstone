@@ -15,13 +15,12 @@ use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::entity::meta::EntityFlag;
 use endstone::entity::{Animation, EquipmentSlot};
 use endstone::event::{EntityEnterView, EntityLeaveView, PlayerAttackEntity, PlayerInteractEntity, PlayerJoin, PlayerPreJoin, PlayerToggleSneak};
-use endstone::instance::block::item_by_name;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK};
-use endstone::{Color, Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, Plugin, Server, ServerConfig, Text, Vec3};
+use endstone::{Color, Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, Text, Vec3};
 use log::info;
 
 /// Walk in a circle around a center point.
@@ -105,8 +104,8 @@ impl Plugin for Entities {
 		});
 		let zombie = ctx.spawn_entity(world, zombie).expect("the instance exists");
 		let e = ctx.entities.get_mut(zombie).expect("just spawned");
-		e.set_equipment(EquipmentSlot::Head, item_by_name("minecraft:golden_helmet"));
-		e.set_equipment(EquipmentSlot::MainHand, item_by_name("minecraft:iron_sword"));
+		e.set_equipment(EquipmentSlot::Head, ItemStack::of("minecraft:golden_helmet"));
+		e.set_equipment(EquipmentSlot::MainHand, ItemStack::of("minecraft:iron_sword"));
 
 		let stand = spawn(ctx, world, "armor_stand", Vec3::new(-3.5, y, 3.5)).expect("vanilla type");
 		let meta = ctx.entities.get_mut(stand).expect("just spawned").metadata_mut();

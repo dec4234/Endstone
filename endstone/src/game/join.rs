@@ -135,6 +135,12 @@ fn send_view(view_distance: i32, player: &mut Player, instance: &mut Instance, a
 pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: InstanceId, position: Vec3, rotation: Option<(f32, f32)>) {
 	if ctx.instances.contains(instance_id) && position.is_finite() {
 		ctx.unmount_all(player_id.into());
+		// The client closes its screens when it makes a new level, so close the menu first.
+		let new_type = ctx.instances.get(instance_id).map(|i| i.dimension_type);
+		let old_type = ctx.players.get(player_id).and_then(|p| ctx.instances.get(p.instance)).map(|i| i.dimension_type);
+		if new_type != old_type {
+			ctx.close_menu(player_id);
+		}
 	}
 	let GameContext {
 		config,
@@ -173,8 +179,10 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 			warn!("Cannot move {} to instance {instance_id:?}: {e}", player.name);
 			return;
 		}
-		// The client removes all chunks and entities when it makes the new level.
+		// The client removes all chunks and entities when it makes the new level, and it makes a
+		// new player with an empty inventory, like vanilla.
 		player.chunks.reset();
+		player.resync_window();
 		GameContext::forget_visible(player);
 		player.instance = instance_id;
 		player.teleport(position, yaw, pitch);

@@ -147,9 +147,15 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/game/save.rs` | `ctx.save_instance`, `ctx.save_players`, `ctx.save_all`, `ctx.set_player_store`, the autosave, `InstanceSave`/`InstanceSaved`. Copies on the game thread, writes on `spawn_blocking` (one job at a time for each instance), pending copies for loads during a save. |
 | `endstone/src/game/block.rs` | Block break (`BlockBreak`) and place (`BlockPlace`) by players, reach checks, block change acknowledgements, `update_neighbors`. The end-of-tick passes: block sync, chunk view and chunk send, chunk unload. |
 | `endstone/src/game/entity.rs` | `spawn_entity`, `remove_entity`, `transfer_entity`, `mount`, `dismount`, the protocol entity ID allocator, the behavior ticks, Player Info (join, leave, game mode, latency, list name), the entity packets from clients (Interact, Attack, Punch, Player Command, Player Input, Client Information), and the end-of-tick sync pass (visibility, spawn, remove, updates, `EntityEnterView`/`EntityLeaveView`). The milestone 5 benchmark test. |
+| `endstone/src/game/inventory.rs` | `ctx.open_menu`, `ctx.close_menu`, the inventory packets from clients (Click Container, Close Container, Set Creative Mode Slot, Use Item, the drop and swap-hands keys), `InventoryClick`, `ItemUse` and `PlayerDropItem`, one item used for each survival block place, and the end-of-tick inventory pass (player equipment and changed slots). Tests in `game/inventory/tests.rs`. |
 | `endstone/src/game/join.rs` | Puts a new player in its instance. `transfer`: Respawn for a new dimension type, or chunks, teleport and unload for the same type. |
-| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `Vec3`, `Location`, `Hand`. The held slot and the hotbar items (creative mode only until milestone 6). The entity state of the player: metadata (sneak, sprint, skin parts), hand equipment, the visible and hidden players and entities, latency, list name. |
+| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `Vec3`, `Location`, `Hand`. The inventory, the open menu and the window sync state, `set_held_slot`, `item_in_hand`. The entity state of the player: metadata (sneak, sprint, skin parts), hand equipment, the visible and hidden players and entities, latency, list name. |
 | `endstone/src/player/gamemode.rs` | `GameMode`. |
+| `endstone/src/item.rs` | `ItemStack` (item, count, component patch) and the component API (name, item name, lore, glint, custom model data, item model, custom data, max stack size, raw components), stack sizes and equipment slots from the generated tables, the protocol form, the hashed compare, and the vanilla NBT form (some components only). |
+| `endstone/src/inventory/mod.rs` | `PlayerInventory` (46 window slots, cursor, held slot, `add_item`, `count_items`, `remove_items`) and the `slot` constants. |
+| `endstone/src/inventory/click.rs` | `ClickType`, `DragKind` and the vanilla click rules (pickup, shift-click, number keys, middle click, drop, drag, double click) for the player window and for menu windows. |
+| `endstone/src/inventory/menu.rs` | `Menu` (chest 1 to 6 rows, 3x3, hopper; read-only; click and close handlers), `MenuKind`, `MenuClick`. |
+| `endstone/src/inventory/sync.rs` | The slots that the client has (vanilla remote slots), state IDs, full and partial window sync. |
 | `endstone/src/player/store.rs` | `PlayerStore` trait, `SavedPlayer`, `SavedAttachment` and `SavedAttachments` (the attachment types that the store saves). |
 | `endstone/src/instance/mod.rs` | `Instance` (with its `entity_grid`), `InstanceId`, `Instances` (`SlotMap`, `by_name`), `SpawnPoint`, `SavePolicy`. Loaded chunks, `load_chunk` (pending saves first, then the loader, then the generator), `get_block`, `set_block`, block change packets, unload of unused chunks into a save batch. |
 | `endstone/src/instance/chunk.rs` | `ChunkPos`, `Chunk` and `Section` (the block model), changed-block tracking, the save flag, chunk packet data (to and from), full sky light. |
@@ -160,7 +166,7 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
 | `endstone/src/instance/generator.rs` | `ChunkGenerator` trait (fills a `Chunk`), `FlatGenerator`, `VoidGenerator`. |
 | `endstone/src/event/mod.rs` | `Event`, `Cancellable`, `EventBus` (`ctx.events`), `Priority`, `Filter`, `ListenerBuilder`, `GameContext::fire`. |
-| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `InstanceSave`, `InstanceSaved`, `AsyncComplete<T>`, `EntityEnterView`, `EntityLeaveView`, `PlayerInteractEntity`, `PlayerAttackEntity`, `PlayerSwing`, `PlayerToggleSneak`, `PlayerToggleSprint`. |
+| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `InstanceSave`, `InstanceSaved`, `AsyncComplete<T>`, `EntityEnterView`, `EntityLeaveView`, `PlayerInteractEntity`, `PlayerAttackEntity`, `PlayerSwing`, `PlayerToggleSneak`, `PlayerToggleSprint`, `InventoryClick`, `ItemUse`, `PlayerDropItem`. |
 | `endstone/src/command/mod.rs` | `Commands` (`ctx.commands`): the command tree, `literal`/`argument` builder, permissions, parse, suggestions, the Commands packet for each player, `execute_command`, `set_permission_level`. |
 | `endstone/src/command/argument.rs` | `ArgumentType` (bool, integer, float, word, quoted, greedy, player, position, enum): read, client parser, default suggestions. |
 | `endstone/src/command/builtin.rs` | The engine commands: `/list`, `/kick`, `/stop`. |
@@ -172,12 +178,13 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone-vanilla/src/storage/mod.rs` | `LevelStorage` (vanilla 26.x folders), gzip NBT files (temporary file, then rename). |
 | `endstone-vanilla/src/storage/anvil.rs` | `AnvilChunkLoader`: region files through the sandstone Anvil code. A save keeps unknown tags and unchanged block entities of the old chunk. |
 | `endstone-vanilla/src/storage/level_dat.rs` | `LevelData` (spawn, time, seed, other tags kept) and `SessionLock`. |
-| `endstone-vanilla/src/storage/player_data.rs` | `PlayerData` (vanilla tags, other tags kept, `endstone:attachments`) and `PlayerDataStorage`, which is the vanilla `PlayerStore`. |
+| `endstone-vanilla/src/storage/player_data.rs` | `PlayerData` (vanilla tags, the inventory as `Inventory`, `equipment` and `SelectedItemSlot`, other tags kept, `endstone:attachments`) and `PlayerDataStorage`, which is the vanilla `PlayerStore`. |
 | `examples/vanilla.rs` | The old default binary: `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
 | `examples/two_instances.rs` | Milestone 1 and 3 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. `/go` uses an enum argument with server suggestions. |
 | `examples/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
 | `examples/blocks.rs` | Milestone 4 test: a protected square (cancelled break and place), a log placement rule, `/chunks`. |
 | `examples/entities.rs` | Milestone 5 test: a zombie with a behavior (walks in a circle, glows on right-click, critical hit particles on hit), a named armor stand, a chicken on a pig, `/spawn <type>`, `/ride`, `/dismount` (and sneak), `/hide`, `/show`, `/entities`. |
+| `examples/menus.rs` | Milestone 6 test: a compass that opens a read-only game selector (a click moves the player to another instance, also one with another dimension type), `/kits` (a read-only menu that gives copies), `/box` (an editable hopper menu that keeps its items for each player), a compass that cannot move or drop. |
 | `examples/walker_bot.rs` | A headless offline test client (sandstone): joins, walks in a circle, sneaks and punches, and logs the players that it sees and their movement packets. |
 | `examples/status_ping.rs` | Pings a server and prints the status. |
 
@@ -277,6 +284,34 @@ Game loop (one thread now; one thread for each instance later)
   core does not move passengers with their vehicle and has no vehicle controls; entities are not
   saved; no physics or collision for entities; the entity equipment uses item IDs only (milestone
   6).
+
+- **Milestone 6: Inventories and menus.** Done 2026-11-27. `ItemStack` with a component patch and
+  a component API (name, item name, lore, glint, custom model data, item model, custom data, max
+  stack size, raw components). Stack sizes and armor slots come from new generated tables in
+  sandstone (`ITEM_MAX_STACK_SIZES`, `ITEM_EQUIPMENT_SLOTS`, from the 26.3 component report).
+  `PlayerInventory` with the 46 window slots, the cursor and the held slot. The server does each
+  click with the vanilla rules (pickup, shift-click with armor, number keys and off hand, middle
+  click, drop, drag, double click), then compares with the prediction of the client (the vanilla
+  remote slots; item, count and component types, because the server cannot make the component
+  hashes) and sends only the slots that are different. An old state ID or a cancelled click sends
+  the whole window. `Menu` (chest 1 to 6 rows, 3x3, hopper) with a click handler, a close handler
+  and a read-only option. `InventoryClick`, `ItemUse` and `PlayerDropItem` (cancelable). Creative
+  slots (count checked), the drop and swap-hands keys, one item used for each survival block
+  place, crafting grid and cursor back into the inventory at close and at leave, player equipment
+  (hands and armor) from the inventory, the inventory sent again after a Respawn. The inventory
+  and the held slot are in `SavedPlayer` and in the vanilla player data. Tested with a real 26.3
+  client (`menus` example): the compass opened the read-only selector, a click moved the player to
+  Arena A and then to Arena B (end type, Respawn) with an empty cursor and the same inventory.
+  Kits, right-click split, drag over three slots, double click, shift-click to the head slot,
+  number key swap, Q, F, a cancelled click and a cancelled drop all ended with the same items on
+  the client and the server. The `/box` menu kept its items. No warnings in the client log. Found
+  and fixed in sandstone: the item component IDs, the hashed slot format of Click Container, and
+  the Player Action status IDs (26.3 added two values, so the drop and swap keys and the survival
+  break status were read wrong). Open: only some components go to NBT (the others are lost at
+  save); sandstone cannot read some components (for example `use_effects`), and a packet that
+  sandstone cannot read closes the connection (milestone 8); no recipes, so the crafting result is
+  always empty; the swap-hands key has no event; menus of other types (anvil, furnace, merchant)
+  are not in the core; survival block breaking must be tested again with the new status IDs.
 
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
@@ -399,7 +434,7 @@ with `SavePolicy::Never` writes no files.
 Done when: two clients can see each other move, and the benchmark keeps 20 TPS. If it does not,
 write down the reason before you change the design.
 
-## Milestone 6: Inventories and menus
+## Milestone 6: Inventories and menus (done; see "Done work")
 
 1. Add the player inventory: slots, held item, creative inventory action, click container.
    Validate clicks on the server and resync on error.
@@ -516,6 +551,18 @@ Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when pos
 - `Packet` is 600 bytes, so each queued packet is a large copy (see the milestone 5 benchmark).
 - The `TeleportEntity` packet is "Entity Position Sync" (`entity_position_sync`, 0x23) on the wiki.
   The name is confusing.
+
+- Done in sandstone `ceb62d0` (milestone 6): the `StructuredComponent` IDs are the 26.3
+  `minecraft:data_component_type` IDs (`map_color` is gone; components that 26.3 added, such as
+  `use_effects`, are not in the enum yet), `HashedSlot` has component type IDs (not full
+  components), `VarIntEnum` has `variant_id()`, `NbtCompound` has `iter`, `len` and `is_empty`, and
+  the data collector writes `ITEM_MAX_STACK_SIZES` and `ITEM_EQUIPMENT_SLOTS`.
+- Local, not committed yet (milestone 6): `PlayerActionStatus` has the 26.3 IDs (26.3 added
+  `CHANGE_DESTROY_DIRECTION` = 1 and `STAB` = 8; checked in the server jar). `LoginSuccessPacket`
+  has its `session_id` field again: `ceb62d0` removed it, but then a 26.3 client cannot decode
+  Login Finished (tested). The wiki shows 3 fields, so the real layout needs a check in the jar.
+- Many component bodies in sandstone are not checked against 26.3. Only the ones that Endstone
+  uses (custom data, name, item name, lore, custom model data, glint, max stack size) are tested.
 
 To use a local sandstone copy while you change it, add this to `Cargo.toml`:
 

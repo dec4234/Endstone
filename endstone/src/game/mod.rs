@@ -2,6 +2,7 @@
 
 mod block;
 pub(crate) mod entity;
+mod inventory;
 pub(crate) mod join;
 mod save;
 
@@ -14,7 +15,6 @@ use crate::instance::placement::PlacementRules;
 use crate::instance::{InstanceId, Instances};
 use crate::network::connection::SharedState;
 use crate::network::{ConnectionHandle, Inbound};
-use crate::player::gamemode::GameMode;
 use crate::player::store::SavedAttachments;
 use crate::player::{Hand, Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
@@ -198,19 +198,16 @@ impl GameContext {
 			}
 			Packet::PlayerAction(p) => self.handle_player_action(id, p.status, p.location, p.sequence_id.0),
 			Packet::UseItemOn(p) => self.handle_use_item_on(id, p),
+			Packet::UseItem(p) => self.handle_use_item(id, p.hand, p.sequence.0),
 			Packet::ChunkBatchReceived(p) => player.chunks.batch_received(p.rate),
 			Packet::SetHeldItemServer(p) => {
 				if let Ok(slot) = u8::try_from(p.slot) {
-					player.set_held_slot(slot);
+					player.inventory_mut().set_held_slot(slot);
 				}
 			}
-			// Like vanilla, only a creative mode client can set the items of its inventory.
-			Packet::SetCreativeModeSlot(p) => {
-				if player.game_mode == GameMode::Creative {
-					let item = p.clicked_item.item_id.filter(|_| p.clicked_item.item_count.0 > 0).map(|id| id.0);
-					player.set_inventory_slot(p.slot, item);
-				}
-			}
+			Packet::SetCreativeModeSlot(p) => self.handle_creative_slot(id, p.slot, &p.clicked_item),
+			Packet::ClickContainer(p) => self.handle_click(id, p),
+			Packet::CloseContainerServer(p) => self.handle_close_window(id, p.window_id.0),
 			Packet::Interact(p) => {
 				let offset = Vec3::new(p.target_offset.x, p.target_offset.y, p.target_offset.z);
 				self.handle_interact(id, instance, p.entity_id.0, p.hand, offset, p.sneak_key_pressed);
@@ -387,6 +384,7 @@ impl Game {
 				id,
 			} => {
 				let Some(player_id) = self.ctx.players.by_connection(id) else { return };
+				self.ctx.inventory_before_leave(player_id);
 				if let Some(mut player) = self.ctx.players.remove(player_id) {
 					self.update_player_count();
 					self.ctx.player_left_entities(&mut player);
@@ -460,6 +458,11 @@ impl Game {
 					&& let Some(p) = self.ctx.players.get_mut(player)
 				{
 					p.on_ground = saved.on_ground;
+					let inventory = p.inventory_mut();
+					for (slot, item) in saved.inventory {
+						inventory.set(slot, item);
+					}
+					inventory.set_held_slot(saved.held_slot);
 					self.ctx.saved_attachments.load(&saved.attachments, p.attachments_mut());
 				}
 				self.update_player_count();
@@ -502,6 +505,7 @@ impl Game {
 		ctx.sync_commands();
 		ctx.sync_blocks();
 		ctx.send_chunks();
+		ctx.sync_inventories();
 		ctx.sync_entities();
 		if tick.is_multiple_of(CHUNK_UNLOAD_INTERVAL) {
 			ctx.unload_unused_chunks();
@@ -543,6 +547,7 @@ mod tests {
 	use crate::network::ConnectionId;
 	use crate::network::Outbound;
 	use crate::network::login::GameProfile;
+	use crate::player::gamemode::GameMode;
 	use sandstone::protocol::game::world::block_states::STONE;
 	use sandstone::protocol::packets::packet_parts::PlayerPositionFlags;
 	use sandstone::protocol::packets::{ConfirmTeleportPacket, SetPlayerPositionPacket, SetPlayerRotationPacket};

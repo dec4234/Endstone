@@ -794,7 +794,7 @@ mod tests {
 		let e = ctx.entities.get_mut(z).unwrap();
 		e.set_position(Vec3::new(2.5, -60.0, 2.0));
 		e.metadata_mut().set_flag(EntityFlag::GLOWING, true);
-		e.set_equipment(crate::entity::EquipmentSlot::Head, Some(1));
+		e.set_equipment(crate::entity::EquipmentSlot::Head, crate::item::ItemStack::of("iron_helmet"));
 		e.swing(Hand::Main);
 		ctx.sync_entities();
 		let sent = packets(&mut rx);

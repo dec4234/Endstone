@@ -16,7 +16,7 @@ use crate::player::gamemode::GameMode;
 use crate::player::{Hand, Player, PlayerId, Vec3};
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
-use sandstone::protocol::packets::packet_parts::player::{PlayerActionStatus, UseItemHand};
+use sandstone::protocol::packets::packet_parts::player::PlayerActionStatus;
 use sandstone::protocol::packets::{AcknowledgeBlockChangePacket, BlockUpdatePacket, Packet, UseItemOnPacket};
 use sandstone::protocol_types::datatypes::game_types::Position;
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -81,9 +81,12 @@ impl GameContext {
 			// client sends only StartedDigging. That needs the block hardness, which sandstone
 			// does not have yet.
 			PlayerActionStatus::FinishedDigging => player.game_mode == GameMode::Survival,
-			PlayerActionStatus::CancelledDigging => false,
+			PlayerActionStatus::CancelledDigging | PlayerActionStatus::ChangeDiggingDirection => false,
 			// Drop and swap are not block changes and have no sequence.
-			_ => return,
+			PlayerActionStatus::DropItem => return self.handle_drop_key(id, false),
+			PlayerActionStatus::DropItemStack => return self.handle_drop_key(id, true),
+			PlayerActionStatus::SwapItemInHand => return self.handle_swap_hands(id),
+			PlayerActionStatus::ShootArrowOrFinishEating | PlayerActionStatus::Stab => return,
 		};
 		player.ack_block_change(sequence);
 		if breaks {
@@ -118,15 +121,17 @@ impl GameContext {
 		if player.game_mode == GameMode::Spectator {
 			return;
 		}
-		let hand = match p.hand {
-			UseItemHand::MainHand => Hand::Main,
-			UseItemHand::OffHand => Hand::Off,
-		};
+		let hand = super::inventory::to_hand(p.hand);
 		let against = BlockPos::from_position(&p.location);
 		let target = against.relative(p.face);
 		let cursor = Vec3::new(p.cursor_position_x as f64, p.cursor_position_y as f64, p.cursor_position_z as f64);
 		if !self.player_place_block(id, hand, against, target, p.face, cursor) {
 			self.resend_blocks(id, &[against, target]);
+			// The client may have used an item for a block that it predicted.
+			if let Some(player) = self.players.get_mut(id) {
+				let slot = player.hand_slot(hand);
+				player.resync_slot(slot);
+			}
 		}
 	}
 
@@ -135,12 +140,13 @@ impl GameContext {
 		let Some(player) = self.players.get(id) else { return false };
 		let instance_id = player.instance;
 		let Some(instance) = self.instances.get(instance_id) else { return false };
-		// TODO(plan milestone 6): adventure mode places only with the `can_place_on` component.
+		// TODO: adventure mode places only with the `can_place_on` component (needs block predicates).
 		if player.game_mode == GameMode::Adventure {
 			return false;
 		}
 		let Some(item) = player.item_in_hand(hand) else { return false };
-		let Some(mut block) = block_for_item(item) else { return false };
+		let Some(mut block) = block_for_item(item.item()) else { return false };
+		let item = item.clone();
 		if !within_reach(player, against) || !player.chunks.has(ChunkPos::of_block(target.x, target.z)) {
 			return false;
 		}
@@ -180,6 +186,7 @@ impl GameContext {
 			return false;
 		}
 		self.update_neighbors(instance_id, target);
+		self.use_one_item(id, hand);
 		true
 	}
 
@@ -288,6 +295,7 @@ mod tests {
 	use crate::player::PlayerSpawn;
 	use sandstone::protocol::game::player::inventory::slotdata::SlotData;
 	use sandstone::protocol::game::world::block_states::{DIRT, STONE};
+	use sandstone::protocol::packets::packet_parts::player::UseItemHand;
 	use sandstone::protocol::packets::{ChunkBatchReceivedPacket, PlayerActionPacket, SetCreativeModeSlotPacket, SetHeldItemServerPacket};
 	use tokio::sync::mpsc;
 

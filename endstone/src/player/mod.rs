@@ -5,9 +5,12 @@ pub mod store;
 
 use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::meta::{EntityFlag, MetadataValue, Pose, index};
-use crate::entity::{Animation, EntityRef, Equipment, EquipmentSlot, PLAYER_VIEW_DISTANCE, Tracked};
+use crate::entity::{Animation, EntityRef, Equipment, PLAYER_VIEW_DISTANCE, Tracked};
 use crate::instance::view::ChunkTracker;
 use crate::instance::{ChunkView, InstanceId};
+use crate::inventory::sync::WindowSync;
+use crate::inventory::{Menu, PlayerInventory, slot};
+use crate::item::ItemStack;
 use crate::network::login::{GameProfile, ProfileProperty};
 use crate::network::{ConnectionHandle, ConnectionId};
 use crate::player::gamemode::GameMode;
@@ -15,7 +18,7 @@ use crate::text::Text;
 use sandstone::protocol::packets::packet_parts::GameEventType;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
-use sandstone::protocol::packets::{DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SyncPlayerPositionPacket, SystemChatMessagePacket};
+use sandstone::protocol::packets::{DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SetHeldItemPacket, SyncPlayerPositionPacket, SystemChatMessagePacket};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::{HashMap, HashSet};
@@ -98,12 +101,13 @@ pub struct Player {
 
 	/// The chunks that the client has and the chunks that wait to be sent.
 	pub(crate) chunks: ChunkTracker,
-	/// The selected hotbar slot (0 to 8).
-	held_slot: u8,
-	/// The item IDs in the hotbar slots and in the off hand. Only creative mode changes them now.
-	/// TODO(plan milestone 6): the full inventory.
-	hotbar: [Option<i32>; 9],
-	off_hand: Option<i32>,
+	/// The items, the cursor and the selected hotbar slot.
+	pub(crate) inventory: PlayerInventory,
+	/// The menu that the player has open. Use `GameContext::open_menu` and
+	/// `GameContext::close_menu` to change it.
+	pub(crate) menu: Option<Menu>,
+	/// The slots of the open window that the client has.
+	pub(crate) window: WindowSync,
 	/// The highest block change sequence that the server must acknowledge at the end of the tick.
 	pub(crate) block_ack: Option<i32>,
 	/// The ID of the last Synchronize Player Position that the client did not confirm. Vanilla
@@ -149,9 +153,9 @@ impl Player {
 			previous_game_mode: spawn.previous_game_mode,
 			permission_level: spawn.permission_level.min(4),
 			chunks: ChunkTracker::new(),
-			held_slot: 0,
-			hotbar: [None; 9],
-			off_hand: None,
+			inventory: PlayerInventory::new(),
+			menu: None,
+			window: WindowSync::default(),
 			block_ack: None,
 			pending_teleport: None,
 			next_teleport_id: 1,
@@ -321,43 +325,65 @@ impl Player {
 		Vec3::new(self.position.x, self.position.y + 1.62, self.position.z)
 	}
 
+	/// The items of the player. A change goes to the client at the end of the tick.
+	pub fn inventory(&self) -> &PlayerInventory {
+		&self.inventory
+	}
+
+	pub fn inventory_mut(&mut self) -> &mut PlayerInventory {
+		&mut self.inventory
+	}
+
+	/// The menu that the player has open.
+	pub fn menu(&self) -> Option<&Menu> {
+		self.menu.as_ref()
+	}
+
+	/// Change the items of the open menu. The player gets the changes at the end of the tick.
+	pub fn menu_mut(&mut self) -> Option<&mut Menu> {
+		self.menu.as_mut()
+	}
+
 	/// The selected hotbar slot (0 to 8).
 	pub fn held_slot(&self) -> u8 {
-		self.held_slot
+		self.inventory.held_slot()
 	}
 
-	/// The item ID in a hand, if the server knows it. In this version the server knows only the
-	/// items that a creative mode client puts in the hotbar and the off hand.
-	pub fn item_in_hand(&self, hand: Hand) -> Option<i32> {
-		match hand {
-			Hand::Main => self.hotbar[self.held_slot as usize],
-			Hand::Off => self.off_hand,
-		}
-	}
-
-	pub(crate) fn set_held_slot(&mut self, slot: u8) {
+	/// Select a hotbar slot (0 to 8) and tell the client. Other values do nothing.
+	pub fn set_held_slot(&mut self, slot: u8) {
 		if slot < 9 {
-			self.held_slot = slot;
-			self.update_hand_equipment();
+			self.inventory.set_held_slot(slot);
+			self.connection.send(Packet::SetHeldItem(SetHeldItemPacket::new(VarInt(slot as i32))));
 		}
 	}
 
-	/// Copy the items in the hands to the equipment that other players see.
-	fn update_hand_equipment(&mut self) {
-		let (main, off) = (self.item_in_hand(Hand::Main), self.item_in_hand(Hand::Off));
-		self.tracked.equipment.set(EquipmentSlot::MainHand, main);
-		self.tracked.equipment.set(EquipmentSlot::OffHand, off);
+	/// The item in a hand.
+	pub fn item_in_hand(&self, hand: Hand) -> Option<&ItemStack> {
+		match hand {
+			Hand::Main => self.inventory.main_hand(),
+			Hand::Off => self.inventory.off_hand(),
+		}
 	}
 
-	/// Set an item in a slot of the player inventory window (36 to 44 is the hotbar, 45 is the
-	/// off hand). Other slots are ignored for now.
-	pub(crate) fn set_inventory_slot(&mut self, slot: i16, item: Option<i32>) {
-		match slot {
-			36..=44 => self.hotbar[(slot - 36) as usize] = item,
-			45 => self.off_hand = item,
-			_ => return,
+	/// The window slot of a hand.
+	pub fn hand_slot(&self, hand: Hand) -> usize {
+		match hand {
+			Hand::Main => slot::hotbar(self.held_slot()),
+			Hand::Off => slot::OFF_HAND,
 		}
-		self.update_hand_equipment();
+	}
+
+	/// Make the client get a player inventory slot again at the end of the tick, after an action
+	/// that the client predicted and that the server did not do.
+	pub(crate) fn resync_slot(&mut self, player_slot: usize) {
+		let menu_size = self.menu.as_ref().map(Menu::size);
+		self.window.forget_player_slot(player_slot, menu_size);
+		self.inventory.changed = true;
+	}
+
+	/// Send all slots of the open window again at the end of the tick.
+	pub(crate) fn resync_window(&mut self) {
+		self.window.needs_full = true;
 	}
 
 	/// Acknowledge a block change sequence at the end of the tick.

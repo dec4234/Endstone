@@ -5,13 +5,14 @@
 //! autosave and at shutdown. The saves run off the game thread.
 //!
 //! The store saves the position, the look direction, the instance (by its name, see
-//! `Instance::with_name`), the game mode, and the attachments whose types are in
-//! `ctx.saved_attachments`.
-//!
-//! TODO(plan milestone 6): save the inventory.
+//! `Instance::with_name`), the game mode, the inventory (not the crafting grid, which goes back
+//! into the inventory when a player leaves), the held slot, and the attachments whose types are
+//! in `ctx.saved_attachments`.
 
 use crate::attachment::Attachments;
 use crate::instance::Instances;
+use crate::inventory::slot;
+use crate::item::ItemStack;
 use crate::player::gamemode::GameMode;
 use crate::player::{Player, Vec3};
 use log::warn;
@@ -34,6 +35,11 @@ pub struct SavedPlayer {
 	pub on_ground: bool,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
+	/// The items, by player inventory window slot (see `inventory::slot`): armor, main, hotbar
+	/// and off hand.
+	pub inventory: Vec<(usize, ItemStack)>,
+	/// The selected hotbar slot (0 to 8).
+	pub held_slot: u8,
 	/// The saved attachments: one tag for each `SavedAttachment::KEY`.
 	pub attachments: NbtCompound,
 }
@@ -49,6 +55,8 @@ impl SavedPlayer {
 			on_ground: player.on_ground,
 			game_mode: player.game_mode,
 			previous_game_mode: player.previous_game_mode,
+			inventory: player.inventory().iter().filter(|(s, _)| *s >= slot::HEAD).map(|(s, i)| (s, i.clone())).collect(),
+			held_slot: player.held_slot(),
 			attachments: saved.save(&player.attachments),
 		}
 	}

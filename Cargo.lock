@@ -1674,6 +1674,7 @@ dependencies = [
  "image",
  "log",
  "lz4_flex",
+ "md-5",
  "paste",
  "rand",
  "regex",

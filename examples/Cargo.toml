@@ -43,3 +43,7 @@ path = "entities.rs"
 [[example]]
 name = "walker_bot"
 path = "walker_bot.rs"
+
+[[example]]
+name = "menus"
+path = "menus.rs"
