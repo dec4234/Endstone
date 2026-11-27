@@ -170,16 +170,20 @@ impl Debug for Scheduler {
 }
 
 impl GameContext {
-	/// Run the results of the complete futures, then the tasks that are due at `ctx.tick`.
-	pub(crate) fn run_scheduler(&mut self) {
-		self.scheduler.now = self.tick;
-
+	/// Run the results of the complete futures only.
+	pub(crate) fn run_async_completions(&mut self) {
 		while let Ok((id, then)) = self.scheduler.completed_rx.try_recv() {
 			// A cancelled future can complete before the abort, so check that it is still wanted.
 			if self.scheduler.running_async.remove(&id).is_some() {
 				then(self);
 			}
 		}
+	}
+
+	/// Run the results of the complete futures, then the tasks that are due at `ctx.tick`.
+	pub(crate) fn run_scheduler(&mut self) {
+		self.scheduler.now = self.tick;
+		self.run_async_completions();
 
 		let due: Vec<TaskId> = self.scheduler.tasks.iter().filter(|(_, t)| t.next_run <= self.tick).map(|(id, _)| *id).collect();
 		for id in due {

@@ -2,6 +2,7 @@
 
 mod block;
 pub(crate) mod join;
+mod save;
 
 use crate::attachment::Attachments;
 use crate::command::{CommandSender, Commands};
@@ -12,6 +13,7 @@ use crate::instance::{InstanceId, Instances};
 use crate::network::connection::SharedState;
 use crate::network::{ConnectionHandle, Inbound};
 use crate::player::gamemode::GameMode;
+use crate::player::store::SavedAttachments;
 use crate::player::{Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
 use crate::scheduler::Scheduler;
@@ -59,8 +61,11 @@ pub struct GameContext {
 	pub resources: Attachments,
 	/// The placement rules of blocks (walls, fences, stairs). The core has none.
 	pub placement_rules: PlacementRules,
+	/// The attachment types that the player store saves.
+	pub saved_attachments: SavedAttachments,
 	pub tick: u64,
 	queue: Vec<GameCommand>,
+	saves: save::Saves,
 	pub(crate) stop_requested: bool,
 }
 
@@ -79,8 +84,10 @@ impl GameContext {
 			},
 			resources: Attachments::new(),
 			placement_rules: PlacementRules::new(),
+			saved_attachments: SavedAttachments::new(),
 			tick: 0,
 			queue: Vec::new(),
+			saves: save::Saves::default(),
 			stop_requested: false,
 		}
 	}
@@ -330,18 +337,21 @@ impl Game {
 			}
 		}
 
-		self.stop();
+		self.stop().await;
 	}
 
-	/// The plugins save their data while the players are still online, then the players get
-	/// "Server closed" (the same message as vanilla).
-	fn stop(&mut self) {
+	/// The plugins stop while the players are still online. Then the server saves the players
+	/// and the instances, the players get "Server closed" (the same message as vanilla), and the
+	/// server waits until all saves are on disk.
+	async fn stop(&mut self) {
 		self.plugins.disable(&mut self.ctx);
+		self.ctx.save_all();
 		for player in self.ctx.players.values() {
 			player.kick("Server closed");
 		}
 		self.ctx.players.clear();
 		self.update_player_count();
+		self.ctx.wait_for_saves().await;
 	}
 
 	fn handle_inbound(&mut self, msg: Inbound) {
@@ -356,10 +366,12 @@ impl Game {
 				let Some(player_id) = self.ctx.players.by_connection(id) else { return };
 				if let Some(player) = self.ctx.players.remove(player_id) {
 					self.update_player_count();
-					self.ctx.fire(&mut PlayerLeave {
+					let mut leave = PlayerLeave {
 						player,
-					});
+					};
+					self.ctx.fire(&mut leave);
 					self.ctx.events.remove_player(player_id);
+					self.ctx.save_left_player(&leave.player);
 				}
 			}
 			Inbound::Packet {
@@ -387,6 +399,16 @@ impl Game {
 			0
 		};
 		let mut pre_join = PlayerPreJoin::new(profile, config.default_gamemode, permission_level);
+		if let Some(saved) = self.ctx.load_saved_player(pre_join.profile.uuid, &name) {
+			pre_join.instance = saved.instance.as_deref().and_then(|n| self.ctx.instances.by_name(n));
+			if pre_join.instance.is_some() {
+				pre_join.position = Some(saved.position);
+				pre_join.rotation = Some((saved.yaw, saved.pitch));
+			}
+			pre_join.game_mode = saved.game_mode;
+			pre_join.previous_game_mode = saved.previous_game_mode;
+			pre_join.saved = Some(saved);
+		}
 		self.ctx.fire(&mut pre_join);
 
 		let Some(instance) = pre_join.instance.and_then(|id| self.ctx.instances.get(id).map(|i| (id, i))) else {
@@ -407,8 +429,15 @@ impl Game {
 			permission_level: pre_join.permission_level,
 		};
 
+		let saved = pre_join.saved;
 		match join::place_new_player(&mut self.ctx, handle.clone(), pre_join.profile, spawn) {
 			Ok(player) => {
+				if let Some(saved) = saved
+					&& let Some(p) = self.ctx.players.get_mut(player)
+				{
+					p.on_ground = saved.on_ground;
+					self.ctx.saved_attachments.load(&saved.attachments, p.attachments_mut());
+				}
 				self.update_player_count();
 				self.ctx.fire(&mut PlayerJoin {
 					player,
@@ -450,6 +479,7 @@ impl Game {
 		if tick.is_multiple_of(CHUNK_UNLOAD_INTERVAL) {
 			ctx.unload_unused_chunks();
 		}
+		ctx.autosave();
 	}
 
 	fn keep_alive(&mut self) {

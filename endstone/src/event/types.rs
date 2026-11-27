@@ -5,6 +5,7 @@ use crate::instance::InstanceId;
 use crate::instance::block::BlockPos;
 use crate::network::login::GameProfile;
 use crate::player::gamemode::GameMode;
+use crate::player::store::SavedPlayer;
 use crate::player::{Hand, Location, Player, PlayerId, Vec3};
 use crate::scheduler::TaskId;
 use crate::text::Text;
@@ -17,6 +18,10 @@ use sandstone::protocol::packets::packet_parts::block::BlockFace;
 ///
 /// All listeners get the event in priority order, so a later listener can change the choice of
 /// an earlier listener. The player has no `PlayerId` yet, so player filters do not get it.
+///
+/// If the server has a `PlayerStore` with data for the player, the event starts with that data:
+/// the instance (if an instance has the saved name), the position, the look direction and the
+/// game mode. `saved` holds all of it.
 #[derive(Debug)]
 pub struct PlayerPreJoin {
 	pub profile: GameProfile,
@@ -31,6 +36,9 @@ pub struct PlayerPreJoin {
 	/// The permission level for commands (0 to 4, like vanilla operator levels). The default is
 	/// `ServerConfig::op_permission_level` for the players in `ServerConfig::operators`, else 0.
 	pub permission_level: u8,
+	/// The data from the player store, or `None` for a new player or a server with no store.
+	/// The saved attachments are added to the player after this event.
+	pub saved: Option<SavedPlayer>,
 }
 
 impl PlayerPreJoin {
@@ -43,6 +51,7 @@ impl PlayerPreJoin {
 			game_mode,
 			previous_game_mode: None,
 			permission_level,
+			saved: None,
 		}
 	}
 
@@ -387,3 +396,33 @@ impl Event for BlockPlace {
 	}
 }
 cancellable!(BlockPlace);
+
+/// An instance starts a full save (`ctx.save_instance`, `ctx.save_all`, an autosave or the
+/// shutdown). The chunks are copied after this event, so a listener can still change blocks.
+/// Save plugin data of the instance here. The save of chunks at unload does not fire this event.
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceSave {
+	pub instance: InstanceId,
+}
+
+impl Event for InstanceSave {
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// The chunks of a full save are on disk (or failed). `chunks` is the number of chunks in the
+/// save, and `failed` is the number that did not save. They keep their save flag, so the next
+/// save tries again.
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceSaved {
+	pub instance: InstanceId,
+	pub chunks: usize,
+	pub failed: usize,
+}
+
+impl Event for InstanceSaved {
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}

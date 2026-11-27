@@ -1,14 +1,20 @@
 //! Player data files: `players/data/<uuid>.dat`. The tag names are the same as vanilla, so a
 //! vanilla server can read the position, the dimension and the game mode, and the reverse.
+//!
+//! A save keeps the tags of the old file that Endstone does not use (for example the inventory
+//! of a player from a vanilla server).
 
 use crate::storage::{read_nbt_file, write_nbt_file};
-use endstone::Vec3;
 use endstone::instance::dimension::DimensionKey;
 use endstone::player::gamemode::GameMode;
+use endstone::{PlayerStore, SavedPlayer, Vec3};
 use sandstone::protocol::game::world::anvil::DATA_VERSION;
 use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use std::path::PathBuf;
 use uuid::Uuid;
+
+/// The tag that holds the saved attachments of plugins. Vanilla ignores it.
+pub const ATTACHMENTS_TAG: &str = "endstone:attachments";
 
 /// The saved state of a player.
 ///
@@ -16,28 +22,69 @@ use uuid::Uuid;
 /// game has them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerData {
-	pub dimension: DimensionKey,
+	/// `None` if the player was in an instance with no name. Vanilla always writes a dimension.
+	pub dimension: Option<DimensionKey>,
 	pub position: Vec3,
 	pub yaw: f32,
 	pub pitch: f32,
 	pub on_ground: bool,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
+	/// The saved attachments (`ATTACHMENTS_TAG`).
+	pub attachments: NbtCompound,
 }
 
 impl PlayerData {
 	pub fn to_nbt(&self) -> NbtCompound {
 		let mut nbt = NbtCompound::new(Some(""));
+		self.write_into(&mut nbt);
+		nbt
+	}
+
+	/// Write the tags into `nbt`, and keep its other tags.
+	pub fn write_into(&self, nbt: &mut NbtCompound) {
+		nbt.root_name = Some(String::new());
 		nbt.add("DataVersion", DATA_VERSION);
-		nbt.add("Dimension", self.dimension.as_str());
+		match &self.dimension {
+			Some(dimension) => nbt.add("Dimension", dimension.as_str()),
+			None => nbt.remove("Dimension"),
+		}
 		nbt.add("Pos", vec![self.position.x, self.position.y, self.position.z]);
 		nbt.add("Rotation", vec![self.yaw, self.pitch]);
 		nbt.add("OnGround", self.on_ground);
 		nbt.add("playerGameType", self.game_mode.id());
-		if let Some(previous) = self.previous_game_mode {
-			nbt.add("previousPlayerGameType", previous.id());
+		match self.previous_game_mode {
+			Some(previous) => nbt.add("previousPlayerGameType", previous.id()),
+			None => nbt.remove("previousPlayerGameType"),
 		}
-		nbt
+		nbt.add(ATTACHMENTS_TAG, self.attachments.clone());
+	}
+
+	/// The saved player for the core. The instance name is the dimension key.
+	pub fn to_saved(&self) -> SavedPlayer {
+		SavedPlayer {
+			instance: self.dimension.as_ref().map(|d| d.as_str().to_string()),
+			position: self.position,
+			yaw: self.yaw,
+			pitch: self.pitch,
+			on_ground: self.on_ground,
+			game_mode: self.game_mode,
+			previous_game_mode: self.previous_game_mode,
+			attachments: self.attachments.clone(),
+		}
+	}
+
+	pub fn from_saved(saved: &SavedPlayer) -> Self {
+		Self {
+			dimension: saved.instance.as_deref().map(DimensionKey::new),
+			position: saved.position,
+			yaw: saved.yaw,
+			pitch: saved.pitch,
+			on_ground: saved.on_ground,
+			game_mode: saved.game_mode,
+			previous_game_mode: saved.previous_game_mode,
+			attachments: saved.attachments.clone(),
+		}
 	}
 
 	/// Read the data. A missing or wrong tag gives an error, except the optional tags.
@@ -60,7 +107,7 @@ impl PlayerData {
 		};
 
 		Ok(Self {
-			dimension: DimensionKey::new(nbt.get_string("Dimension").unwrap_or_else(|| DimensionKey::OVERWORLD.to_string())),
+			dimension: nbt.get_string("Dimension").map(DimensionKey::new),
 			position: Vec3 {
 				x,
 				y,
@@ -71,6 +118,14 @@ impl PlayerData {
 			on_ground: matches!(nbt.get("OnGround"), Some(NbtTag::Byte(b)) if *b != 0),
 			game_mode,
 			previous_game_mode,
+			attachments: match nbt.get(ATTACHMENTS_TAG) {
+				Some(NbtTag::Compound(c)) => {
+					let mut c = c.clone();
+					c.root_name = None;
+					c
+				}
+				_ => NbtCompound::new_no_name(),
+			},
 		})
 	}
 }
@@ -110,8 +165,26 @@ impl PlayerDataStorage {
 		PlayerData::from_nbt(&read_nbt_file(&path)?).map(Some)
 	}
 
+	/// Write a player's data. The tags of the old file that `PlayerData` does not have stay.
 	pub fn save(&self, uuid: &Uuid, data: &PlayerData) -> anyhow::Result<()> {
-		write_nbt_file(&self.path(uuid), &data.to_nbt())
+		let path = self.path(uuid);
+		let mut nbt = if path.exists() {
+			read_nbt_file(&path).unwrap_or_else(|_| NbtCompound::new(Some("")))
+		} else {
+			NbtCompound::new(Some(""))
+		};
+		data.write_into(&mut nbt);
+		write_nbt_file(&path, &nbt)
+	}
+}
+
+impl PlayerStore for PlayerDataStorage {
+	fn load(&self, uuid: Uuid) -> anyhow::Result<Option<SavedPlayer>> {
+		Ok(PlayerDataStorage::load(self, &uuid)?.map(|d| d.to_saved()))
+	}
+
+	fn save(&self, uuid: Uuid, _name: &str, data: &SavedPlayer) -> anyhow::Result<()> {
+		PlayerDataStorage::save(self, &uuid, &PlayerData::from_saved(data))
 	}
 }
 
@@ -127,8 +200,10 @@ mod tests {
 	}
 
 	fn sample() -> PlayerData {
+		let mut attachments = NbtCompound::new_no_name();
+		attachments.add("test:coins", 5);
 		PlayerData {
-			dimension: DimensionKey::the_nether(),
+			dimension: Some(DimensionKey::the_nether()),
 			position: Vec3 {
 				x: 12.5,
 				y: 70.0,
@@ -139,7 +214,28 @@ mod tests {
 			on_ground: true,
 			game_mode: GameMode::Creative,
 			previous_game_mode: Some(GameMode::Survival),
+			attachments,
 		}
+	}
+
+	#[test]
+	fn save_keeps_unknown_tags() {
+		let level = temp_level("player-tags");
+		let storage = level.player_data();
+		let uuid = Uuid::from_u128(2);
+		let mut vanilla = sample().to_nbt();
+		vanilla.add("Health", 20.0f32);
+		write_nbt_file(&storage.path(&uuid), &vanilla).unwrap();
+
+		let mut data = sample();
+		data.previous_game_mode = None;
+		storage.save(&uuid, &data).unwrap();
+		let nbt = read_nbt_file(&storage.path(&uuid)).unwrap();
+		assert_eq!(nbt.get("Health"), Some(&NbtTag::Float(20.0)));
+		assert!(nbt.get("previousPlayerGameType").is_none());
+		assert_eq!(storage.load(&uuid).unwrap(), Some(data.clone()));
+		assert_eq!(PlayerData::from_saved(&data.to_saved()), data);
+		std::fs::remove_dir_all(level.root()).unwrap();
 	}
 
 	#[test]

@@ -1,19 +1,22 @@
 //! Optional vanilla parts for Endstone.
 //!
-//! `VanillaPlugin` makes the three vanilla dimensions as instances, saves player data in the
-//! vanilla 26.x folder layout, and puts each player back where the player left. It also adds the
-//! vanilla commands `/tp` and `/gamemode` (see `commands`).
+//! `VanillaPlugin` opens a level folder in the vanilla 26.x layout: it makes the three vanilla
+//! dimensions as instances that load and save Anvil region files, reads and writes `level.dat`,
+//! holds `session.lock`, and saves player data, so each player comes back where the player left.
+//! It also adds the vanilla commands `/tp` and `/gamemode` (see `commands`).
 
 pub mod commands;
 pub mod storage;
 
 use crate::storage::LevelStorage;
-use crate::storage::player_data::PlayerData;
-use endstone::event::{PlayerLeave, PlayerPreJoin};
+use crate::storage::anvil::AnvilChunkLoader;
+use crate::storage::level_dat::{LevelData, SessionLock, WorldSpawn};
+use endstone::event::{InstanceSave, PlayerPreJoin};
+use endstone::instance::SpawnPoint;
 use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::{GameContext, Instance, InstanceId, Instances, Player, Plugin, Priority};
-use log::{debug, error, info, warn};
+use endstone::{GameContext, Instance, InstanceId, Plugin, Priority, SavePolicy};
+use log::{error, info, warn};
 use sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, END_STONE, GRASS_BLOCK, NETHERRACK};
 use std::collections::HashMap;
 
@@ -43,32 +46,81 @@ pub fn vanilla_instances() -> Vec<Instance> {
 	]
 }
 
-/// A vanilla-style server: one instance for each vanilla dimension, and player data files.
+/// A vanilla-style server: one instance for each vanilla dimension, Anvil region files,
+/// `level.dat` and player data files.
 ///
 /// When it is enabled, the plugin puts a `VanillaLevel` in `ctx.resources`, so other plugins can
-/// find the vanilla instances and save players.
+/// find the vanilla instances.
 pub struct VanillaPlugin {
-	storage: LevelStorage,
+	level: Option<VanillaLevel>,
 	instances: Vec<Instance>,
 }
 
 impl VanillaPlugin {
-	/// Save to the folder `level_name` (vanilla: `level-name`), with the vanilla dimensions.
-	pub fn new(level_name: impl Into<std::path::PathBuf>) -> Self {
-		Self::with_instances(level_name, vanilla_instances())
+	/// Open (or make) the level folder `level_name` (vanilla: `level-name`) with the vanilla
+	/// dimensions. Gives an error if another server holds the `session.lock` of the folder, or
+	/// if `level.dat` does not read.
+	pub fn open(level_name: impl Into<std::path::PathBuf>) -> anyhow::Result<Self> {
+		Self::open_with_instances(level_name, vanilla_instances())
 	}
 
 	/// Use other instances. Each instance must have a different dimension key. New players go to
 	/// the overworld, or to the first instance if there is no overworld.
-	pub fn with_instances(level_name: impl Into<std::path::PathBuf>, instances: Vec<Instance>) -> Self {
-		Self {
-			storage: LevelStorage::new(level_name),
+	///
+	/// Each instance gets an `AnvilChunkLoader` for the region folder of its dimension key, and
+	/// its name becomes its dimension key (the player data saves the dimension). An instance
+	/// with `SavePolicy::Never` gets `SavePolicy::Autosave` every `AUTOSAVE_INTERVAL_TICKS`.
+	pub fn open_with_instances(level_name: impl Into<std::path::PathBuf>, instances: Vec<Instance>) -> anyhow::Result<Self> {
+		let storage = LevelStorage::new(level_name);
+		let lock = SessionLock::acquire(storage.root())?;
+		let level_data = match LevelData::read(&storage.level_dat())? {
+			Some(data) => {
+				info!("Loaded {}", storage.level_dat().display());
+				data
+			}
+			None => LevelData::new(storage.root().file_name().and_then(|n| n.to_str()).unwrap_or("world")),
+		};
+
+		let instances = instances
+			.into_iter()
+			.map(|instance| {
+				let key = instance.dimension_key.clone();
+				let loader = AnvilChunkLoader::new(storage.region_dir(&key), instance.dimension_type);
+				let mut instance = instance.with_loader(loader).with_name(key.as_str());
+				if instance.save_policy() == SavePolicy::Never {
+					instance.set_save_policy(SavePolicy::Autosave {
+						interval: AUTOSAVE_INTERVAL_TICKS,
+					});
+				}
+				if let Some(spawn) = level_data.spawn.as_ref().filter(|s| s.dimension == key) {
+					instance.spawn = SpawnPoint {
+						x: spawn.x,
+						y: spawn.y,
+						z: spawn.z,
+						yaw: spawn.yaw,
+					};
+				}
+				instance
+			})
+			.collect();
+
+		Ok(Self {
+			level: Some(VanillaLevel {
+				storage,
+				dimensions: HashMap::new(),
+				default_instance: None,
+				start_time: level_data.time,
+				level_data,
+				start_tick: 0,
+				stopping: false,
+				_lock: lock,
+			}),
 			instances,
-		}
+		})
 	}
 }
 
-/// The vanilla level: the folder and the instance of each dimension key. It is in
+/// The vanilla level: the folder, the instance of each dimension key and `level.dat`. It is in
 /// `ctx.resources` while `VanillaPlugin` is enabled.
 #[derive(Debug)]
 pub struct VanillaLevel {
@@ -77,6 +129,14 @@ pub struct VanillaLevel {
 	dimensions: HashMap<DimensionKey, InstanceId>,
 	/// The instance for new players.
 	default_instance: Option<InstanceId>,
+	/// `level.dat` as it was read (or made) at the start.
+	level_data: LevelData,
+	/// The `Time` of `level.dat` and the server tick at the start.
+	start_time: i64,
+	start_tick: u64,
+	/// True after `on_disable`: the shutdown wrote `level.dat`, so a later save does not write it.
+	stopping: bool,
+	_lock: SessionLock,
 }
 
 impl VanillaLevel {
@@ -99,62 +159,39 @@ impl VanillaLevel {
 		self.default_instance
 	}
 
-	/// The state to save in the player data file.
-	pub fn player_data(instances: &Instances, player: &Player) -> Option<PlayerData> {
-		Some(PlayerData {
-			dimension: instances.get(player.instance())?.dimension_key.clone(),
-			position: player.position,
-			yaw: player.yaw,
-			pitch: player.pitch,
-			on_ground: player.on_ground,
-			game_mode: player.game_mode,
-			previous_game_mode: player.previous_game_mode,
-		})
-	}
-
-	/// Save the data of one player. Errors go to the log, the same as vanilla.
-	pub fn save_player(&self, instances: &Instances, player: &Player) {
-		let Some(data) = Self::player_data(instances, player) else {
-			warn!("Cannot save the player data of {}: the player is not in an instance", player.name);
-			return;
-		};
-		if let Err(e) = self.storage.player_data().save(&player.uuid, &data) {
-			error!("Cannot save the player data of {} ({}): {e:#}", player.name, player.uuid);
+	/// The current `level.dat` data: the time and the spawn point of the default instance now.
+	pub fn level_data(&self, ctx: &GameContext) -> LevelData {
+		let mut data = self.level_data.clone();
+		data.time = self.start_time + ctx.tick.saturating_sub(self.start_tick) as i64;
+		if let Some(instance) = self.default_instance.and_then(|id| ctx.instances.get(id)) {
+			data.spawn = Some(WorldSpawn {
+				dimension: instance.dimension_key.clone(),
+				x: instance.spawn.x,
+				y: instance.spawn.y,
+				z: instance.spawn.z,
+				yaw: instance.spawn.yaw,
+				pitch: 0.0,
+			});
 		}
+		data
 	}
 
-	/// Save all players that are online.
-	/// TODO(plan milestone 7): save changed chunks.
-	pub fn save_all(&self, ctx: &GameContext) {
-		for player in ctx.players.values() {
-			self.save_player(&ctx.instances, player);
-		}
-	}
-
-	/// Put the player where the saved data says, or at the spawn point of the default instance.
+	/// Put a new player at the spawn point of the default instance. The core already used the
+	/// saved data of a player who was here before.
 	fn pre_join(&self, join: &mut PlayerPreJoin) {
-		let profile = &join.profile;
-		let saved = match self.storage.player_data().load(&profile.uuid) {
-			Ok(saved) => saved,
-			Err(e) => {
-				warn!("Cannot read the player data of {} ({}), so the player starts at spawn: {e:#}", profile.name, profile.uuid);
-				None
-			}
-		};
-
-		join.instance = self.default_instance;
-		let Some(data) = saved else { return };
-		join.game_mode = data.game_mode;
-		join.previous_game_mode = data.previous_game_mode;
-		match self.dimensions.get(&data.dimension) {
-			Some(instance) => {
-				info!("Loaded player data of {} in {} at {:?}", profile.name, data.dimension, data.position);
-				join.instance = Some(*instance);
-				join.position = Some(data.position);
-				join.rotation = Some((data.yaw, data.pitch));
-			}
-			None => warn!("Player {} was in unknown dimension {}, so the player starts at spawn", profile.name, data.dimension),
+		if join.instance.is_some() {
+			return;
 		}
+		if let Some(saved) = &join.saved {
+			warn!(
+				"Player {} was in unknown dimension {}, so the player starts at spawn",
+				join.profile.name,
+				saved.instance.as_deref().unwrap_or("(none)")
+			);
+		}
+		join.instance = self.default_instance;
+		join.position = None;
+		join.rotation = None;
 	}
 }
 
@@ -164,26 +201,27 @@ impl Plugin for VanillaPlugin {
 	}
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
+		let Some(mut level) = self.level.take() else {
+			error!("The vanilla plugin can be enabled one time only");
+			return;
+		};
 		commands::register(&mut ctx.commands);
-		let mut dimensions = HashMap::new();
 		for instance in self.instances.drain(..) {
 			let key = instance.dimension_key.clone();
-			if dimensions.contains_key(&key) {
+			if level.dimensions.contains_key(&key) {
 				warn!("Two vanilla instances have the dimension key {key}, so the second one is not used");
 				continue;
 			}
-			dimensions.insert(key, ctx.instances.add(instance));
+			level.dimensions.insert(key, ctx.instances.add(instance));
 		}
-		let default_instance = dimensions.get(&DimensionKey::overworld()).or(dimensions.values().next()).copied();
-		let mut keys: Vec<_> = dimensions.keys().map(|k| k.as_str()).collect();
+		level.default_instance = level.dimensions.get(&DimensionKey::overworld()).or(level.dimensions.values().next()).copied();
+		level.start_tick = ctx.tick;
+		let mut keys: Vec<_> = level.dimensions.keys().map(|k| k.as_str()).collect();
 		keys.sort();
 		info!("Vanilla dimensions: {}", keys.join(", "));
-		info!("Saving to {}", self.storage.root().display());
-		ctx.resources.insert(VanillaLevel {
-			storage: self.storage.clone(),
-			dimensions,
-			default_instance,
-		});
+		info!("Saving to {}", level.storage.root().display());
+		ctx.set_player_store(level.storage.player_data());
+		ctx.resources.insert(level);
 
 		// A low priority, so that other plugins can change the choice.
 		ctx.events.listen::<PlayerPreJoin>().priority(Priority::LOW).handle(|ctx, join| {
@@ -191,23 +229,32 @@ impl Plugin for VanillaPlugin {
 				level.pre_join(join);
 			}
 		});
-		ctx.events.listen::<PlayerLeave>().priority(Priority::MONITOR).handle(|ctx, e| {
-			if let Some(level) = VanillaLevel::get(ctx) {
-				level.save_player(&ctx.instances, &e.player);
+		// Write level.dat with each save of the default instance (autosave and `ctx.save_all`).
+		ctx.events.on(|ctx: &mut GameContext, e: &mut InstanceSave| {
+			let Some(level) = ctx.resources.get::<VanillaLevel>() else { return };
+			if level.stopping || level.default_instance != Some(e.instance) {
+				return;
 			}
-		});
-		ctx.scheduler.run_every(AUTOSAVE_INTERVAL_TICKS, |ctx, _| {
-			if let Some(level) = VanillaLevel::get(ctx) {
-				debug!("Autosave");
-				level.save_all(ctx);
-			}
+			let data = level.level_data(ctx);
+			let path = level.storage.level_dat();
+			ctx.scheduler.spawn_async_then(
+				async move { tokio::task::spawn_blocking(move || data.write(&path).map_err(|e| format!("{e:#}"))).await },
+				|_, result| match result {
+					Ok(Ok(())) => {}
+					Ok(Err(e)) => error!("Cannot save level.dat: {e}"),
+					Err(e) => error!("Cannot save level.dat: {e}"),
+				},
+			);
 		});
 	}
 
 	fn on_disable(&mut self, ctx: &mut GameContext) {
-		if let Some(level) = VanillaLevel::get(ctx) {
-			info!("Saving players");
-			level.save_all(ctx);
+		let Some(level) = ctx.resources.get::<VanillaLevel>() else { return };
+		if let Err(e) = level.level_data(ctx).write(&level.storage.level_dat()) {
+			error!("Cannot save level.dat: {e:#}");
+		}
+		if let Some(level) = ctx.resources.get_mut::<VanillaLevel>() {
+			level.stopping = true;
 		}
 	}
 }
@@ -222,5 +269,24 @@ mod tests {
 		let keys: Vec<_> = instances.iter().map(|i| i.dimension_key.as_str()).collect();
 		assert_eq!(keys, [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER, DimensionKey::THE_END]);
 		assert_eq!(instances[0].spawn.y, -60);
+	}
+
+	#[test]
+	fn open_sets_loaders_names_and_policy() {
+		let dir = std::env::temp_dir().join(format!("endstone-vanilla-open-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let plugin = VanillaPlugin::open(&dir).unwrap();
+		assert!(VanillaPlugin::open(&dir).is_err(), "the session lock is held");
+		let overworld = &plugin.instances[0];
+		assert_eq!(overworld.name(), Some(DimensionKey::OVERWORLD));
+		assert!(overworld.can_save());
+		assert_eq!(
+			overworld.save_policy(),
+			SavePolicy::Autosave {
+				interval: AUTOSAVE_INTERVAL_TICKS
+			}
+		);
+		drop(plugin);
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 }

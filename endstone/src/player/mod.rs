@@ -1,6 +1,7 @@
 //! Server-side player state.
 
 pub mod gamemode;
+pub mod store;
 
 use crate::attachment::{Attachments, impl_attachments};
 use crate::instance::view::ChunkTracker;

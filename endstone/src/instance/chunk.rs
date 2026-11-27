@@ -1,7 +1,7 @@
 //! The block model of a chunk column. An instance keeps its loaded chunks as `Chunk` values,
 //! and makes the chunk packets from them.
 
-use crate::instance::block::{is_air, is_fluid};
+use crate::instance::block::{is_air, is_fluid, is_valid_state};
 use crate::instance::dimension::DimensionType;
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::game::world::chunk::{ChunkByteData, ChunkData, ChunkSection, LightArray, LightData, PaletteFormatType, PalletedContainer};
@@ -115,6 +115,31 @@ impl Section {
 		self.non_air == 0
 	}
 
+	/// A section from the packet form. Each state must be a valid state ID.
+	fn from_packet(section: &ChunkSection) -> anyhow::Result<Self> {
+		let states = section.block_states.values(SECTION_BLOCKS).map_err(|e| anyhow::anyhow!("invalid block states: {e}"))?;
+		let biome_values = section.biomes.values(SECTION_BIOMES).map_err(|e| anyhow::anyhow!("invalid biomes: {e}"))?;
+		if let Some(bad) = states.iter().find(|s| !is_valid_state(**s)) {
+			anyhow::bail!("unknown block state ID {bad}");
+		}
+		let mut biomes = [0u16; SECTION_BIOMES];
+		for (biome, value) in biomes.iter_mut().zip(&biome_values) {
+			*biome = u16::try_from(*value).map_err(|_| anyhow::anyhow!("invalid biome ID {value}"))?;
+		}
+		let mut out = Self::filled(states[0]);
+		out.biomes = biomes;
+		if states.iter().any(|s| *s != states[0]) {
+			let mut blocks = Box::new([0u16; SECTION_BLOCKS]);
+			for (block, state) in blocks.iter_mut().zip(&states) {
+				*block = *state as u16;
+			}
+			out.blocks = Blocks::Full(blocks);
+			out.non_air = states.iter().filter(|s| !is_air(**s)).count() as u16;
+			out.fluids = states.iter().filter(|s| is_fluid(**s)).count() as u16;
+		}
+		Ok(out)
+	}
+
 	fn to_packet(&self) -> ChunkSection {
 		let block_states = match &self.blocks {
 			Blocks::Single(state) => PalletedContainer::single_valued(VarInt(*state as i32)),
@@ -145,9 +170,12 @@ pub struct Chunk {
 	/// `track` is true.
 	changes: Vec<Vec<u16>>,
 	track: bool,
-	/// True after a block change, until a save.
-	/// TODO(plan milestone 4.5): the save pass clears this flag.
-	pub(crate) needs_save: bool,
+	/// True after a block change, until a save. This is not the same as `changes`: the sync pass
+	/// clears `changes` each tick, but this flag stays set until the chunk is saved.
+	needs_save: bool,
+	/// True if the loader could not read the saved chunk, so the generator made it. The instance
+	/// never saves this chunk, so the saved data stays on disk.
+	save_blocked: bool,
 }
 
 impl Chunk {
@@ -161,7 +189,23 @@ impl Chunk {
 			changes: vec![Vec::new(); count],
 			track: false,
 			needs_save: false,
+			save_blocked: false,
 		}
+	}
+
+	/// A chunk from the chunk data of a Chunk Data and Update Light packet (for example, from a
+	/// loader that converts a file format to the packet form). The packet must have one section
+	/// for each section of the dimension.
+	pub fn from_packet_data(pos: ChunkPos, dimension: &DimensionType, data: &ChunkData) -> anyhow::Result<Self> {
+		let sections = &data.data.data;
+		if sections.len() != dimension.section_count() {
+			anyhow::bail!("the chunk has {} sections, and the dimension has {}", sections.len(), dimension.section_count());
+		}
+		let mut chunk = Self::new(pos, dimension);
+		for (i, section) in sections.iter().enumerate() {
+			chunk.sections[i] = Section::from_packet(section).map_err(|e| anyhow::anyhow!("section {i}: {e:#}"))?;
+		}
+		Ok(chunk)
 	}
 
 	pub fn pos(&self) -> ChunkPos {
@@ -240,6 +284,38 @@ impl Chunk {
 		self.min_y = other.min_y;
 		self.sections.clone_from(&other.sections);
 		self.changes = vec![Vec::new(); self.sections.len()];
+	}
+
+	/// True if a block changed after the last save (or after the load).
+	pub fn needs_save(&self) -> bool {
+		self.needs_save && !self.save_blocked
+	}
+
+	pub(crate) fn set_needs_save(&mut self, value: bool) {
+		self.needs_save = value;
+	}
+
+	/// True if the chunk has changes but is never saved (its load failed). It stays in memory,
+	/// so that the changes stay while the server runs.
+	pub(crate) fn has_blocked_changes(&self) -> bool {
+		self.save_blocked && self.needs_save
+	}
+
+	pub(crate) fn block_save(&mut self) {
+		self.save_blocked = true;
+	}
+
+	/// A copy for a save: the blocks and biomes only, with no recorded changes.
+	pub(crate) fn save_copy(&self) -> Chunk {
+		Chunk {
+			pos: self.pos,
+			min_y: self.min_y,
+			sections: self.sections.clone(),
+			changes: vec![Vec::new(); self.sections.len()],
+			track: false,
+			needs_save: false,
+			save_blocked: false,
+		}
 	}
 
 	/// Start to record block changes for the sync pass. The instance calls this after the chunk
@@ -368,7 +444,7 @@ mod tests {
 		c.set_block(1, 0, 2, AIR);
 		c.set_block(1, 0, 2, STONE);
 		c.set_block(1, 0, 2, STONE);
-		assert!(c.needs_save);
+		assert!(c.needs_save());
 		let changes = c.take_changes();
 		assert_eq!(changes, vec![(4, vec![(1, 0, 2, STONE)])]);
 		assert_eq!(c.section_y(4), 0);
@@ -387,6 +463,25 @@ mod tests {
 		let values = data.data.data[4].block_states.values(4096).unwrap();
 		assert_eq!(values[0], STONE);
 		assert_eq!(values[1], AIR);
+	}
+
+	#[test]
+	fn packet_data_round_trip() {
+		let mut c = chunk();
+		c.fill_section(0, STONE);
+		c.set_block(3, 5, 7, WATER);
+		c.set_biome(0, 0, 0, 7);
+		let back = Chunk::from_packet_data(ChunkPos::new(2, 3), &DimensionType::OVERWORLD, &c.to_packet_data()).unwrap();
+		assert_eq!(back.pos(), ChunkPos::new(2, 3));
+		assert_eq!(back.block(0, -64, 0), Some(STONE));
+		assert_eq!(back.block(3, 5, 7), Some(WATER));
+		assert_eq!(back.block(3, 6, 7), Some(AIR));
+		let section = &back.sections()[(5 + 64) / 16];
+		assert_eq!((section.non_air, section.fluids), (1, 1));
+		assert!(matches!(back.sections()[1].blocks, Blocks::Single(_)));
+		assert_eq!(back.sections()[4].biomes[0], 7);
+		assert!(!back.needs_save());
+		assert!(Chunk::from_packet_data(ChunkPos::default(), &DimensionType::THE_END, &c.to_packet_data()).is_err());
 	}
 
 	#[test]

@@ -3,6 +3,9 @@
 //! can have many instances, and many instances can use the same dimension type (for example, 50
 //! copies of one arena).
 //!
+//! An instance saves its changed chunks with its loader only if its `SavePolicy` says so. The
+//! default is `SavePolicy::Never`, because most minigame instances must not save.
+//!
 //! The core has no default instance. A plugin adds instances (`ctx.instances.add`) and selects
 //! the instance of each new player in a `PlayerPreJoin` listener.
 
@@ -29,6 +32,7 @@ use sandstone::protocol_types::datatypes::game_types::{ChunkSectionPosition, Sec
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub use view::{ChunkView, chunk_coord};
 
@@ -37,6 +41,37 @@ new_key_type! {
 	/// gives `None`, and a new instance never gets the same ID.
 	pub struct InstanceId;
 }
+
+/// When an instance gives its changed chunks to its loader.
+///
+/// An instance with no loader never saves. An instance that does not save keeps its changed
+/// chunks in memory (they do not unload), so the changes stay while the server runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SavePolicy {
+	/// Never save. No files are written. This is the default.
+	#[default]
+	Never,
+	/// Save a changed chunk when it unloads, and save all changed chunks at `ctx.save_all()`
+	/// (also at shutdown) and `ctx.save_instance()`.
+	OnUnload,
+	/// The same as `OnUnload`, and also save all changed chunks every `interval` ticks.
+	Autosave { interval: u64 },
+}
+
+/// A chunk copy that waits for its save, and the number of the save. A later save of the same
+/// chunk has a higher number.
+type PendingSave = (u64, Arc<Chunk>);
+
+/// The chunks to save in one job, and what the job needs to run off the game thread.
+pub(crate) struct SaveBatch {
+	pub loader: Arc<dyn ChunkLoader>,
+	/// One job at a time for each instance, so that the writes of one chunk stay in order.
+	pub lock: Arc<tokio::sync::Mutex<()>>,
+	pub chunks: Vec<PendingSave>,
+}
+
+/// The result of the save of one chunk.
+pub(crate) type SaveResult = (u64, Arc<Chunk>, Result<(), String>);
 
 /// A block position and a look direction. Players without a selected position appear here.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,6 +94,9 @@ impl SpawnPoint {
 }
 
 pub struct Instance {
+	/// A name that stays the same after a restart (an `InstanceId` does not). A `PlayerStore`
+	/// saves it, so that a player can go back to the same instance.
+	name: Option<String>,
 	/// The dimension name that the client gets (Login and Respawn). It is not an ID: many
 	/// instances can have the same key.
 	pub dimension_key: DimensionKey,
@@ -67,8 +105,14 @@ pub struct Instance {
 	/// The client shows a flat world horizon (no fog below Y 0) if this is true.
 	pub flat: bool,
 	generator: Box<dyn ChunkGenerator>,
-	loader: Option<Box<dyn ChunkLoader>>,
+	loader: Option<Arc<dyn ChunkLoader>>,
+	save_policy: SavePolicy,
 	chunks: HashMap<ChunkPos, Chunk>,
+	/// The chunks that are in a save now. `load_chunk` reads from here first, so that a chunk
+	/// does not load again from the old saved data.
+	pending_saves: HashMap<ChunkPos, PendingSave>,
+	next_save: u64,
+	save_lock: Arc<tokio::sync::Mutex<()>>,
 	/// The light of every chunk. TODO(plan milestone 9): light for each chunk.
 	light: LightData,
 	attachments: Attachments,
@@ -87,23 +131,73 @@ impl Instance {
 			yaw: 0.0,
 		};
 		Self {
+			name: None,
 			dimension_key: DimensionKey::new(dimension_type.name),
 			dimension_type,
 			spawn,
 			flat: true,
 			generator: Box::new(generator),
 			loader: None,
+			save_policy: SavePolicy::Never,
 			chunks: HashMap::new(),
+			pending_saves: HashMap::new(),
+			next_save: 0,
+			save_lock: Arc::new(tokio::sync::Mutex::new(())),
 			light: full_light(&dimension_type),
 			attachments: Attachments::new(),
 		}
 	}
 
 	/// Read saved chunks with `loader`. The generator makes the chunks that the loader does not
-	/// have.
-	pub fn with_loader(mut self, loader: impl ChunkLoader + 'static) -> Self {
-		self.loader = Some(Box::new(loader));
+	/// have. The instance writes changed chunks to the loader only if its `SavePolicy` is not
+	/// `Never`.
+	pub fn with_loader(self, loader: impl ChunkLoader + 'static) -> Self {
+		self.with_shared_loader(Arc::new(loader))
+	}
+
+	/// The same as `with_loader`, with a loader that the caller keeps a reference to (for
+	/// example, to read a `MemoryChunkLoader` in a test).
+	pub fn with_shared_loader(mut self, loader: Arc<dyn ChunkLoader>) -> Self {
+		self.loader = Some(loader);
 		self
+	}
+
+	pub fn with_save_policy(mut self, policy: SavePolicy) -> Self {
+		self.save_policy = policy;
+		self
+	}
+
+	/// Set the name that stays the same after a restart. See `Instances::by_name`.
+	pub fn with_name(mut self, name: impl Into<String>) -> Self {
+		self.name = Some(name.into());
+		self
+	}
+
+	pub fn name(&self) -> Option<&str> {
+		self.name.as_deref()
+	}
+
+	pub fn save_policy(&self) -> SavePolicy {
+		self.save_policy
+	}
+
+	pub fn set_save_policy(&mut self, policy: SavePolicy) {
+		self.save_policy = policy;
+	}
+
+	/// True if the instance has a loader and its policy is not `SavePolicy::Never`.
+	pub fn can_save(&self) -> bool {
+		self.loader.is_some() && self.save_policy != SavePolicy::Never
+	}
+
+	/// The number of loaded chunks with changes that are not saved.
+	pub fn unsaved_chunk_count(&self) -> usize {
+		self.chunks.values().filter(|c| c.needs_save()).count()
+	}
+
+	/// The number of chunks that are in a save now.
+	pub fn pending_save_count(&self) -> usize {
+		self.pending_saves.len()
 	}
 
 	/// Set the dimension name that the client gets.
@@ -143,29 +237,45 @@ impl Instance {
 			loader,
 			generator,
 			dimension_type,
+			pending_saves,
 			..
 		} = self;
 		chunks.entry(pos).or_insert_with(|| {
-			let loaded = loader.as_mut().and_then(|loader| match loader.load(pos, dimension_type) {
-				Ok(chunk) => chunk,
-				Err(e) => {
-					// TODO(plan milestone 4.5): do not save over a chunk that did not load.
-					error!("Cannot load chunk {}, {}: {e:#}. The generator makes it again.", pos.x, pos.z);
-					None
+			let mut blocked = false;
+			let loaded = if let Some((_, pending)) = pending_saves.get(&pos) {
+				Some(pending.save_copy())
+			} else {
+				loader.as_ref().and_then(|loader| match loader.load(pos, dimension_type) {
+					Ok(chunk) => chunk,
+					Err(e) => {
+						error!("Cannot load chunk {}, {}: {e:#}. The generator makes it, and it is not saved.", pos.x, pos.z);
+						blocked = true;
+						None
+					}
+				})
+			};
+			let mut chunk = match loaded {
+				Some(chunk) if chunk.pos() == pos && chunk.sections().len() == dimension_type.section_count() => chunk,
+				other => {
+					if other.is_some() {
+						error!("The loader gave a wrong chunk for {}, {}. The generator makes it, and it is not saved.", pos.x, pos.z);
+						blocked = true;
+					}
+					let mut chunk = Chunk::new(pos, dimension_type);
+					generator.generate(pos, &mut chunk);
+					chunk
 				}
-			});
-			let mut chunk = loaded.unwrap_or_else(|| {
-				let mut chunk = Chunk::new(pos, dimension_type);
-				generator.generate(pos, &mut chunk);
-				chunk
-			});
+			};
+			if blocked {
+				chunk.block_save();
+			}
 			chunk.start_tracking();
 			chunk
 		})
 	}
 
-	/// Remove a chunk from memory, and return it. It is not saved. The clients that have the
-	/// chunk keep it, so use this only for chunks that no player sees.
+	/// Remove a chunk from memory, and return it. It is not saved (the changes are lost). The
+	/// clients that have the chunk keep it, so use this only for chunks that no player sees.
 	pub fn unload_chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
 		self.chunks.remove(&pos)
 	}
@@ -219,11 +329,89 @@ impl Instance {
 		out
 	}
 
-	/// Unload the chunks that are not in `keep` and that have no unsaved changes.
-	///
-	/// TODO(plan milestone 4.5): save changed chunks with the loader, then unload them.
-	pub(crate) fn unload_unused(&mut self, keep: &HashSet<ChunkPos>) {
-		self.chunks.retain(|pos, chunk| keep.contains(pos) || chunk.needs_save);
+	/// Unload the chunks that are not in `keep`. If the instance can save, the changed chunks
+	/// go into the returned batch. If it cannot save, the changed chunks stay loaded.
+	pub(crate) fn unload_unused(&mut self, keep: &HashSet<ChunkPos>) -> Option<SaveBatch> {
+		let can_save = self.can_save();
+		let unload: Vec<ChunkPos> = self
+			.chunks
+			.iter()
+			.filter(|(pos, chunk)| !keep.contains(pos) && (can_save || !chunk.needs_save()) && !chunk.has_blocked_changes())
+			.map(|(pos, _)| *pos)
+			.collect();
+		let mut to_save = Vec::new();
+		for pos in unload {
+			let chunk = self.chunks.remove(&pos).expect("the position is from the map");
+			if chunk.needs_save() {
+				to_save.push(self.add_pending(chunk.save_copy()));
+			}
+		}
+		self.batch(to_save)
+	}
+
+	/// Copy all changed chunks for a save, and clear their save flags. `None` if the instance
+	/// cannot save or has no changes.
+	pub(crate) fn take_save_batch(&mut self) -> Option<SaveBatch> {
+		if !self.can_save() {
+			return None;
+		}
+		let changed: Vec<Chunk> = self
+			.chunks
+			.values_mut()
+			.filter(|c| c.needs_save())
+			.map(|c| {
+				c.set_needs_save(false);
+				c.save_copy()
+			})
+			.collect();
+		let to_save = changed.into_iter().map(|c| self.add_pending(c)).collect();
+		self.batch(to_save)
+	}
+
+	fn add_pending(&mut self, chunk: Chunk) -> PendingSave {
+		self.next_save += 1;
+		let pending = (self.next_save, Arc::new(chunk));
+		self.pending_saves.insert(pending.1.pos(), pending.clone());
+		pending
+	}
+
+	fn batch(&self, chunks: Vec<PendingSave>) -> Option<SaveBatch> {
+		if chunks.is_empty() {
+			return None;
+		}
+		Some(SaveBatch {
+			loader: self.loader.clone()?,
+			lock: self.save_lock.clone(),
+			chunks,
+		})
+	}
+
+	/// Apply the results of a save job. A chunk that did not save gets its save flag again: if
+	/// it unloaded, it goes back into memory, so the next save tries again. Returns the number of
+	/// chunks that did not save.
+	pub(crate) fn finish_save(&mut self, results: Vec<SaveResult>) -> usize {
+		let mut failed = 0;
+		for (number, chunk, result) in results {
+			let pos = chunk.pos();
+			let latest = self.pending_saves.get(&pos).is_some_and(|(n, _)| *n == number);
+			if latest {
+				self.pending_saves.remove(&pos);
+			}
+			let Err(e) = result else { continue };
+			failed += 1;
+			error!("Cannot save chunk {}, {}: {e}", pos.x, pos.z);
+			if let Some(loaded) = self.chunks.get_mut(&pos) {
+				loaded.set_needs_save(true);
+			} else if latest {
+				// If a later save of the chunk is pending, it has newer data, so this copy is not
+				// necessary.
+				let mut chunk = Arc::unwrap_or_clone(chunk);
+				chunk.start_tracking();
+				chunk.set_needs_save(true);
+				self.chunks.insert(pos, chunk);
+			}
+		}
+		failed
 	}
 }
 
@@ -240,6 +428,11 @@ impl Instances {
 
 	pub fn add(&mut self, instance: Instance) -> InstanceId {
 		self.map.insert(instance)
+	}
+
+	/// The first instance with this name (see `Instance::with_name`).
+	pub fn by_name(&self, name: &str) -> Option<InstanceId> {
+		self.map.iter().find(|(_, i)| i.name() == Some(name)).map(|(id, _)| id)
 	}
 
 	pub fn get(&self, id: InstanceId) -> Option<&Instance> {
@@ -286,6 +479,7 @@ impl Instances {
 mod tests {
 	use super::*;
 	use crate::instance::generator::{FlatGenerator, FlatLayer};
+	use crate::instance::loader::MemoryChunkLoader;
 	use sandstone::protocol::game::world::block_states::{BEDROCK, STONE};
 
 	fn flat(dimension_type: DimensionType) -> Instance {
@@ -343,13 +537,63 @@ mod tests {
 		instance.unload_unused(&HashSet::from([ChunkPos::new(0, 0)]));
 		assert!(instance.is_chunk_loaded(ChunkPos::new(0, 0)));
 		assert!(!instance.is_chunk_loaded(ChunkPos::new(1, 0)));
-		assert!(instance.is_chunk_loaded(ChunkPos::new(2, 0)), "a changed chunk stays until a save");
+		assert!(instance.is_chunk_loaded(ChunkPos::new(2, 0)), "a changed chunk stays if the instance cannot save");
+	}
+
+	#[test]
+	fn changed_chunks_go_to_a_save_at_unload_and_load_again_from_it() {
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let mut instance = flat(DimensionType::OVERWORLD).with_shared_loader(loader.clone()).with_save_policy(SavePolicy::OnUnload);
+		instance.set_block(BlockPos::new(0, -60, 0), STONE);
+		instance.load_chunk(ChunkPos::new(1, 0));
+		let batch = instance.unload_unused(&HashSet::new()).expect("one changed chunk");
+		assert_eq!(batch.chunks.len(), 1);
+		assert_eq!(instance.loaded_chunk_count(), 0);
+		assert_eq!(instance.pending_save_count(), 1);
+
+		// The save did not run yet, so the chunk comes from the pending copy, not the loader.
+		assert_eq!(instance.load_chunk(ChunkPos::new(0, 0)).block(0, -60, 0), Some(STONE));
+		assert!(!instance.chunk(ChunkPos::new(0, 0)).unwrap().needs_save());
+
+		let (number, chunk) = batch.chunks[0].clone();
+		loader.save(&chunk).unwrap();
+		assert_eq!(instance.finish_save(vec![(number, chunk, Ok(()))]), 0);
+		assert_eq!(instance.pending_save_count(), 0);
+		instance.unload_unused(&HashSet::new());
+		assert_eq!(instance.load_chunk(ChunkPos::new(0, 0)).block(0, -60, 0), Some(STONE), "from the loader");
+	}
+
+	#[test]
+	fn a_failed_save_keeps_the_chunk() {
+		let mut instance = flat(DimensionType::OVERWORLD).with_loader(MemoryChunkLoader::new()).with_save_policy(SavePolicy::OnUnload);
+		instance.set_block(BlockPos::new(0, -60, 0), STONE);
+		instance.set_block(BlockPos::new(16, -60, 0), STONE);
+		let batch = instance.take_save_batch().unwrap();
+		assert_eq!(instance.unsaved_chunk_count(), 0);
+		instance.unload_unused(&HashSet::from([ChunkPos::new(1, 0)]));
+		assert_eq!(instance.loaded_chunk_count(), 1);
+
+		let results = batch.chunks.into_iter().map(|(n, c)| (n, c, Err("disk full".to_string()))).collect();
+		assert_eq!(instance.finish_save(results), 2);
+		assert_eq!(instance.unsaved_chunk_count(), 2, "the loaded chunk gets its flag again, and the unloaded chunk comes back");
+		assert_eq!(instance.get_block(BlockPos::new(0, -60, 0)), Some(STONE));
+	}
+
+	#[test]
+	fn never_policy_gives_no_batch() {
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let mut instance = flat(DimensionType::OVERWORLD).with_shared_loader(loader.clone());
+		instance.set_block(BlockPos::new(0, -60, 0), STONE);
+		assert!(instance.take_save_batch().is_none());
+		assert!(instance.unload_unused(&HashSet::new()).is_none());
+		assert_eq!(instance.loaded_chunk_count(), 1, "the change stays in memory");
+		assert!(loader.is_empty());
 	}
 
 	struct OneChunk;
 
 	impl ChunkLoader for OneChunk {
-		fn load(&mut self, pos: ChunkPos, dimension: &DimensionType) -> anyhow::Result<Option<Chunk>> {
+		fn load(&self, pos: ChunkPos, dimension: &DimensionType) -> anyhow::Result<Option<Chunk>> {
 			if pos == ChunkPos::new(0, 0) {
 				let mut chunk = Chunk::new(pos, dimension);
 				chunk.set_block(0, 0, 0, STONE);
@@ -361,7 +605,7 @@ mod tests {
 			}
 		}
 
-		fn save(&mut self, _chunk: &Chunk) -> anyhow::Result<()> {
+		fn save(&self, _chunk: &Chunk) -> anyhow::Result<()> {
 			Ok(())
 		}
 	}
@@ -374,6 +618,8 @@ mod tests {
 		assert_eq!(instance.get_block(BlockPos::new(0, -64, 0)), Some(sandstone::protocol::game::world::block_states::AIR));
 		instance.load_chunk(ChunkPos::new(1, 0));
 		assert_eq!(instance.get_block(BlockPos::new(16, -64, 0)), Some(BEDROCK), "a load error uses the generator");
+		instance.set_block(BlockPos::new(16, -60, 0), STONE);
+		assert!(!instance.chunk(ChunkPos::new(1, 0)).unwrap().needs_save(), "a chunk that did not load is never saved");
 		instance.load_chunk(ChunkPos::new(2, 0));
 		assert_eq!(instance.get_block(BlockPos::new(32, -64, 0)), Some(BEDROCK));
 	}

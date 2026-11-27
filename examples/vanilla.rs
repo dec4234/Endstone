@@ -13,6 +13,6 @@ async fn main() -> anyhow::Result<()> {
 
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 
-	let vanilla = VanillaPlugin::new(&config.level_name);
+	let vanilla = VanillaPlugin::open(&config.level_name)?;
 	Server::builder(config).plugin(vanilla).plugin(LoggingPlugin).build().run().await
 }

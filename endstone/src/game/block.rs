@@ -259,11 +259,18 @@ impl GameContext {
 		}
 	}
 
-	/// Unload the chunks that no player has or waits for.
+	/// Unload the chunks that no player has or waits for. An instance that can save gives its
+	/// changed chunks to a save first.
 	pub(crate) fn unload_unused_chunks(&mut self) {
+		let mut batches = Vec::new();
 		for (instance_id, instance) in self.instances.iter_mut() {
 			let keep: HashSet<ChunkPos> = self.players.values().filter(|p| p.instance == instance_id).flat_map(|p| p.chunks.wanted()).collect();
-			instance.unload_unused(&keep);
+			if let Some(batch) = instance.unload_unused(&keep) {
+				batches.push((instance_id, batch));
+			}
+		}
+		for (instance_id, batch) in batches {
+			self.save_unloaded(instance_id, batch);
 		}
 	}
 }

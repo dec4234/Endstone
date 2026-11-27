@@ -82,7 +82,8 @@ connection.rs: handshake -> status OR login + configuration -> play_loop
    |  Inbound (mpsc)                ^  Outbound (mpsc, through ConnectionHandle)
    v                                |
 game/mod.rs: Game loop at config.tps (20). It owns all game state (GameContext).
-   |-- game/join.rs: load player data, send Login (play), spawn point, position, chunks
+   |-- game/join.rs: send Login (play), spawn point, position, chunks
+   |-- game/save.rs: chunk and player saves off the game thread, autosave, wait at shutdown
    |-- event/ (EventBus, ctx.events): typed events, priorities, cancel, player and instance filters
    |-- scheduler.rs (ctx.scheduler): run_later, run_every, spawn_async
    |-- plugin/ (PluginManager): on_enable (adds listeners and tasks), on_disable
@@ -139,30 +140,35 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
 | `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
 | `endstone/src/network/login.rs` | LOGIN and CONFIGURATION: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
-| `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext` (`events`, `scheduler`, `resources`, `placement_rules`), the command queue (`transfer`), packet dispatch, `PlayerMove`, keep-alive. |
+| `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext` (`events`, `scheduler`, `resources`, `placement_rules`, `saved_attachments`), the command queue (`transfer`), packet dispatch, `PlayerMove`, keep-alive. Player data load before `PlayerPreJoin` and save at leave. The shutdown: disable plugins, `save_all`, kick, wait for the saves. |
+| `endstone/src/game/save.rs` | `ctx.save_instance`, `ctx.save_players`, `ctx.save_all`, `ctx.set_player_store`, the autosave, `InstanceSave`/`InstanceSaved`. Copies on the game thread, writes on `spawn_blocking` (one job at a time for each instance), pending copies for loads during a save. |
 | `endstone/src/game/block.rs` | Block break (`BlockBreak`) and place (`BlockPlace`) by players, reach checks, block change acknowledgements, `update_neighbors`. The end-of-tick passes: block sync, chunk view and chunk send, chunk unload. |
 | `endstone/src/game/join.rs` | Puts a new player in its instance. `transfer`: Respawn for a new dimension type, or chunks, teleport and unload for the same type. |
 | `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `Vec3`, `Location`, `Hand`. The held slot and the hotbar items (creative mode only until milestone 6). |
 | `endstone/src/player/gamemode.rs` | `GameMode`. |
-| `endstone/src/instance/mod.rs` | `Instance`, `InstanceId`, `Instances` (`SlotMap`), `SpawnPoint`. Loaded chunks, `load_chunk`, `get_block`, `set_block`, block change packets, unload of unused chunks. |
-| `endstone/src/instance/chunk.rs` | `ChunkPos`, `Chunk` and `Section` (the block model), changed-block tracking, chunk packet data, full sky light. |
+| `endstone/src/player/store.rs` | `PlayerStore` trait, `SavedPlayer`, `SavedAttachment` and `SavedAttachments` (the attachment types that the store saves). |
+| `endstone/src/instance/mod.rs` | `Instance`, `InstanceId`, `Instances` (`SlotMap`, `by_name`), `SpawnPoint`, `SavePolicy`. Loaded chunks, `load_chunk` (pending saves first, then the loader, then the generator), `get_block`, `set_block`, block change packets, unload of unused chunks into a save batch. |
+| `endstone/src/instance/chunk.rs` | `ChunkPos`, `Chunk` and `Section` (the block model), changed-block tracking, the save flag, chunk packet data (to and from), full sky light. |
 | `endstone/src/instance/block.rs` | `BlockPos`, faces, block state lookup (name, properties, `with_property`), item names and `block_for_item`. |
 | `endstone/src/instance/view.rs` | `ChunkView` and `ChunkTracker`: the chunks of each client, and the vanilla chunk send speed (Chunk Batch Received). |
-| `endstone/src/instance/loader.rs` | `ChunkLoader` trait (load and save). |
+| `endstone/src/instance/loader.rs` | `ChunkLoader` trait (load on the game thread, save on a blocking thread, `&self`, `Sync`) and `MemoryChunkLoader`. |
 | `endstone/src/instance/placement.rs` | `BlockPlacementRule` trait and `PlacementRules` (`ctx.placement_rules`). |
 | `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
 | `endstone/src/instance/generator.rs` | `ChunkGenerator` trait (fills a `Chunk`), `FlatGenerator`, `VoidGenerator`. |
 | `endstone/src/event/mod.rs` | `Event`, `Cancellable`, `EventBus` (`ctx.events`), `Priority`, `Filter`, `ListenerBuilder`, `GameContext::fire`. |
-| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `AsyncComplete<T>`. |
+| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `InstanceSave`, `InstanceSaved`, `AsyncComplete<T>`. |
 | `endstone/src/command/mod.rs` | `Commands` (`ctx.commands`): the command tree, `literal`/`argument` builder, permissions, parse, suggestions, the Commands packet for each player, `execute_command`, `set_permission_level`. |
 | `endstone/src/command/argument.rs` | `ArgumentType` (bool, integer, float, word, quoted, greedy, player, position, enum): read, client parser, default suggestions. |
 | `endstone/src/command/builtin.rs` | The engine commands: `/list`, `/kick`, `/stop`. |
 | `endstone/src/text.rs` | `Text`: the text API (color, style, `ClickAction`, `HoverAction`, translate), converted to the sandstone `TextComponent`. |
 | `endstone/src/scheduler.rs` | `Scheduler` (`ctx.scheduler`): `run_later`, `run_every`, `cancel`, `spawn_async`, `spawn_async_then`. |
 | `endstone/src/plugin/` | `Plugin` trait (`on_enable`, `on_disable`), `PluginManager`, `LoggingPlugin`. |
-| `endstone-vanilla/src/lib.rs` | `VanillaPlugin` and the `VanillaLevel` resource: the three vanilla dimensions as instances, player data load at pre-join, save at leave, autosave (scheduler) and stop. |
+| `endstone-vanilla/src/lib.rs` | `VanillaPlugin::open` (holds `session.lock`, reads `level.dat`) and the `VanillaLevel` resource: the three vanilla dimensions as instances with Anvil loaders, names and `SavePolicy::Autosave`, the player store, `level.dat` at each save of the overworld and at stop. |
 | `endstone-vanilla/src/commands.rs` | The vanilla `/tp` and `/gamemode` commands. `VanillaPlugin` adds them. |
-| `endstone-vanilla/src/storage/` | `LevelStorage` (vanilla 26.x folders), gzip NBT files, `PlayerData`. |
+| `endstone-vanilla/src/storage/mod.rs` | `LevelStorage` (vanilla 26.x folders), gzip NBT files (temporary file, then rename). |
+| `endstone-vanilla/src/storage/anvil.rs` | `AnvilChunkLoader`: region files through the sandstone Anvil code. A save keeps unknown tags and unchanged block entities of the old chunk. |
+| `endstone-vanilla/src/storage/level_dat.rs` | `LevelData` (spawn, time, seed, other tags kept) and `SessionLock`. |
+| `endstone-vanilla/src/storage/player_data.rs` | `PlayerData` (vanilla tags, other tags kept, `endstone:attachments`) and `PlayerDataStorage`, which is the vanilla `PlayerStore`. |
 | `examples/vanilla.rs` | The old default binary: `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
 | `examples/two_instances.rs` | Milestone 1 and 3 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. `/go` uses an enum argument with server suggestions. |
 | `examples/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
@@ -216,6 +222,23 @@ Game loop (one thread now; one thread for each instance later)
   the log rule sets the axis, and the changes are still there after the client unloads and
   gets the chunks again. Open: survival instant break (needs block hardness), no-collision
   blocks in a player (needs collision shapes), vanilla rules in `endstone-vanilla`.
+
+- **Milestone 4.5: World, chunk and player saving.** Done 2026-11-27. A save flag on each chunk
+  (separate from the sync changes). `SavePolicy` (`Never` default, `OnUnload`, `Autosave`). The
+  game loop copies changed chunks, and `spawn_blocking` writes them, one job at a time for each
+  instance. Loads read pending copies first. A failed save keeps the flag (an unloaded chunk comes
+  back into memory). A chunk that did not load is never saved. `ctx.save_instance` (in place of
+  `instance.save()`, because a save needs the scheduler) and `ctx.save_all`, `InstanceSave` and
+  `InstanceSaved`. The shutdown saves and waits. `PlayerStore` in the core with
+  `SavedAttachment`; an instance has a `name` that the store saves. `endstone-vanilla`:
+  `AnvilChunkLoader` (sandstone region code), `level.dat`, `session.lock`, the vanilla player
+  data as the `PlayerStore`. `MemoryChunkLoader` for tests. Tested with a real 26.3 client
+  (`vanilla` example, test folder): break and place blocks in 3 chunks, `/tp` 400 blocks away
+  (3 chunks saved at unload), `/stop`, restart: the blocks, the position, the rotation and creative
+  mode were the same. Only the overworld region files were written. A unit test checks that the
+  autosave of 1024 changed chunks takes less than 50 ms of the tick. Open: a `Never` instance keeps
+  its changed chunks in memory (they do not unload); light and heightmaps are not saved (vanilla
+  calculates them); block entities are not in the Endstone block model.
 
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
@@ -290,7 +313,7 @@ Done when: two clients can chat, tab-completion works for a plugin command with 
 Done when: a player can fly far in any direction with no gaps, and a cancelled block break does
 not leave a ghost block.
 
-## Milestone 4.5: World, chunk and player saving
+## Milestone 4.5: World, chunk and player saving (done; see "Done work")
 
 Milestone 4 adds `ChunkLoader::save`, but nothing calls it yet. The player data save (see "Done
 work") is in `endstone-vanilla` only. This milestone makes saving a full system. Minigame
@@ -433,7 +456,8 @@ Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when pos
 - `LoginSuccessPacket` has a `session_id` field that is not in the protocol.
 - `mojang_api` types (such as `HasJoinedResponse`) are not re-exported from sandstone.
 - `receive_packet` is not cancel safe (Endstone uses `try_receive_packet` to avoid this).
-- sNBT and Anvil format are not available yet (milestone 4.5).
+- sNBT is not available yet. The Anvil format is in sandstone (`world::anvil`) and Endstone uses it.
+- `RegionFile` has no `sync` method, so a loader cannot force the data to the disk.
 - Item names: added `ITEMS` to `block_state_table.rs` (the `block_states` data collector writes
   it from `registries.json`). This is a local sandstone change, not on GitHub yet.
 - No block hardness and no collision shapes. The core needs them for survival instant break and

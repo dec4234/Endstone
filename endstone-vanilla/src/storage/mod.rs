@@ -2,10 +2,14 @@
 //!
 //! ```text
 //! <level_name>/
-//!   dimensions/<namespace>/<path>/   one folder for each dimension (region files, plan milestone 7)
-//!   players/data/<uuid>.dat          player data (gzip NBT)
+//!   level.dat                               spawn, time, seed (gzip NBT)
+//!   session.lock                            locked while a server uses the level
+//!   dimensions/<namespace>/<path>/region/   the region files of each dimension (Anvil)
+//!   players/data/<uuid>.dat                 player data (gzip NBT)
 //! ```
 
+pub mod anvil;
+pub mod level_dat;
 pub mod player_data;
 
 use crate::storage::player_data::PlayerDataStorage;
@@ -38,6 +42,15 @@ impl LevelStorage {
 	/// The folder of one dimension, for example `world/dimensions/minecraft/the_nether`.
 	pub fn dimension_dir(&self, key: &DimensionKey) -> PathBuf {
 		self.root.join("dimensions").join(key.namespace()).join(key.path())
+	}
+
+	/// The region file folder of one dimension.
+	pub fn region_dir(&self, key: &DimensionKey) -> PathBuf {
+		self.dimension_dir(key).join("region")
+	}
+
+	pub fn level_dat(&self) -> PathBuf {
+		self.root.join("level.dat")
 	}
 
 	pub fn player_data(&self) -> PlayerDataStorage {

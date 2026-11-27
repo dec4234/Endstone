@@ -12,3 +12,4 @@ log.workspace = true
 anyhow.workspace = true
 uuid.workspace = true
 flate2.workspace = true
+tokio.workspace = true
