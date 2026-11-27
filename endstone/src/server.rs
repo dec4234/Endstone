@@ -2,10 +2,11 @@
 
 use crate::config::ServerConfig;
 use crate::game::Game;
-use crate::network::ConnectionId;
 use crate::network::connection::{SharedState, handle_connection};
+use crate::network::{ConnectionId, Inbound};
 use crate::plugin::{Plugin, PluginManager};
-use log::{info, warn};
+use log::{debug, info, warn};
+use std::io::BufRead;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -58,6 +59,7 @@ impl Server {
 
 		let game = Game::new(self.config, shared.clone(), self.plugins);
 		let mut game_task = tokio::spawn(game.run(game_rx, shutdown_rx));
+		spawn_console(game_tx.clone());
 
 		let mut connections = JoinSet::new();
 		let mut next_id = 0u64;
@@ -78,22 +80,22 @@ impl Server {
 				}
 				// Remove tasks that ended, so the set does not grow.
 				Some(_) = connections.join_next(), if !connections.is_empty() => {}
+				// The game loop stopped by itself (the /stop command). It already disabled the
+				// plugins and kicked the players.
 				result = &mut game_task => {
 					result?;
-					warn!("The game loop stopped");
-					return Ok(());
+					break;
 				}
 				_ = tokio::signal::ctrl_c() => {
 					info!("Stopping server");
+					// The game loop disables the plugins (they save) and kicks the players.
+					let _ = shutdown_tx.send(());
+					game_task.await?;
 					break;
 				}
 			}
 		}
-
-		// The game loop disables the plugins (they save) and kicks the players.
 		drop(listener);
-		let _ = shutdown_tx.send(());
-		game_task.await?;
 
 		// Give the connections time to send the kick message.
 		let closed = tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, async { while connections.join_next().await.is_some() {} }).await;
@@ -102,5 +104,24 @@ impl Server {
 		}
 		info!("Server stopped");
 		Ok(())
+	}
+}
+
+/// Read console commands from stdin in a thread, and send each line to the game loop.
+///
+/// This is a normal thread, not a tokio task: a blocking stdin read in the tokio blocking pool
+/// would stop the runtime from shutting down. The process does not wait for this thread.
+fn spawn_console(game_tx: mpsc::UnboundedSender<Inbound>) {
+	let result = std::thread::Builder::new().name("console".into()).spawn(move || {
+		for line in std::io::stdin().lock().lines() {
+			let Ok(line) = line else { break };
+			if game_tx.send(Inbound::Console(line)).is_err() {
+				break;
+			}
+		}
+		debug!("The console input closed");
+	});
+	if let Err(e) = result {
+		warn!("Cannot start the console reader: {e}");
 	}
 }

@@ -6,16 +6,16 @@
 //! - `/go end`: the end-type instance.
 //! - `/where`: show the instance and the visit count (plugin data in `Attachments`).
 //!
-//! TODO(plan milestone 3): use the command system when it exists. Now the plugin reads the raw
-//! Chat Command packet in a `PacketIn` listener.
+//! The client shows tab-completion for `/go` (the server sends the instance names), and shows
+//! an error in red for an unknown name.
 
-use endstone::event::{PacketIn, PlayerJoin, PlayerPreJoin};
+use endstone::command::{ArgumentType, CommandResult, argument, literal};
+use endstone::event::{PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, END_STONE, GRASS_BLOCK, STONE};
-use endstone::sandstone::protocol::packets::Packet;
-use endstone::{Cancellable, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
+use endstone::{ClickAction, Color, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig, Text};
 
 /// The name of an instance, kept in the instance attachments.
 struct InstanceName(&'static str);
@@ -36,28 +36,25 @@ fn flat(name: &'static str, dimension_type: DimensionType, top: i32, biome: &str
 	instance
 }
 
-fn go(ctx: &mut GameContext, player: PlayerId, target: &str) {
+/// The parse already checked that `target` is one of the names.
+fn go(ctx: &mut GameContext, player: PlayerId, target: &str) -> CommandResult {
 	let names = &ctx.resources.get::<Names>().expect("added in on_enable").0;
-	let Some(&(_, instance)) = names.iter().find(|(n, _)| *n == target) else {
-		let names: Vec<_> = names.iter().map(|(n, _)| *n).collect();
-		if let Some(p) = ctx.players.get(player) {
-			p.send_message(format!("Unknown instance {target}. Use one of: {}", names.join(", ")));
-		}
-		return;
-	};
+	let &(_, instance) = names.iter().find(|(n, _)| *n == target).ok_or("Unknown instance")?;
 	let spawn = ctx.instances.get(instance).expect("the plugin made it").spawn.position();
-	let Some(p) = ctx.players.get_mut(player) else { return };
+	let p = ctx.players.get_mut(player).ok_or("You are not online")?;
 	p.attachments_mut().get_or_insert_with(Visits::default).0 += 1;
-	p.send_message(format!("Moving to {target}"));
+	p.send_message(Text::new("Moving to ").color(Color::Gray).append(Text::new(target).color(Color::Gold).bold()));
 	ctx.transfer(player, instance, spawn);
+	Ok(())
 }
 
-fn where_am_i(ctx: &GameContext, player: PlayerId) {
-	let Some(p) = ctx.players.get(player) else { return };
+fn where_am_i(ctx: &GameContext, player: PlayerId) -> CommandResult {
+	let p = ctx.players.get(player).ok_or("You are not online")?;
 	let name = ctx.instances.get(p.instance()).and_then(|i| i.get::<InstanceName>()).map_or("?", |n| n.0);
 	let visits = p.get::<Visits>().map_or(0, |v| v.0);
 	let here = ctx.players.in_instance(p.instance()).count();
 	p.send_message(format!("You are in {name} with {here} player(s). You moved {visits} time(s)."));
+	Ok(())
 }
 
 impl Plugin for TwoInstances {
@@ -70,28 +67,22 @@ impl Plugin for TwoInstances {
 		let b = flat("b", DimensionType::OVERWORLD, STONE, "minecraft:desert");
 		let end = flat("end", DimensionType::THE_END, END_STONE, "minecraft:the_end").with_key(DimensionKey::new("example:end"));
 		let first = ctx.instances.add(a);
-		ctx.resources.insert(Names(vec![("a", first), ("b", ctx.instances.add(b)), ("end", ctx.instances.add(end))]));
+		let names = vec![("a", first), ("b", ctx.instances.add(b)), ("end", ctx.instances.add(end))];
+		let target = ArgumentType::enumeration(names.iter().map(|(n, _)| *n));
+		ctx.resources.insert(Names(names));
+
+		ctx.commands.register(literal("go").then(argument("instance", target).executes(|ctx, cmd| {
+			let target = cmd.args.string("instance").expect("checked by the parse");
+			go(ctx, cmd.player()?, target)
+		})));
+		ctx.commands.register(literal("where").executes(|ctx, cmd| where_am_i(ctx, cmd.player()?)));
 
 		ctx.events.on(move |_, join: &mut PlayerPreJoin| join.set_instance(first));
 		ctx.events.on(|ctx, e: &mut PlayerJoin| {
 			if let Some(p) = ctx.players.get(e.player) {
-				p.send_message("Use /go a, /go b, /go end and /where");
+				let command = |c: &str| Text::new(c).color(Color::Aqua).click(ClickAction::SuggestCommand(c.to_string())).hover(format!("Put {c} in the chat"));
+				p.send_message(Text::new("Use ").append(command("/go <a|b|end>")).append(" and ").append(command("/where")));
 			}
-		});
-		ctx.events.on(|ctx, e: &mut PacketIn| {
-			let Packet::ChatCommand(p) = &e.packet else { return };
-			let mut args = p.command.split_whitespace();
-			match (args.next(), args.next()) {
-				(Some("go"), Some(target)) => go(ctx, e.player, target),
-				(Some("go"), None) => {
-					if let Some(p) = ctx.players.get(e.player) {
-						p.send_message("Usage: /go <a|b|end>");
-					}
-				}
-				(Some("where"), _) => where_am_i(ctx, e.player),
-				_ => return,
-			}
-			e.cancel();
 		});
 	}
 }

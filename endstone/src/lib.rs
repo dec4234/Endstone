@@ -5,6 +5,7 @@
 //! player (see the `two_instances` example). The optional `endstone-vanilla` crate has the vanilla folder layout and player data.
 
 pub mod attachment;
+pub mod command;
 pub mod config;
 pub mod event;
 pub mod game;
@@ -14,8 +15,10 @@ pub mod player;
 pub mod plugin;
 pub mod scheduler;
 pub mod server;
+pub mod text;
 
 pub use attachment::Attachments;
+pub use command::{CommandContext, CommandError, CommandResult, CommandSender};
 pub use config::ServerConfig;
 pub use event::{Cancellable, Event, EventBus, Priority};
 pub use game::GameContext;
@@ -24,6 +27,7 @@ pub use player::{Location, Player, PlayerId, Players, Vec3};
 pub use plugin::Plugin;
 pub use scheduler::{Scheduler, TaskId};
 pub use server::{Server, ServerBuilder};
+pub use text::{ClickAction, Color, HoverAction, Text};
 
 /// The sandstone version that this Endstone uses, so plugins can use the same packet types.
 pub use sandstone;

@@ -36,6 +36,8 @@ pub enum Inbound {
 	Packet { id: ConnectionId, packet: Packet },
 	/// The connection closed.
 	Left { id: ConnectionId },
+	/// A line from the console (stdin). The game loop runs it as a command.
+	Console(String),
 }
 
 /// The game loop uses this to send packets to one client.

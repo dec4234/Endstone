@@ -134,7 +134,7 @@ Game loop (one thread now; one thread for each instance later)
 | `Cargo.toml` | The workspace: `endstone`, `endstone-vanilla`, `examples`. Shared dependency versions. |
 | `endstone/src/lib.rs` | The core library and its public re-exports. |
 | `endstone/src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. |
-| `endstone/src/server.rs` | `Server` and `ServerBuilder` (plugins). Accept loop, Ctrl+C and graceful shutdown. |
+| `endstone/src/server.rs` | `Server` and `ServerBuilder` (plugins). Accept loop, the console reader (stdin thread), Ctrl+C, `/stop` and graceful shutdown. |
 | `endstone/src/attachment.rs` | `Attachments` (type map) and the `attach`/`get`/`get_mut`/`detach` methods on `Player` and `Instance`. |
 | `endstone/src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
 | `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
@@ -147,13 +147,18 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
 | `endstone/src/instance/generator.rs` | `ChunkGenerator` trait, `FlatGenerator`. |
 | `endstone/src/event/mod.rs` | `Event`, `Cancellable`, `EventBus` (`ctx.events`), `Priority`, `Filter`, `ListenerBuilder`, `GameContext::fire`. |
-| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PacketIn`, `InstanceTick`, `ServerTick`, `AsyncComplete<T>`. |
+| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `InstanceTick`, `ServerTick`, `AsyncComplete<T>`. |
+| `endstone/src/command/mod.rs` | `Commands` (`ctx.commands`): the command tree, `literal`/`argument` builder, permissions, parse, suggestions, the Commands packet for each player, `execute_command`, `set_permission_level`. |
+| `endstone/src/command/argument.rs` | `ArgumentType` (bool, integer, float, word, quoted, greedy, player, position, enum): read, client parser, default suggestions. |
+| `endstone/src/command/builtin.rs` | The engine commands: `/list`, `/kick`, `/stop`. |
+| `endstone/src/text.rs` | `Text`: the text API (color, style, `ClickAction`, `HoverAction`, translate), converted to the sandstone `TextComponent`. |
 | `endstone/src/scheduler.rs` | `Scheduler` (`ctx.scheduler`): `run_later`, `run_every`, `cancel`, `spawn_async`, `spawn_async_then`. |
 | `endstone/src/plugin/` | `Plugin` trait (`on_enable`, `on_disable`), `PluginManager`, `LoggingPlugin`. |
 | `endstone-vanilla/src/lib.rs` | `VanillaPlugin` and the `VanillaLevel` resource: the three vanilla dimensions as instances, player data load at pre-join, save at leave, autosave (scheduler) and stop. |
+| `endstone-vanilla/src/commands.rs` | The vanilla `/tp` and `/gamemode` commands. `VanillaPlugin` adds them. |
 | `endstone-vanilla/src/storage/` | `LevelStorage` (vanilla 26.x folders), gzip NBT files, `PlayerData`. |
 | `examples/vanilla.rs` | The old default binary: `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
-| `examples/two_instances.rs` | Milestone 1 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. |
+| `examples/two_instances.rs` | Milestone 1 and 3 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. `/go` uses an enum argument with server suggestions. |
 | `examples/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
 | `examples/status_ping.rs` | Pings a server and prints the status. |
 
@@ -179,6 +184,17 @@ Game loop (one thread now; one thread for each instance later)
   `run_later`, `run_every`, cancel and `spawn_async`. Tests check the priority order, cancel,
   filters, `PlayerMove` cancel and the scheduler. Tested with a real 26.3 client: the
   `spawn_protection` example stops the player at 16 blocks, and the player can walk back.
+
+- **Milestone 3: Chat and commands.** Code done 2026-11-27. Chat with `PlayerChat` (recipients,
+  display text, cancel), vanilla chat checks (length, illegal characters). Command tree in
+  `ctx.commands` with typed arguments, permissions (`ServerConfig::operators`, levels 0 to 4),
+  server suggestions and the Commands packet for each player. `PlayerCommand` event. Console
+  commands from stdin. `/list`, `/kick`, `/stop` in the core, `/tp` and `/gamemode` in
+  `endstone-vanilla`. Text API. Tested with one real 26.3 client: chat, `/list` from the game
+  and the console, tab-completion of `/go`, red argument errors, `/stop` from the console.
+  Click actions and hover text (text, item, entity) use the sandstone fields; tested with a
+  real client (hover tooltip, click puts the command in the chat input). Open: the chat test with
+  two real clients (unit tests cover two players).
 
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
@@ -220,7 +236,7 @@ while the game runs (for example, a player filter at join).
 Done when: the `spawn_protection` example cancels moves out of an area with only the public API,
 and a test checks the priority order.
 
-## Milestone 3: Chat and commands
+## Milestone 3: Chat and commands (code done; see "Done work")
 
 1. Handle chat packets. Fire `PlayerChat`. The default handler broadcasts a
    `SystemChatMessage`. Signed chat is not in scope for now.
@@ -362,6 +378,11 @@ Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when pos
 - `mojang_api` types (such as `HasJoinedResponse`) are not re-exported from sandstone.
 - `receive_packet` is not cancel safe (Endstone uses `try_receive_packet` to avoid this).
 - sNBT and Anvil format are not available yet (milestone 7).
+- Done in sandstone `56ae14d`: the command graph has senders, requirements, handlers, suggestion
+  providers and argument types. `command/mod.rs` now uses the sandstone graph for the parse, the
+  suggestions and the Commands packet. The `CommandSource` trait (local sandstone change, not on
+  GitHub yet) lets `command::Source<'a>` borrow `GameContext`, so no `unsafe` is necessary. The
+  workspace `Cargo.toml` has a `[patch]` to `../ironcraft/sandstone` until that change is pushed.
 - `CraftConnection` cannot split into read and write halves. A split would let reads and writes
   run in separate tasks.
 - A data generator from the vanilla data reports (see "Version update process").
@@ -370,5 +391,5 @@ To use a local sandstone copy while you change it, add this to `Cargo.toml`:
 
 ```toml
 [patch."https://github.com/dec4234/sandstone"]
-sandstone = { path = "../sandstone/sandstone" }
+sandstone = { path = "../ironcraft/sandstone" }
 ```

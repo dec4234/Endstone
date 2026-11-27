@@ -34,6 +34,10 @@ pub struct ServerConfig {
 	/// Player names or UUIDs that cannot join.
 	/// TODO(plan milestone 8): move bans and the whitelist to data files that commands can change.
 	pub banned_players: Vec<String>,
+	/// Player names or UUIDs that get `op_permission_level` when they join.
+	pub operators: Vec<String>,
+	/// The permission level of operators (1 to 4). The console has level 4.
+	pub op_permission_level: u8,
 }
 
 impl Default for ServerConfig {
@@ -53,6 +57,8 @@ impl Default for ServerConfig {
 			whitelist_enabled: false,
 			whitelist: Vec::new(),
 			banned_players: Vec::new(),
+			operators: Vec::new(),
+			op_permission_level: 4,
 		}
 	}
 }

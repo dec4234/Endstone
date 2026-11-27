@@ -6,6 +6,7 @@ use crate::network::login::GameProfile;
 use crate::player::gamemode::GameMode;
 use crate::player::{Location, Player, PlayerId, Vec3};
 use crate::scheduler::TaskId;
+use crate::text::Text;
 use sandstone::protocol::packets::Packet;
 
 /// A player finished login and is not in an instance yet. A listener must select the instance,
@@ -25,10 +26,13 @@ pub struct PlayerPreJoin {
 	pub rotation: Option<(f32, f32)>,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
+	/// The permission level for commands (0 to 4, like vanilla operator levels). The default is
+	/// `ServerConfig::op_permission_level` for the players in `ServerConfig::operators`, else 0.
+	pub permission_level: u8,
 }
 
 impl PlayerPreJoin {
-	pub(crate) fn new(profile: GameProfile, game_mode: GameMode) -> Self {
+	pub(crate) fn new(profile: GameProfile, game_mode: GameMode, permission_level: u8) -> Self {
 		Self {
 			profile,
 			instance: None,
@@ -36,6 +40,7 @@ impl PlayerPreJoin {
 			rotation: None,
 			game_mode,
 			previous_game_mode: None,
+			permission_level,
 		}
 	}
 
@@ -135,21 +140,28 @@ cancellable!(PlayerMove);
 /// The player sent a chat message (not a command). Signed chat is not supported, so the
 /// signature is not kept.
 ///
-/// TODO(plan milestone 3): the default action broadcasts the message. Now nothing happens.
+/// If no listener cancels the event, the server sends `display` to each player in `recipients`.
 #[derive(Debug, Clone)]
 pub struct PlayerChat {
 	pub player: PlayerId,
 	pub instance: InstanceId,
 	pub message: String,
+	/// The players that get the message. The default is all online players.
+	pub recipients: Vec<PlayerId>,
+	/// The text that the recipients see. `None` gives the vanilla format, `<name> message`, with
+	/// the final value of `message`.
+	pub display: Option<Text>,
 	cancelled: bool,
 }
 
 impl PlayerChat {
-	pub(crate) fn new(player: PlayerId, instance: InstanceId, message: String) -> Self {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, message: String, recipients: Vec<PlayerId>) -> Self {
 		Self {
 			player,
 			instance,
 			message,
+			recipients,
+			display: None,
 			cancelled: false,
 		}
 	}
@@ -169,6 +181,43 @@ impl Event for PlayerChat {
 	}
 }
 cancellable!(PlayerChat);
+
+/// The player sent a command, before the server reads it. Cancel the event to stop the command,
+/// or change `command` to run another command.
+#[derive(Debug, Clone)]
+pub struct PlayerCommand {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The command with no `/` at the start.
+	pub command: String,
+	cancelled: bool,
+}
+
+impl PlayerCommand {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, command: String) -> Self {
+		Self {
+			player,
+			instance,
+			command,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerCommand {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerCommand);
 
 /// A raw PLAY packet from a client, before the server handles it. Cancel the event to stop the
 /// server from handling the packet. This is for advanced use: use the typed events when they

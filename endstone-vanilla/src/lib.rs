@@ -1,8 +1,10 @@
 //! Optional vanilla parts for Endstone.
 //!
 //! `VanillaPlugin` makes the three vanilla dimensions as instances, saves player data in the
-//! vanilla 26.x folder layout, and puts each player back where the player left.
+//! vanilla 26.x folder layout, and puts each player back where the player left. It also adds the
+//! vanilla commands `/tp` and `/gamemode` (see `commands`).
 
+pub mod commands;
 pub mod storage;
 
 use crate::storage::LevelStorage;
@@ -162,6 +164,7 @@ impl Plugin for VanillaPlugin {
 	}
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
+		commands::register(&mut ctx.commands);
 		let mut dimensions = HashMap::new();
 		for instance in self.instances.drain(..) {
 			let key = instance.dimension_key.clone();

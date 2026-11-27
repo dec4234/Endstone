@@ -7,9 +7,11 @@ use crate::instance::{ChunkView, InstanceId};
 use crate::network::login::{GameProfile, ProfileProperty};
 use crate::network::{ConnectionHandle, ConnectionId};
 use crate::player::gamemode::GameMode;
+use crate::text::Text;
+use sandstone::protocol::packets::packet_parts::GameEventType;
+use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
-use sandstone::protocol::packets::{DisconnectPlayPacket, Packet, SyncPlayerPositionPacket, SystemChatMessagePacket};
-use sandstone::protocol_types::datatypes::chat::TextComponent;
+use sandstone::protocol::packets::{DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SyncPlayerPositionPacket, SystemChatMessagePacket};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::HashMap;
@@ -81,6 +83,9 @@ pub struct Player {
 	pub on_ground: bool,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
+	/// The permission level for commands (0 to 4). Use `GameContext::set_permission_level` to
+	/// change it.
+	permission_level: u8,
 
 	/// The chunks that the client has. `None` if the client has no chunks (before join, and after
 	/// a Respawn packet).
@@ -111,6 +116,7 @@ impl Player {
 			on_ground: false,
 			game_mode: spawn.game_mode,
 			previous_game_mode: spawn.previous_game_mode,
+			permission_level: spawn.permission_level.min(4),
 			chunk_view: None,
 			pending_teleport: None,
 			next_teleport_id: 1,
@@ -153,16 +159,53 @@ impl Player {
 		)));
 	}
 
+	/// Change the game mode and tell the client.
+	pub fn set_game_mode(&mut self, mode: GameMode) {
+		if mode == self.game_mode {
+			return;
+		}
+		self.previous_game_mode = Some(self.game_mode);
+		self.game_mode = mode;
+		self.connection.send(Packet::GameEvent(GameEventPacket::new(GameEventType::ChangeGameMode, mode.id() as f32)));
+	}
+
 	/// Show a system message in the chat.
-	/// TODO(plan milestone 3): use the text API.
-	pub fn send_message(&self, text: impl Into<String>) {
-		self.connection.send(Packet::SystemChatMessage(SystemChatMessagePacket::new(TextComponent::new(text.into()), false)));
+	pub fn send_message(&self, text: impl Into<Text>) {
+		self.connection.send(Packet::SystemChatMessage(SystemChatMessagePacket::new(text.into().to_component(), false)));
+	}
+
+	/// Show a message above the hotbar (the action bar).
+	pub fn send_action_bar(&self, text: impl Into<Text>) {
+		self.connection.send(Packet::SystemChatMessage(SystemChatMessagePacket::new(text.into().to_component(), true)));
 	}
 
 	/// Show `reason` to the player and close the connection.
-	pub fn kick(&self, reason: impl Into<String>) {
-		self.connection.send(Packet::DisconnectPlay(DisconnectPlayPacket::new(TextComponent::new(reason.into()))));
+	pub fn kick(&self, reason: impl Into<Text>) {
+		self.connection.send(Packet::DisconnectPlay(DisconnectPlayPacket::new(reason.into().to_component())));
 		self.connection.disconnect();
+	}
+
+	/// The permission level for commands (0 to 4).
+	pub fn permission_level(&self) -> u8 {
+		self.permission_level
+	}
+
+	/// Set the level and tell the client (the client uses it for the game mode switcher and for
+	/// some command checks). `GameContext::set_permission_level` also sends the new commands.
+	pub(crate) fn set_permission_level(&mut self, level: u8) {
+		self.permission_level = level.min(4);
+		self.send_permission_level();
+	}
+
+	pub(crate) fn send_permission_level(&self) {
+		let status = match self.permission_level {
+			0 => EntityStatusEnum::Player24,
+			1 => EntityStatusEnum::Player25,
+			2 => EntityStatusEnum::Player26,
+			3 => EntityStatusEnum::Player27,
+			_ => EntityStatusEnum::Player28,
+		};
+		self.connection.send(Packet::EntityEvent(EntityEventPacket::new(self.entity_id, status)));
 	}
 }
 
@@ -175,6 +218,7 @@ pub struct PlayerSpawn {
 	pub pitch: f32,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
+	pub permission_level: u8,
 }
 
 /// All online players.
@@ -222,6 +266,22 @@ impl Players {
 
 	pub fn values(&self) -> impl Iterator<Item = &Player> {
 		self.map.values()
+	}
+
+	/// Send a system message to all online players.
+	pub fn broadcast(&self, text: impl Into<Text>) {
+		let text = text.into();
+		for player in self.map.values() {
+			player.send_message(text.clone());
+		}
+	}
+
+	/// Send a system message to all players in one instance.
+	pub fn broadcast_in(&self, instance: InstanceId, text: impl Into<Text>) {
+		let text = text.into();
+		for player in self.in_instance(instance) {
+			player.send_message(text.clone());
+		}
 	}
 
 	/// The players in one instance.

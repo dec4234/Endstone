@@ -1661,7 +1661,6 @@ dependencies = [
 [[package]]
 name = "sandstone"
 version = "0.2.0"
-source = "git+https://github.com/dec4234/sandstone#4aa58ccfefea91d36a52994cdeb2a5d42d39faf3"
 dependencies = [
  "aes",
  "base64",
@@ -1691,7 +1690,6 @@ dependencies = [
 [[package]]
 name = "sandstone-derive"
 version = "0.2.0"
-source = "git+https://github.com/dec4234/sandstone#4aa58ccfefea91d36a52994cdeb2a5d42d39faf3"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -1700,7 +1698,6 @@ dependencies = [
 [[package]]
 name = "sandstone-mojang-api"
 version = "0.1.0"
-source = "git+https://github.com/dec4234/sandstone#4aa58ccfefea91d36a52994cdeb2a5d42d39faf3"
 dependencies = [
  "base64",
  "log",

@@ -1,8 +1,9 @@
 //! The game loop. It owns all game state and runs at a fixed tick rate.
 
-mod join;
+pub(crate) mod join;
 
 use crate::attachment::Attachments;
+use crate::command::{CommandSender, Commands};
 use crate::config::ServerConfig;
 use crate::event::{Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
 use crate::instance::{InstanceId, Instances};
@@ -11,7 +12,8 @@ use crate::network::{ConnectionHandle, Inbound};
 use crate::player::{Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
 use crate::scheduler::Scheduler;
-use log::{debug, error, warn};
+use crate::text::Text;
+use log::{debug, error, info, warn};
 use sandstone::protocol::packets::{ClientboundKeepAlivePacket, DisconnectPlayPacket, Packet};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 use std::sync::Arc;
@@ -23,6 +25,8 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The vanilla limit for coordinates in movement packets.
 const MAX_COORDINATE: f64 = 3.0e7;
+/// The vanilla limit for the length of a chat message or a command, in characters.
+const MAX_CHAT_LENGTH: usize = 256;
 
 /// An action that changes the structure of the game state. Handlers queue it with a
 /// `GameContext` method, and the game loop applies it after the handler returns.
@@ -44,10 +48,13 @@ pub struct GameContext {
 	/// The listeners. Add listeners with `ctx.events.on` and fire events with `ctx.fire`.
 	pub events: EventBus,
 	pub scheduler: Scheduler,
+	/// The command tree. Add commands with `ctx.commands.register`.
+	pub commands: Commands,
 	/// Plugin data that is not on one player or one instance (one value for each type).
 	pub resources: Attachments,
 	pub tick: u64,
-	commands: Vec<GameCommand>,
+	queue: Vec<GameCommand>,
+	pub(crate) stop_requested: bool,
 }
 
 impl GameContext {
@@ -58,10 +65,22 @@ impl GameContext {
 			instances: Instances::new(),
 			events: EventBus::new(),
 			scheduler: Scheduler::new(),
+			commands: {
+				let mut commands = Commands::new();
+				crate::command::builtin::register(&mut commands);
+				commands
+			},
 			resources: Attachments::new(),
 			tick: 0,
-			commands: Vec::new(),
+			queue: Vec::new(),
+			stop_requested: false,
 		}
+	}
+
+	/// Stop the server at the end of the current tick, as Ctrl+C does: the plugins are disabled,
+	/// and the players are kicked.
+	pub fn shutdown(&mut self) {
+		self.stop_requested = true;
 	}
 
 	/// Move a player to `position` in `instance`. The player keeps the look direction.
@@ -69,7 +88,7 @@ impl GameContext {
 	/// The move happens after the current handler returns. If the player leaves or the instance
 	/// does not exist at that time, nothing happens.
 	pub fn transfer(&mut self, player: PlayerId, instance: InstanceId, position: Vec3) {
-		self.commands.push(GameCommand::Transfer {
+		self.queue.push(GameCommand::Transfer {
 			player,
 			instance,
 			position,
@@ -79,7 +98,7 @@ impl GameContext {
 
 	/// The same as `transfer`, but also set the look direction.
 	pub fn transfer_with_rotation(&mut self, player: PlayerId, instance: InstanceId, position: Vec3, yaw: f32, pitch: f32) {
-		self.commands.push(GameCommand::Transfer {
+		self.queue.push(GameCommand::Transfer {
 			player,
 			instance,
 			position,
@@ -89,8 +108,8 @@ impl GameContext {
 
 	/// Apply the queued commands, in the order that they were queued.
 	fn apply_commands(&mut self) {
-		while !self.commands.is_empty() {
-			for command in std::mem::take(&mut self.commands) {
+		while !self.queue.is_empty() {
+			for command in std::mem::take(&mut self.queue) {
 				match command {
 					GameCommand::Transfer {
 						player,
@@ -105,7 +124,7 @@ impl GameContext {
 
 	/// Fire `PacketIn`, then do the default handling of a PLAY packet. Add new packet handlers
 	/// here.
-	fn handle_packet(&mut self, id: PlayerId, packet: Packet) {
+	pub(crate) fn handle_packet(&mut self, id: PlayerId, packet: Packet) {
 		let Some(instance) = self.players.get(id).map(|p| p.instance()) else { return };
 		let mut event = PacketIn::new(id, instance, packet);
 		self.fire(&mut event);
@@ -130,11 +149,61 @@ impl GameContext {
 			Packet::SetPlayerRotation(p) => self.handle_move(id, None, Some((p.yaw, p.pitch)), p.flags.on_ground()),
 			Packet::SetPlayerMovementFlags(p) => self.handle_move(id, None, None, p.flags.on_ground()),
 			Packet::ChatMessage(p) => {
-				// TODO(plan milestone 3): broadcast the message if no listener cancels it.
-				self.fire(&mut PlayerChat::new(id, instance, p.message));
+				if self.check_chat_text(id, &p.message) {
+					self.handle_chat(id, instance, p.message);
+				}
 			}
+			// Signed chat is not supported, so the server uses the text of a signed command and
+			// ignores the signatures.
+			Packet::ChatCommand(p) => {
+				if self.check_chat_text(id, &p.command) {
+					self.execute_command(CommandSender::Player(id), &p.command);
+				}
+			}
+			Packet::SignedChatCommand(p) => {
+				if self.check_chat_text(id, &p.command) {
+					self.execute_command(CommandSender::Player(id), &p.command);
+				}
+			}
+			Packet::CommandSuggestionsRequest(p) => {
+				if p.text.chars().count() <= MAX_CHAT_LENGTH {
+					self.send_suggestions(id, p.transaction_id, &p.text);
+				}
+			}
+			Packet::AcknowledgeMessage(_) | Packet::PlayerSession(_) => {}
 			Packet::ClientTickEnd(_) => {}
 			other => debug!("Unhandled packet from {}: {other:?}", player.name),
+		}
+	}
+
+	/// Like vanilla, kick a player who sends a chat message or a command that is too long or that
+	/// has characters that are not allowed. Returns false if the player was kicked.
+	fn check_chat_text(&mut self, id: PlayerId, text: &str) -> bool {
+		let Some(player) = self.players.get(id) else { return false };
+		if text.chars().count() > MAX_CHAT_LENGTH {
+			player.kick("Chat message too long");
+			return false;
+		}
+		if text.chars().any(|c| c == '\u{a7}' || c < ' ' || c == '\u{7f}') {
+			player.kick("Illegal characters in chat");
+			return false;
+		}
+		true
+	}
+
+	/// Fire `PlayerChat`. If no listener cancels it, send the message to the recipients.
+	fn handle_chat(&mut self, id: PlayerId, instance: InstanceId, message: String) {
+		let recipients = self.players.iter().map(|(id, _)| id).collect();
+		let mut event = PlayerChat::new(id, instance, message, recipients);
+		self.fire(&mut event);
+		if event.is_cancelled() {
+			return;
+		}
+		let Some(player) = self.players.get(id) else { return };
+		info!("<{}> {}", player.name, event.message);
+		let text = event.display.unwrap_or_else(|| Text::translate("chat.type.text", [Text::new(&player.name), Text::new(event.message)]));
+		for recipient in event.recipients.iter().filter_map(|r| self.players.get(*r)) {
+			recipient.send_message(text.clone());
 		}
 	}
 
@@ -202,6 +271,8 @@ impl Game {
 	pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Inbound>, mut shutdown: oneshot::Receiver<()>) {
 		self.plugins.enable(&mut self.ctx);
 		self.ctx.apply_commands();
+		// No player is online yet, so no player needs the new commands.
+		self.ctx.commands.take_dirty();
 		if self.ctx.instances.is_empty() {
 			warn!("No plugin added an instance, so players cannot join");
 		}
@@ -231,6 +302,10 @@ impl Game {
 			}
 
 			self.tick();
+			if self.ctx.stop_requested {
+				info!("Stopping server");
+				break 'run;
+			}
 		}
 
 		self.stop();
@@ -272,12 +347,24 @@ impl Game {
 				let Some(player) = self.ctx.players.by_connection(id) else { return };
 				self.ctx.handle_packet(player, packet);
 			}
+			Inbound::Console(line) => {
+				let line = line.trim();
+				if !line.is_empty() {
+					self.ctx.execute_command(CommandSender::Console, line);
+				}
+			}
 		}
 	}
 
 	fn join(&mut self, handle: ConnectionHandle, profile: crate::network::login::GameProfile) {
 		let name = profile.name.clone();
-		let mut pre_join = PlayerPreJoin::new(profile, self.ctx.config.default_gamemode);
+		let config = &self.ctx.config;
+		let permission_level = if ServerConfig::list_contains(&config.operators, &profile.name, &profile.uuid) {
+			config.op_permission_level
+		} else {
+			0
+		};
+		let mut pre_join = PlayerPreJoin::new(profile, config.default_gamemode, permission_level);
 		self.ctx.fire(&mut pre_join);
 
 		let Some(instance) = pre_join.instance.and_then(|id| self.ctx.instances.get(id).map(|i| (id, i))) else {
@@ -295,6 +382,7 @@ impl Game {
 			pitch,
 			game_mode: pre_join.game_mode,
 			previous_game_mode: pre_join.previous_game_mode,
+			permission_level: pre_join.permission_level,
 		};
 
 		match join::place_new_player(&mut self.ctx, handle.clone(), pre_join.profile, spawn) {
@@ -333,6 +421,7 @@ impl Game {
 			}
 		}
 		ctx.apply_commands();
+		ctx.sync_commands();
 	}
 
 	fn keep_alive(&mut self) {
@@ -403,6 +492,7 @@ mod tests {
 			pitch: 0.0,
 			game_mode: GameMode::Creative,
 			previous_game_mode: None,
+			permission_level: 0,
 		};
 		let player = join::place_new_player(&mut ctx, handle, profile, spawn).unwrap();
 		(ctx, player, [a, b, end], rx)

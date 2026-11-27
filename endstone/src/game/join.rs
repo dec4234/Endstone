@@ -32,10 +32,14 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 	player.teleport(position, yaw, pitch);
 	send_view(ctx.config.view_distance, &mut player, instance, position, true);
 
-	Ok(ctx.players.insert_with(handle.id, |id| {
+	let id = ctx.players.insert_with(handle.id, |id| {
 		player.id = id;
 		player
-	}))
+	});
+	// The requirements of the commands can read the player, so send them after the insert.
+	ctx.players.get(id).expect("just added").send_permission_level();
+	ctx.update_commands(id);
+	Ok(id)
 }
 
 fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result<(), SerializingErr> {

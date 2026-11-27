@@ -1,0 +1,35 @@
+//! The commands that the engine has by default: `/list`, `/kick` and `/stop`. The permission
+//! levels are the vanilla levels. A plugin can remove one with `ctx.commands.unregister`, or
+//! replace it with `register`.
+
+use crate::command::{ArgumentType, CommandError, Commands, argument, literal};
+use crate::text::{Color, Text};
+
+pub(crate) fn register(commands: &mut Commands) {
+	commands.register(literal("list").executes(|ctx, cmd| {
+		let mut names: Vec<&str> = ctx.players.values().map(|p| p.name.as_str()).collect();
+		names.sort_unstable_by_key(|n| n.to_lowercase());
+		cmd.reply(ctx, format!("There are {} of a max of {} players online: {}", names.len(), ctx.config.max_players, names.join(", ")));
+		Ok(())
+	}));
+
+	let kick = |ctx: &mut crate::GameContext, cmd: &crate::command::CommandContext| {
+		let target = cmd.args.player("player").expect("the parse checks the argument");
+		let reason = cmd.args.string("reason").unwrap_or("Kicked by an operator").to_string();
+		let p = ctx.players.get(target).ok_or_else(|| CommandError::new("The player is not online"))?;
+		p.kick(reason.clone());
+		cmd.reply(ctx, format!("Kicked {}: {reason}", p.name));
+		Ok(())
+	};
+	commands.register(
+		literal("kick")
+			.permission(3)
+			.then(argument("player", ArgumentType::Player).executes(kick).then(argument("reason", ArgumentType::Greedy).executes(kick))),
+	);
+
+	commands.register(literal("stop").permission(4).executes(|ctx, cmd| {
+		cmd.reply(ctx, Text::new("Stopping the server").color(Color::Yellow));
+		ctx.shutdown();
+		Ok(())
+	}));
+}
