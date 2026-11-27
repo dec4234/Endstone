@@ -15,3 +15,11 @@ anyhow.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 slotmap.workspace = true
 flate2.workspace = true
+# For the debug scoreboard plugin only.
+sysinfo = { version = "0.40", default-features = false, features = ["system"], optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
+
+[features]
+default = ["debug-scoreboard"]
+# `plugin::DebugScoreboardPlugin`. It adds the sysinfo and chrono crates.
+debug-scoreboard = ["dep:sysinfo", "dep:chrono"]

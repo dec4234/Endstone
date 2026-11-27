@@ -6,8 +6,12 @@
 //! host is one `Plugin` that loads and runs its own scripts.
 
 pub mod builtin;
+#[cfg(feature = "debug-scoreboard")]
+pub mod debug_scoreboard;
 pub mod manager;
 
+#[cfg(feature = "debug-scoreboard")]
+pub use debug_scoreboard::DebugScoreboardPlugin;
 pub use manager::PluginManager;
 
 use crate::game::GameContext;

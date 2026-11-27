@@ -17,6 +17,7 @@ use endstone::event::PlayerPreJoin;
 use endstone::instance::block::BlockPos;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::template::InstanceTemplate;
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{GLASS, STONE};
 use endstone::{GameContext, Instance, InstanceId, Plugin, Server, ServerConfig};
 use std::sync::Arc;
@@ -78,5 +79,5 @@ impl Plugin for Templates {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Templates).build().run().await
+	Server::builder(config).plugin(Templates).plugin(DebugScoreboardPlugin).build().run().await
 }

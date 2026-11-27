@@ -11,6 +11,7 @@ use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::event::{PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, END_STONE, GRASS_BLOCK, STONE};
 use endstone::{GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
 
@@ -71,5 +72,5 @@ impl Plugin for Instances {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Instances).build().run().await
+	Server::builder(config).plugin(Instances).plugin(DebugScoreboardPlugin).build().run().await
 }

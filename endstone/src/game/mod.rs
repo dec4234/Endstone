@@ -67,6 +67,8 @@ pub struct GameContext {
 	/// The attachment types that the player store saves.
 	pub saved_attachments: SavedAttachments,
 	pub tick: u64,
+	/// The time that the game loop used for the previous tick. See `last_tick_time`.
+	last_tick_time: Duration,
 	queue: Vec<GameCommand>,
 	/// The last protocol entity ID.
 	next_network_id: i32,
@@ -92,11 +94,19 @@ impl GameContext {
 			placement_rules: PlacementRules::new(),
 			saved_attachments: SavedAttachments::new(),
 			tick: 0,
+			last_tick_time: Duration::ZERO,
 			queue: Vec::new(),
 			next_network_id: 0,
 			saves: save::Saves::default(),
 			stop_requested: false,
 		}
+	}
+
+	/// The time that the game loop used for the previous tick: the inbound packets, the
+	/// scheduled tasks, the listeners and the sync. It does not include the wait for the next
+	/// tick. If it is more than `1 / config.tps` seconds, the server is late.
+	pub fn last_tick_time(&self) -> Duration {
+		self.last_tick_time
 	}
 
 	/// Stop the server at the end of the current tick, as Ctrl+C does: the plugins are disabled,
@@ -338,6 +348,7 @@ impl Game {
 				_ = interval.tick() => {}
 				_ = &mut shutdown => break 'run,
 			}
+			let started = Instant::now();
 
 			// Handle all messages that came in since the last tick.
 			loop {
@@ -352,6 +363,7 @@ impl Game {
 			}
 
 			self.tick();
+			self.ctx.last_tick_time = started.elapsed();
 			if self.ctx.stop_requested {
 				info!("Stopping server");
 				break 'run;

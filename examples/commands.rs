@@ -10,6 +10,7 @@ use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::event::{PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use endstone::{ClickEvent, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
 
@@ -93,5 +94,5 @@ impl Plugin for Commands {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Commands).build().run().await
+	Server::builder(config).plugin(Commands).plugin(DebugScoreboardPlugin).build().run().await
 }

@@ -9,6 +9,7 @@
 use endstone::event::{PlayerChat, PlayerJoin, PlayerMove, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use endstone::{Cancellable, Event, GameContext, Instance, Plugin, Priority, Server, ServerConfig};
 use log::info;
@@ -93,5 +94,5 @@ impl Plugin for Events {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Events).build().run().await
+	Server::builder(config).plugin(Events).plugin(DebugScoreboardPlugin).build().run().await
 }

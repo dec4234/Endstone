@@ -3,6 +3,7 @@
 //!
 //! Run: `cargo run --example vanilla`. The world folder is `level-name` in `endstone.toml`.
 
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::{Server, ServerConfig};
 use endstone_vanilla::VanillaPlugin;
@@ -14,5 +15,5 @@ async fn main() -> anyhow::Result<()> {
 
 	// `VanillaPlugin` opens (or makes) the world folder. `LoggingPlugin` logs joins and leaves.
 	let vanilla = VanillaPlugin::open(&config.level_name)?;
-	Server::builder(config).plugin(vanilla).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(vanilla).plugin(LoggingPlugin).plugin(DebugScoreboardPlugin).build().run().await
 }

@@ -10,6 +10,7 @@ use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::instance::placement::{BlockPlacementRule, PlacementState};
 use endstone::player::gamemode::GameMode;
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, STONE};
 use endstone::sandstone::protocol::packets::packet_parts::block::BlockFace;
 use endstone::{Cancellable, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
@@ -92,5 +93,5 @@ impl Plugin for Blocks {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Blocks).build().run().await
+	Server::builder(config).plugin(Blocks).plugin(DebugScoreboardPlugin).build().run().await
 }

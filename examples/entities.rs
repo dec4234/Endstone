@@ -9,6 +9,7 @@ use endstone::entity::{Animation, EquipmentSlot};
 use endstone::event::PlayerPreJoin;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use endstone::{Entity, EntityBehavior, EntityId, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
 
@@ -102,5 +103,5 @@ impl Plugin for Entities {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Entities).build().run().await
+	Server::builder(config).plugin(Entities).plugin(DebugScoreboardPlugin).build().run().await
 }

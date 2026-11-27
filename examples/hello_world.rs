@@ -10,6 +10,7 @@
 use endstone::event::{PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK};
 use endstone::{GameContext, Instance, Plugin, Server, ServerConfig, TextColor, TextComponent};
 
@@ -46,5 +47,5 @@ async fn main() -> anyhow::Result<()> {
 	// `endstone.toml` in the current folder. If the file is missing, Endstone writes the defaults.
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(HelloWorld).build().run().await
+	Server::builder(config).plugin(HelloWorld).plugin(DebugScoreboardPlugin).build().run().await
 }
