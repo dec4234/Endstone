@@ -404,17 +404,17 @@ impl Player {
 
 	/// Show a system message in the chat.
 	pub fn send_message(&self, text: impl Into<Text>) {
-		self.connection.send(Packet::SystemChatMessage(SystemChatMessagePacket::new(text.into().to_component(), false)));
+		self.connection.send(SystemChatMessagePacket::new(text.into().to_component(), false));
 	}
 
 	/// Show a message above the hotbar (the action bar).
 	pub fn send_action_bar(&self, text: impl Into<Text>) {
-		self.connection.send(Packet::SystemChatMessage(SystemChatMessagePacket::new(text.into().to_component(), true)));
+		self.connection.send(SystemChatMessagePacket::new(text.into().to_component(), true));
 	}
 
 	/// Show `reason` to the player and close the connection.
 	pub fn kick(&self, reason: impl Into<Text>) {
-		self.connection.send(Packet::DisconnectPlay(DisconnectPlayPacket::new(reason.into().to_component())));
+		self.connection.send(DisconnectPlayPacket::new(reason.into().to_component()));
 		self.connection.disconnect();
 	}
 

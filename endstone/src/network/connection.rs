@@ -86,44 +86,54 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 		});
 	}
 
-	let result = play_loop(&mut conn, id, &game_tx, out_rx).await;
+	let result = play_loop(conn, id, &game_tx, out_rx).await;
 	let _ = game_tx.send(Inbound::Left {
 		id,
 	});
-	conn.close().await;
 	result
 }
 
 /// Move packets between the socket and the game loop until either side closes.
 ///
-/// `CraftConnection::receive_packet` is not cancel safe: if a `select!` drops it in the middle of
-/// a frame, the bytes it read are lost. So this loop waits on `readable()` (which is cancel safe)
-/// and then reads with `try_receive_packet`, which keeps partial frames between calls.
-async fn play_loop(conn: &mut CraftConnection, id: ConnectionId, game_tx: &mpsc::UnboundedSender<Inbound>, mut out_rx: mpsc::UnboundedReceiver<Outbound>) -> Result<(), NetworkError> {
-	loop {
-		tokio::select! {
-			ready = conn.tcp_stream.readable() => {
-				ready?;
-				loop {
-					match conn.try_receive_packet() {
-						Ok(packet) => {
-							if game_tx.send(Inbound::Packet { id, packet }).is_err() {
-								return Ok(());
-							}
-						}
-						Err(NetworkError::IOError(e)) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-						Err(NetworkError::NoDataReceived) => {
-							debug!("Connection {id} closed by client");
-							return Ok(());
-						}
-						Err(e) => return Err(e),
+/// The connection is split, so a slow send does not stop the reads and a large receive does not
+/// stop the sends. The read half is cancel safe, so the read loop can stop at any point.
+async fn play_loop(conn: CraftConnection, id: ConnectionId, game_tx: &mpsc::UnboundedSender<Inbound>, mut out_rx: mpsc::UnboundedReceiver<Outbound>) -> Result<(), NetworkError> {
+	let (mut reader, mut writer) = conn.into_split();
+
+	let read = async {
+		loop {
+			match reader.receive_packet().await {
+				Ok(packet) => {
+					if game_tx
+						.send(Inbound::Packet {
+							id,
+							packet,
+						})
+						.is_err()
+					{
+						return Ok(());
 					}
 				}
-			}
-			msg = out_rx.recv() => match msg {
-				Some(Outbound::Packet(packet)) => conn.send_packet(packet).await?,
-				Some(Outbound::Disconnect) | None => return Ok(()),
+				Err(NetworkError::NoDataReceived) => {
+					debug!("Connection {id} closed by client");
+					return Ok(());
+				}
+				Err(e) => return Err(e),
 			}
 		}
-	}
+	};
+	let write = async {
+		while let Some(Outbound::Packet(packet)) = out_rx.recv().await {
+			writer.send_packet(packet).await?;
+		}
+		// Outbound::Disconnect, or the game loop dropped the handle.
+		Ok(())
+	};
+
+	let result = tokio::select! {
+		result = read => result,
+		result = write => result,
+	};
+	writer.close().await;
+	result
 }

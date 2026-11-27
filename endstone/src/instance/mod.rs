@@ -312,7 +312,7 @@ impl Instance {
 	/// The Chunk Data and Update Light packet of a chunk. This loads the chunk if necessary.
 	pub(crate) fn chunk_packet(&mut self, pos: ChunkPos) -> Packet {
 		let data = self.load_chunk(pos).to_packet_data();
-		Packet::ChunkDataUpdateLight(ChunkDataUpdateLightPacket::new(pos.x, pos.z, data, self.light.clone()))
+		Packet::from(ChunkDataUpdateLightPacket::new(pos.x, pos.z, data, self.light.clone()))
 	}
 
 	/// The block change packets since the last call, for each chunk with changes. One change in

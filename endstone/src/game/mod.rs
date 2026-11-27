@@ -435,7 +435,7 @@ impl Game {
 
 		let Some(instance) = pre_join.instance.and_then(|id| self.ctx.instances.get(id).map(|i| (id, i))) else {
 			warn!("No plugin selected a valid instance for player {name}, so the player is kicked");
-			handle.send(Packet::DisconnectPlay(DisconnectPlayPacket::new(TextComponent::new("No world is available".to_string()))));
+			handle.send(DisconnectPlayPacket::new(TextComponent::new("No world is available".to_string())));
 			handle.disconnect();
 			return;
 		};

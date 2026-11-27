@@ -1,35 +1,35 @@
 //! The Endstone login sequence: LOGIN and CONFIGURATION states.
 //!
-//! This is a copy of sandstone's `DefaultServerLoginHandler` with these changes:
-//! - It returns the player's `GameProfile` (name, UUID, skin properties).
-//! - It uses the Mojang UUID in online mode and the offline UUID in offline mode.
-//! - It refuses banned players, players not on the whitelist, duplicate logins and logins when
-//!   the server is full, with a Login Disconnect packet.
+//! The LOGIN state uses the steps of sandstone's `DefaultServerLoginHandler`. Between
+//! `begin_login` and `finish_login`, Endstone refuses banned players, players not on the
+//! whitelist, duplicate logins and logins when the server is full, with a Login Disconnect packet.
+//!
+//! The CONFIGURATION state is Endstone's own copy (`configure`), because sandstone's
+//! `handle_configuration` does not return the Client Information of the client.
 
 use crate::config::ServerConfig;
 use crate::network::ConnectionId;
 use crate::network::connection::SharedState;
 use log::{debug, info};
-use md5::{Digest, Md5};
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
-use sandstone::network::server::server_handler_impl::DefaultServerEncryptionHandler;
-use sandstone::network::server::server_handler_trait::ServerEncryptionHandler;
+use sandstone::network::server::server_login_impl::{DefaultServerLoginHandler, LoginProfile};
 use sandstone::protocol::game::info::registry::registry_generator;
 use sandstone::protocol::game::info::registry::vanilla_registries::{VANILLA_TAGS, VANILLA_VERSION};
 use sandstone::protocol::packets::packet_definer::PacketState;
-use sandstone::protocol::packets::packet_parts::{ProtocolPropertyElement, ResourcePackEntry, Tag};
+use sandstone::protocol::packets::packet_parts::{ResourcePackEntry, Tag};
 use sandstone::protocol::packets::{
-	ClientInformationPlayPacket, ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, FinishConfigurationPacket, LoginDisconnectPacket, LoginSuccessPacket, Packet, SetCompressionPacket,
-	UpdateTagsPacket,
+	ClientInformationPlayPacket, ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, FinishConfigurationPacket, LoginDisconnectPacket, Packet, UpdateTagsPacket,
 };
-use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
+use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol::serialization::{McSerialize, McSerializer};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 use sandstone::protocol_types::datatypes::internal_types::{Identifier, Mapping};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::sync::Arc;
 use uuid::Uuid;
+
+pub use sandstone::network::server::server_login_impl::offline_uuid;
 
 /// Every damage type tag in the vanilla 26.3 data pack. The client fails Finish Configuration if
 /// one is missing.
@@ -89,10 +89,22 @@ pub struct GameProfile {
 	pub properties: Vec<ProfileProperty>,
 }
 
-/// The UUID that vanilla gives a player in offline mode: a v3 UUID of `OfflinePlayer:<name>`.
-pub fn offline_uuid(name: &str) -> Uuid {
-	let hash: [u8; 16] = Md5::digest(format!("OfflinePlayer:{name}").as_bytes()).into();
-	uuid::Builder::from_md5_bytes(hash).into_uuid()
+impl From<LoginProfile> for GameProfile {
+	fn from(profile: LoginProfile) -> Self {
+		Self {
+			name: profile.username,
+			uuid: profile.uuid,
+			properties: profile
+				.properties
+				.into_iter()
+				.map(|p| ProfileProperty {
+					name: p.name,
+					value: p.value,
+					signature: p.signature.into(),
+				})
+				.collect(),
+		}
+	}
 }
 
 /// Holds a player's UUID in `SharedState::sessions` while the connection is open. Drop removes it.
@@ -157,70 +169,28 @@ fn admit(shared: &Arc<SharedState>, profile: &GameProfile) -> Result<SessionGuar
 /// game loop sends Login (play) and the rest of the join packets (see `game::join`).
 pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<SharedState>) -> Result<LoginResult, NetworkError> {
 	let config = &shared.config;
-	debug!("Beginning login sequence for {conn}");
-
-	let username = match conn.receive_packet().await? {
-		Packet::LoginStart(packet) => packet.username,
-		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected login start packet, got {other:?}"))),
+	let handler = DefaultServerLoginHandler {
+		should_authenticate_with_mojang: config.online_mode,
+		compression_threshold: config.compression_threshold,
+		..Default::default()
 	};
 
-	let joined = DefaultServerEncryptionHandler::handle_encryption(conn, config.online_mode, username.clone(), None).await?;
-	let profile = match joined {
-		Some(response) => GameProfile {
-			uuid: Uuid::parse_str(&response.id).map_err(|e| NetworkError::ExpectedDifferentPacket(format!("Mojang sent an invalid UUID {:?}: {e}", response.id)))?,
-			name: response.name,
-			properties: response
-				.properties
-				.into_iter()
-				.map(|p| ProfileProperty {
-					name: p.name,
-					value: p.value,
-					signature: p.signature,
-				})
-				.collect(),
-		},
-		None => GameProfile {
-			uuid: offline_uuid(&username),
-			name: username,
-			properties: Vec::new(),
-		},
-	};
+	// Login Start, encryption and Mojang authentication. Nothing lets the player in yet.
+	let login_profile = handler.begin_login(conn).await?;
+	let profile = GameProfile::from(login_profile.clone());
 
 	let guard = match admit(shared, &profile) {
 		Ok(guard) => guard,
 		Err(reason) => {
 			info!("Refused login of {} ({}) on connection {id}: {reason}", profile.name, profile.uuid);
-			conn.send_packet(Packet::LoginDisconnect(LoginDisconnectPacket::new(TextComponent::new(reason).into()))).await?;
+			conn.send_packet(LoginDisconnectPacket::new(TextComponent::new(reason).into())).await?;
 			return Ok(LoginResult::Refused);
 		}
 	};
 
-	if let Some(threshold) = config.compression_threshold {
-		conn.send_packet(Packet::SetCompression(SetCompressionPacket::new(VarInt(threshold)))).await?;
-		conn.enable_compression(Some(threshold as u32));
-	}
-
-	let properties = profile
-		.properties
-		.iter()
-		.map(|p| ProtocolPropertyElement {
-			name: p.name.clone(),
-			value: p.value.clone(),
-			signature: PrefixedOptional::new(p.signature.clone()),
-		})
-		.collect();
-	conn.send_packet(Packet::LoginSuccess(LoginSuccessPacket::new(
-		profile.uuid,
-		profile.name.clone(),
-		PrefixedArray::new(properties),
-		profile.uuid,
-	)))
-	.await?;
-
-	match conn.receive_packet().await? {
-		Packet::LoginAcknowledged(..) => conn.change_state(PacketState::CONFIGURATION),
-		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected login acknowledged packet, got {other:?}"))),
-	}
+	// Set Compression, Login Success and Login Acknowledged.
+	handler.finish_login(conn, &login_profile).await?;
+	debug!("Connection {id} is in the configuration state");
 
 	let client_information = configure(conn).await?;
 

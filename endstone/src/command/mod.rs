@@ -490,7 +490,7 @@ impl GameContext {
 			CommandSender::Console => info!("{}", plain(&component)),
 			CommandSender::Player(id) => {
 				if let Some(p) = self.players.get(id) {
-					p.connection.send(Packet::SystemChatMessage(SystemChatMessagePacket::new(component, false)));
+					p.connection.send(SystemChatMessagePacket::new(component, false));
 				}
 			}
 		}

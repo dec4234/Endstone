@@ -122,8 +122,8 @@ Game loop (one thread now; one thread for each instance later)
 
 1. Only the game loop changes game state. Connection tasks only move packets.
 2. Connection tasks and the game loop talk only through channels.
-3. Do not call `CraftConnection::receive_packet` inside `select!`. It is not cancel safe.
-   Use `readable()` and `try_receive_packet` (see `play_loop`).
+3. `play_loop` splits the connection (`CraftConnection::into_split`), so reads and writes do not
+   wait for each other. The read half is cancel safe, so it can go in a `select!`.
 4. The core has no vanilla behavior. If a feature is "what vanilla does", it goes in
    `endstone-vanilla` or in an example.
 5. Plugins do not build raw packets for normal work. A raw packet hook stays for advanced use.
@@ -141,8 +141,8 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/entity/meta.rs` | `Metadata` (values and changed indexes), `EntityFlag`, `Pose`, the base metadata indexes. |
 | `endstone/src/entity/track.rs` | The packets of the sync pass: Spawn Entity with metadata and equipment, movement deltas (1/4096 block, no drift), Entity Position Sync, head rotation, velocity, animations, swings. |
 | `endstone/src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
-| `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
-| `endstone/src/network/login.rs` | LOGIN and CONFIGURATION: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
+| `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop (split read and write halves). |
+| `endstone/src/network/login.rs` | LOGIN (the sandstone `begin_login` and `finish_login` steps) and CONFIGURATION: `GameProfile`, ban, whitelist, full and duplicate checks. |
 | `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext` (`events`, `scheduler`, `resources`, `placement_rules`, `saved_attachments`), the command queue (`transfer`), packet dispatch, `PlayerMove`, keep-alive. Player data load before `PlayerPreJoin` and save at leave. The shutdown: disable plugins, `save_all`, kick, wait for the saves. |
 | `endstone/src/game/save.rs` | `ctx.save_instance`, `ctx.save_players`, `ctx.save_all`, `ctx.set_player_store`, the autosave, `InstanceSave`/`InstanceSaved`. Copies on the game thread, writes on `spawn_blocking` (one job at a time for each instance), pending copies for loads during a save. |
 | `endstone/src/game/block.rs` | Block break (`BlockBreak`) and place (`BlockPlace`) by players, reach checks, block change acknowledgements, `update_neighbors`. The end-of-tick passes: block sync, chunk view and chunk send, chunk unload. |
@@ -233,8 +233,10 @@ Game loop (one thread now; one thread for each instance later)
   example): flights of 425 blocks east and diagonal into negative X and Z with no gaps (441 of
   441 chunks), old chunks unload on the server, cancelled break and place leave no ghost block,
   the log rule sets the axis, and the changes are still there after the client unloads and
-  gets the chunks again. Open: survival instant break (needs block hardness), no-collision
-  blocks in a player (needs collision shapes), vanilla rules in `endstone-vanilla`.
+  gets the chunks again. Later (2026-11-27, with the sandstone block hardness and collision
+  shapes): survival breaks hardness 0 blocks at once and never breaks hardness -1 blocks, and a
+  block with no collision (a torch) can go in a player. Open: the dig time is not checked
+  (hardness, tool, Efficiency, Haste), vanilla rules in `endstone-vanilla`.
 
 - **Milestone 4.5: World, chunk and player saving.** Done 2026-11-27. A save flag on each chunk
   (separate from the sync changes). `SavePolicy` (`Never` default, `OnUnload`, `Autosave`). The
@@ -521,34 +523,41 @@ Endstone supports one game version at a time. To update quickly:
 
 Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when possible:
 
-- `ServerLoginHandler::handle_login` does not return the player profile, and it has no hook to
-  refuse a player before Login Success. Endstone has its own copy in `src/network/login.rs`. An
-  upstream fix (for example, split `handle_login` into login, configuration and play-entry parts)
-  would remove the copy.
-- Login Success in `DefaultServerLoginHandler` uses a random UUID.
-- `LoginSuccessPacket` has a `session_id` field that is not in the protocol.
-- `mojang_api` types (such as `HasJoinedResponse`) are not re-exported from sandstone.
-- `receive_packet` is not cancel safe (Endstone uses `try_receive_packet` to avoid this).
+- Done in sandstone: `handle_login` returns a `LoginProfile`, and `DefaultServerLoginHandler`
+  has the steps `begin_login`, `finish_login`, `handle_configuration` and `enter_play`. Login
+  Success uses the Mojang UUID in online mode and the vanilla offline UUID (`offline_uuid`) in
+  offline mode. `LoginSuccessPacket::session_id` is documented (a 26.3 client needs it).
+  `mojang_api` is re-exported. `receive_packet` is cancel safe. Endstone uses `begin_login`,
+  then its ban, whitelist, full and duplicate checks, then `finish_login`.
+- `handle_configuration` does not return the Client Information of the client, and its brand
+  and tags are fixed. Endstone keeps its own copy of the configuration state (`configure` in
+  `src/network/login.rs`) for this reason.
 - sNBT is not available yet. The Anvil format is in sandstone (`world::anvil`) and Endstone uses it.
-- `RegionFile` has no `sync` method, so a loader cannot force the data to the disk.
+- Done in sandstone (local, not on GitHub yet): `RegionFile::sync`. `AnvilChunkLoader::flush` syncs the regions that a save
+  wrote, and syncs them before the cache of open regions closes them.
 - Item names: added `ITEMS` to `block_state_table.rs` (the `block_states` data collector writes
   it from `registries.json`). This is a local sandstone change, not on GitHub yet.
-- No block hardness and no collision shapes. The core needs them for survival instant break and
-  for the "block in a player" check.
+- Done in sandstone (local, not on GitHub yet): `world::block_physics` (`hardness`, `collision_shape`). `game/block.rs` uses
+  them for survival instant break, unbreakable blocks and the "block in a player" check. Blocks
+  with a dynamic shape (scaffolding, powder snow) have only a default shape.
 - Done in sandstone `56ae14d`: the command graph has senders, requirements, handlers, suggestion
   providers and argument types. `command/mod.rs` now uses the sandstone graph for the parse, the
   suggestions and the Commands packet. The `CommandSource` trait (local sandstone change, not on
   GitHub yet) lets `command::Source<'a>` borrow `GameContext`, so no `unsafe` is necessary. The
   workspace `Cargo.toml` has a `[patch]` to `../ironcraft/sandstone` until that change is pushed.
-- `CraftConnection` cannot split into read and write halves. A split would let reads and writes
-  run in separate tasks.
+- Done in sandstone (local, not on GitHub yet): `CraftConnection::into_split` gives `CraftReader` and `CraftWriter`.
+  `play_loop` uses them. After a split, a change of state or compression must go to both halves.
 - A data generator from the vanilla data reports (see "Version update process").
 - Done locally (not on GitHub yet): `ENTITY_TYPES` in `block_state_table.rs` (the data collector
   writes it from `registries.json`), and the missing `action` field of `PlayerCommandPacket`
   (the client sends entity ID, action, jump boost).
 - `EntityMetadataValue` type IDs: the wiki (26.3) gives Humanoid Arm the type ID 42, but sandstone
   has 38, so some types between them are missing. Endstone does not send the types after 33.
-- `Packet` is 600 bytes, so each queued packet is a large copy (see the milestone 5 benchmark).
+- Done in sandstone (local, not on GitHub yet): `Packet` was 600 bytes, so each queued packet was
+  a large copy. Now the 33 packet bodies that are larger than 128 bytes are `boxed` in `packets!`,
+  and `Packet` is 136 bytes (a sandstone test checks this). `send_packet` and
+  `ConnectionHandle::send` take `impl Into<Packet>`, so a packet body goes in with no `Box::new`.
+  Milestone 5 benchmark (release): average tick 10 ms before, 4 ms after.
 - The `TeleportEntity` packet is "Entity Position Sync" (`entity_position_sync`, 0x23) on the wiki.
   The name is confusing.
 

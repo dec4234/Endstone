@@ -14,6 +14,7 @@ use crate::instance::placement::{PlacementState, UpdateState};
 use crate::instance::view::ChunkView;
 use crate::player::gamemode::GameMode;
 use crate::player::{Hand, Player, PlayerId, Vec3};
+use sandstone::protocol::game::world::block_physics::{collision_shape, hardness};
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 use sandstone::protocol::packets::packet_parts::player::PlayerActionStatus;
@@ -55,15 +56,22 @@ fn within_reach(player: &Player, pos: BlockPos) -> bool {
 	dx * dx + dy * dy + dz * dz < range * range
 }
 
-/// True if the player hitbox is in the block.
-fn in_block(position: Vec3, pos: BlockPos) -> bool {
+/// True if the player hitbox is in a collision box of `state` at `pos`. A block with no collision
+/// (a torch, a flower) is never in a player. A state that sandstone does not know is a full block.
+///
+/// For blocks whose shape changes with the position or the entity (scaffolding, powder snow),
+/// this uses the default shape of sandstone.
+fn in_block(position: Vec3, pos: BlockPos, state: i32) -> bool {
+	const FULL: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
 	let (x, y, z) = (pos.x as f64, pos.y as f64, pos.z as f64);
-	position.x - PLAYER_HALF_WIDTH < x + 1.0
-		&& position.x + PLAYER_HALF_WIDTH > x
-		&& position.y < y + 1.0
-		&& position.y + PLAYER_HEIGHT > y
-		&& position.z - PLAYER_HALF_WIDTH < z + 1.0
-		&& position.z + PLAYER_HALF_WIDTH > z
+	collision_shape(state).unwrap_or(FULL).iter().any(|[min_x, min_y, min_z, max_x, max_y, max_z]| {
+		position.x - PLAYER_HALF_WIDTH < x + max_x
+			&& position.x + PLAYER_HALF_WIDTH > x + min_x
+			&& position.y < y + max_y
+			&& position.y + PLAYER_HEIGHT > y + min_y
+			&& position.z - PLAYER_HALF_WIDTH < z + max_z
+			&& position.z + PLAYER_HALF_WIDTH > z + min_z
+	})
 }
 
 /// True if a new block can go in place of `state`: air, water and lava.
@@ -73,14 +81,18 @@ fn can_replace(state: i32) -> bool {
 
 impl GameContext {
 	pub(crate) fn handle_player_action(&mut self, id: PlayerId, status: PlayerActionStatus, location: Position, sequence: i32) {
+		let pos = BlockPos::from_position(&location);
+		let Some(player) = self.players.get(id) else { return };
+		let hardness = self.instances.get(player.instance).and_then(|i| i.get_block(pos)).and_then(hardness);
 		let Some(player) = self.players.get_mut(id) else { return };
 		let breaks = match status {
-			// A creative mode player breaks a block at once.
-			PlayerActionStatus::StartedDigging => player.game_mode == GameMode::Creative,
-			// TODO: a survival mode player breaks some blocks (flowers, grass) at once, and the
-			// client sends only StartedDigging. That needs the block hardness, which sandstone
-			// does not have yet.
-			PlayerActionStatus::FinishedDigging => player.game_mode == GameMode::Survival,
+			// A creative mode player breaks a block at once. A survival mode player breaks a block
+			// with hardness 0 (flowers, grass) at once, and the client sends only StartedDigging.
+			// TODO: Efficiency and Haste also make some blocks break at once.
+			PlayerActionStatus::StartedDigging => player.game_mode == GameMode::Creative || (player.game_mode == GameMode::Survival && hardness == Some(0.0)),
+			// Hardness -1 (bedrock) cannot be broken in survival mode.
+			// TODO: check that the dig took the time that the hardness and the tool give.
+			PlayerActionStatus::FinishedDigging => player.game_mode == GameMode::Survival && hardness.is_some_and(|h| h >= 0.0),
 			PlayerActionStatus::CancelledDigging | PlayerActionStatus::ChangeDiggingDirection => false,
 			// Drop and swap are not block changes and have no sequence.
 			PlayerActionStatus::DropItem => return self.handle_drop_key(id, false),
@@ -90,7 +102,7 @@ impl GameContext {
 		};
 		player.ack_block_change(sequence);
 		if breaks {
-			self.player_break_block(id, BlockPos::from_position(&location));
+			self.player_break_block(id, pos);
 		}
 	}
 
@@ -153,12 +165,6 @@ impl GameContext {
 		if !instance.get_block(target).is_some_and(can_replace) {
 			return false;
 		}
-		// TODO: blocks with no collision (torches, flowers) can go in a player. That needs the
-		// collision shapes, which sandstone does not have yet.
-		if self.players.in_instance(instance_id).any(|p| p.game_mode != GameMode::Spectator && in_block(p.position, target)) {
-			return false;
-		}
-
 		if let Some(rule) = self.placement_rules.get(block) {
 			let state = PlacementState {
 				instance,
@@ -174,6 +180,10 @@ impl GameContext {
 				Some(new) => block = new,
 				None => return false,
 			}
+		}
+		// After the placement rule, because the rule can change the shape (for example a top slab).
+		if self.players.in_instance(instance_id).any(|p| p.game_mode != GameMode::Spectator && in_block(p.position, target, block)) {
+			return false;
 		}
 
 		let mut event = BlockPlace::new(id, instance_id, target, against, face, cursor, hand, item, block);
@@ -294,7 +304,7 @@ mod tests {
 	use crate::network::{ConnectionHandle, ConnectionId, Outbound};
 	use crate::player::PlayerSpawn;
 	use sandstone::protocol::game::player::inventory::slotdata::SlotData;
-	use sandstone::protocol::game::world::block_states::{DIRT, STONE};
+	use sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, SHORT_GRASS, STONE};
 	use sandstone::protocol::packets::packet_parts::player::UseItemHand;
 	use sandstone::protocol::packets::{ChunkBatchReceivedPacket, PlayerActionPacket, SetCreativeModeSlotPacket, SetHeldItemServerPacket};
 	use tokio::sync::mpsc;
@@ -457,6 +467,41 @@ mod tests {
 		assert_eq!(ctx.instances.get(a).unwrap().get_block(far), Some(STONE), "too far");
 		ctx.sync_blocks();
 		assert_eq!(ack(&packets(&mut rx)), Some(3));
+	}
+
+	#[test]
+	fn survival_breaks_grass_at_once_and_not_bedrock() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.players.get_mut(player).unwrap().set_game_mode(GameMode::Survival);
+		let grass = BlockPos::new(1, -60, 0);
+		let bedrock = BlockPos::new(1, -61, 0);
+		let instance = ctx.instances.get_mut(a).unwrap();
+		instance.set_block(grass, SHORT_GRASS);
+		instance.set_block(bedrock, BEDROCK);
+
+		// Hardness 0: the client sends only StartedDigging.
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, grass, 1);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(grass), Some(AIR));
+
+		// Hardness -1: a modified client can send FinishedDigging, but the block stays.
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, bedrock, 2);
+		dig(&mut ctx, player, PlayerActionStatus::FinishedDigging, bedrock, 3);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(bedrock), Some(BEDROCK));
+	}
+
+	#[test]
+	fn a_block_with_no_collision_can_go_in_a_player() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		let feet = BlockPos::new(0, -60, 0);
+		hold(&mut ctx, player, "minecraft:stone");
+		click(&mut ctx, player, BlockPos::new(0, -61, 0), BlockFace::Top, 1);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(feet), Some(AIR), "stone has collision");
+
+		hold(&mut ctx, player, "minecraft:torch");
+		click(&mut ctx, player, BlockPos::new(0, -61, 0), BlockFace::Top, 2);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(feet), block_for_item(item_by_name("minecraft:torch").unwrap()));
 	}
 
 	#[test]

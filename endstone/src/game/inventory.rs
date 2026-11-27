@@ -46,11 +46,11 @@ impl GameContext {
 		self.close_menu_inner(player, false);
 		let Some(p) = self.players.get_mut(player) else { return };
 		let window_id = p.window.next_menu_id();
-		p.connection.send(Packet::OpenScreen(OpenScreenPacket::new(
+		p.connection.send(OpenScreenPacket::new(
 			VarInt(window_id as i32),
 			VarInt(menu.kind().protocol_id()),
 			menu.title().to_component(),
-		)));
+		));
 		p.window.switch(window_id, menu.size() + 36);
 		p.window.send_full(&p.connection, &p.inventory, Some(&menu));
 		p.inventory.changed = false;

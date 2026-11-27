@@ -45,7 +45,7 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result<(), SerializingErr> {
 	let config = &ctx.config;
 	let dimension_names = ctx.instances.dimension_keys().into_iter().map(|k| k.identifier()).collect::<Result<Vec<_>, _>>()?;
-	player.connection.send(Packet::LoginInfo(LoginInfoPacket::new(
+	player.connection.send(LoginInfoPacket::new(
 		player.entity_id(),
 		false,
 		PrefixedArray::new(dimension_names),
@@ -69,12 +69,12 @@ fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result
 		VarInt(instance.dimension_type.sea_level),
 		config.online_mode,
 		false,
-	)));
+	));
 	Ok(())
 }
 
 fn send_respawn(player: &Player, instance: &Instance) -> Result<(), SerializingErr> {
-	player.connection.send(Packet::Respawn(RespawnPacket::new(
+	player.connection.send(RespawnPacket::new(
 		VarInt(instance.dimension_type.registry_id()),
 		instance.dimension_key.identifier()?,
 		0,
@@ -92,7 +92,7 @@ fn send_respawn(player: &Player, instance: &Instance) -> Result<(), SerializingE
 			keep_attributes: true,
 			keep_metadata: true,
 		},
-	)));
+	));
 	Ok(())
 }
 

@@ -55,9 +55,9 @@ impl ConnectionHandle {
 		}
 	}
 
-	/// Queue a packet. Returns false if the connection is closed.
-	pub fn send(&self, packet: Packet) -> bool {
-		self.tx.send(Outbound::Packet(packet)).is_ok()
+	/// Queue a packet or a packet body. Returns false if the connection is closed.
+	pub fn send(&self, packet: impl Into<Packet>) -> bool {
+		self.tx.send(Outbound::Packet(packet.into())).is_ok()
 	}
 
 	pub fn disconnect(&self) {

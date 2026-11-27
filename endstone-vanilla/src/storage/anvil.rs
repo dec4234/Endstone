@@ -25,7 +25,7 @@ use sandstone::protocol::packets::ChunkDataUpdateLightPacket;
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::nbt::NbtTag;
 use sandstone::util::java::bitset::BitSet;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -37,8 +37,31 @@ pub struct AnvilChunkLoader {
 	region_dir: PathBuf,
 	dimension: DimensionType,
 	compression: Compression,
-	/// The open region files, by region position.
-	regions: Mutex<HashMap<(i32, i32), RegionFile>>,
+	regions: Mutex<Regions>,
+}
+
+/// The open region files, by region position.
+#[derive(Default)]
+struct Regions {
+	open: HashMap<(i32, i32), RegionFile>,
+	/// The regions that a save wrote since the last flush. `flush` syncs only these.
+	unsynced: HashSet<(i32, i32)>,
+}
+
+impl Regions {
+	/// Write the data of the unsynced regions to the disk.
+	fn sync(&mut self) -> anyhow::Result<()> {
+		for key in std::mem::take(&mut self.unsynced) {
+			if let Some(region) = self.open.get_mut(&key)
+				&& let Err(e) = region.sync()
+			{
+				// Try again at the next flush.
+				self.unsynced.insert(key);
+				return Err(anyhow::anyhow!("region {}, {}: {e}", key.0, key.1));
+			}
+		}
+		Ok(())
+	}
 }
 
 impl AnvilChunkLoader {
@@ -49,7 +72,7 @@ impl AnvilChunkLoader {
 			region_dir: region_dir.into(),
 			dimension,
 			compression: Compression::Zlib,
-			regions: Mutex::new(HashMap::new()),
+			regions: Mutex::new(Regions::default()),
 		}
 	}
 
@@ -76,7 +99,7 @@ impl AnvilChunkLoader {
 	fn with_region<R>(&self, pos: ChunkPos, create: bool, f: impl FnOnce(&mut RegionFile) -> anyhow::Result<R>) -> anyhow::Result<Option<R>> {
 		let key = (pos.x >> 5, pos.z >> 5);
 		let mut regions = self.regions.lock().map_err(|_| anyhow::anyhow!("a save thread panicked"))?;
-		if !regions.contains_key(&key) {
+		if !regions.open.contains_key(&key) {
 			let path = self.region_dir.join(region_file_name(pos.x, pos.z));
 			if !path.exists() {
 				if !create {
@@ -84,12 +107,17 @@ impl AnvilChunkLoader {
 				}
 				std::fs::create_dir_all(&self.region_dir)?;
 			}
-			if regions.len() >= MAX_OPEN_REGIONS {
-				regions.clear();
+			if regions.open.len() >= MAX_OPEN_REGIONS {
+				// A closed region cannot sync later, so sync the written regions first.
+				regions.sync()?;
+				regions.open.clear();
 			}
-			regions.insert(key, RegionFile::open(&path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?);
+			regions.open.insert(key, RegionFile::open(&path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?);
 		}
-		f(regions.get_mut(&key).expect("just added")).map(Some)
+		if create {
+			regions.unsynced.insert(key);
+		}
+		f(regions.open.get_mut(&key).expect("just added")).map(Some)
 	}
 }
 
@@ -172,6 +200,11 @@ impl ChunkLoader for AnvilChunkLoader {
 		})?;
 		Ok(())
 	}
+
+	/// Force the saved chunks to the disk, so that a power loss cannot lose them.
+	fn flush(&self) -> anyhow::Result<()> {
+		self.regions.lock().map_err(|_| anyhow::anyhow!("a save thread panicked"))?.sync()
+	}
 }
 
 #[cfg(test)]
@@ -193,6 +226,25 @@ mod tests {
 		let mut chunk = Chunk::new(pos, &dimension);
 		generator.generate(pos, &mut chunk);
 		chunk
+	}
+
+	/// The save task calls flush after each group of saves. It must sync each region that a save
+	/// wrote, and no other region, because a sync of each open region is slow.
+	#[test]
+	fn flush_syncs_the_written_regions() {
+		let dir = temp_dir("flush");
+		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
+		let unsynced = || loader.regions.lock().unwrap().unsynced.len();
+		loader.save(&flat_chunk(ChunkPos::new(0, 0))).unwrap();
+		loader.save(&flat_chunk(ChunkPos::new(1, 0))).unwrap();
+		loader.save(&flat_chunk(ChunkPos::new(40, 0))).unwrap();
+		assert_eq!(unsynced(), 2, "two regions");
+
+		loader.flush().unwrap();
+		assert_eq!(unsynced(), 0);
+		// A load writes nothing, so the next flush has nothing to sync.
+		loader.load(ChunkPos::new(0, 0), &DimensionType::OVERWORLD).unwrap().unwrap();
+		assert_eq!(unsynced(), 0);
 	}
 
 	#[test]
