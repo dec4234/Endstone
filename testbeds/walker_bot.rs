@@ -3,7 +3,7 @@
 //! how many movement packets it gets for them. Use it as the second client of the milestone 5
 //! test.
 //!
-//! Usage: `cargo run --example walker_bot -- 127.0.0.1:25565 Walker`
+//! Usage: `cargo run -p endstone-testbeds --bin walker_bot -- 127.0.0.1:25565 Walker`
 
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;

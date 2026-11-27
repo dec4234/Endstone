@@ -4,7 +4,7 @@ use crate::game::GameContext;
 use crate::inventory::ClickType;
 use crate::item::ItemStack;
 use crate::player::PlayerId;
-use crate::text::Text;
+use crate::text::TextComponent;
 
 /// The type of window that a menu shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ type CloseHandler = Box<dyn FnOnce(&mut GameContext, PlayerId, &mut Menu) + Send
 /// ```
 pub struct Menu {
 	kind: MenuKind,
-	title: Text,
+	title: TextComponent,
 	items: Vec<Option<ItemStack>>,
 	read_only: bool,
 	pub(crate) on_click: Option<ClickHandler>,
@@ -80,7 +80,7 @@ impl std::fmt::Debug for Menu {
 }
 
 impl Menu {
-	pub fn new(kind: MenuKind, title: impl Into<Text>) -> Self {
+	pub fn new(kind: MenuKind, title: impl Into<TextComponent>) -> Self {
 		Self {
 			kind,
 			title: title.into(),
@@ -93,7 +93,7 @@ impl Menu {
 	}
 
 	/// A chest window with 1 to 6 rows.
-	pub fn chest(rows: u8, title: impl Into<Text>) -> Self {
+	pub fn chest(rows: u8, title: impl Into<TextComponent>) -> Self {
 		Self::new(MenuKind::Chest(rows), title)
 	}
 
@@ -111,7 +111,7 @@ impl Menu {
 		self.kind
 	}
 
-	pub fn title(&self) -> &Text {
+	pub fn title(&self) -> &TextComponent {
 		&self.title
 	}
 

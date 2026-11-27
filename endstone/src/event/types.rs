@@ -12,7 +12,7 @@ use crate::player::gamemode::GameMode;
 use crate::player::store::SavedPlayer;
 use crate::player::{Hand, Location, Player, PlayerId, Vec3};
 use crate::scheduler::TaskId;
-use crate::text::Text;
+use crate::text::TextComponent;
 use sandstone::protocol::packets::Packet;
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
 
@@ -165,7 +165,7 @@ pub struct PlayerChat {
 	pub recipients: Vec<PlayerId>,
 	/// The text that the recipients see. `None` gives the vanilla format, `<name> message`, with
 	/// the final value of `message`.
-	pub display: Option<Text>,
+	pub display: Option<TextComponent>,
 	cancelled: bool,
 }
 

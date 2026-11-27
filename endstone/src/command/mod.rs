@@ -32,12 +32,11 @@ pub use sandstone::game::command::{CommandParseError, CommandParseErrorKind, Sug
 use crate::event::{Event, PlayerCommand};
 use crate::game::GameContext;
 use crate::player::{PlayerId, Vec3};
-use crate::text::{Color, Text};
+use crate::text::{TextColor, TextComponent};
 use argument::{PlayerArgument, PositionArgument};
 use log::info;
 use sandstone::game::command::{CommandGraph, CommandSource, EnumArgument, NodeId, Suggestion};
 use sandstone::protocol::packets::{CommandsGraphPacket, Packet, SystemChatMessagePacket};
-use sandstone::protocol_types::datatypes::chat::{ComponentType, TextComponent};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
@@ -113,10 +112,10 @@ impl CommandSender {
 
 /// An error from a command handler. The sender sees the text in red.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CommandError(pub Box<Text>);
+pub struct CommandError(pub Box<TextComponent>);
 
 impl CommandError {
-	pub fn new(text: impl Into<Text>) -> Self {
+	pub fn new(text: impl Into<TextComponent>) -> Self {
 		Self(Box::new(text.into()))
 	}
 }
@@ -133,8 +132,8 @@ impl From<String> for CommandError {
 	}
 }
 
-impl From<Text> for CommandError {
-	fn from(text: Text) -> Self {
+impl From<TextComponent> for CommandError {
+	fn from(text: TextComponent) -> Self {
 		Self::new(text)
 	}
 }
@@ -207,7 +206,7 @@ pub struct CommandContext {
 
 impl CommandContext {
 	/// Show a message to the sender.
-	pub fn reply(&self, ctx: &GameContext, text: impl Into<Text>) {
+	pub fn reply(&self, ctx: &GameContext, text: impl Into<TextComponent>) {
 		ctx.send_to(self.sender, text);
 	}
 
@@ -426,21 +425,6 @@ impl Commands {
 	}
 }
 
-/// The text of a component, with the English fallback for a translated part. For the console log.
-fn plain(component: &TextComponent) -> String {
-	let mut out = match &component.content {
-		ComponentType::Text {
-			text,
-		} => text.clone(),
-		ComponentType::Translatable(t) => t.fallback.clone().unwrap_or_else(|| t.translate.clone()),
-		_ => String::new(),
-	};
-	for child in component.extra.iter().flatten() {
-		out.push_str(&plain(child));
-	}
-	out
-}
-
 impl GameContext {
 	/// Run a command as `sender`. A `/` at the start is optional. For a player, this fires
 	/// `PlayerCommand` first.
@@ -465,7 +449,7 @@ impl GameContext {
 					args,
 				};
 				if let Err(e) = (executor.0)(self, &command) {
-					self.send_to(sender, e.0.color(Color::Red));
+					self.send_to(sender, e.0.color(TextColor::Red));
 				}
 			}
 			// The vanilla error: the translated message, then the input with `<--[HERE]`.
@@ -477,17 +461,17 @@ impl GameContext {
 	}
 
 	/// Show a message to a player, or log it for the console.
-	pub fn send_to(&self, sender: CommandSender, text: impl Into<Text>) {
+	pub fn send_to(&self, sender: CommandSender, text: impl Into<TextComponent>) {
 		let text = text.into();
 		match sender {
 			CommandSender::Console => info!("{}", text.to_plain()),
-			CommandSender::Player(_) => self.send_component_to(sender, text.to_component()),
+			CommandSender::Player(_) => self.send_component_to(sender, text),
 		}
 	}
 
 	fn send_component_to(&self, sender: CommandSender, component: TextComponent) {
 		match sender {
-			CommandSender::Console => info!("{}", plain(&component)),
+			CommandSender::Console => info!("{}", component.to_plain()),
 			CommandSender::Player(id) => {
 				if let Some(p) = self.players.get(id) {
 					p.connection.send(SystemChatMessagePacket::new(component, false));

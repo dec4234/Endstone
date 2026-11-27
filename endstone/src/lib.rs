@@ -37,7 +37,7 @@ pub use player::{Hand, Location, Player, PlayerId, Players, Vec3};
 pub use plugin::Plugin;
 pub use scheduler::{Scheduler, TaskId};
 pub use server::{Server, ServerBuilder};
-pub use text::{ClickAction, Color, HoverAction, Text};
+pub use text::{ClickEvent, HoverEvent, TextColor, TextComponent};
 
 /// The sandstone version that this Endstone uses, so plugins can use the same packet types.
 pub use sandstone;

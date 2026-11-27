@@ -1,7 +1,7 @@
-//! Two flat instances with the same dimension type, and a command that moves a player between
+//! Milestone 1 and 3 test: two flat instances with the same dimension type, and a command that moves a player between
 //! them. A third instance with the end dimension type shows a move that needs a Respawn packet.
 //!
-//! Usage: `cargo run --example two_instances`, then in the game:
+//! Usage: `cargo run -p endstone-testbeds --bin two_instances`, then in the game:
 //! - `/go a` and `/go b`: the two overworld-type instances (grass and stone).
 //! - `/go end`: the end-type instance.
 //! - `/where`: show the instance and the visit count (plugin data in `Attachments`).
@@ -15,7 +15,7 @@ use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, END_STONE, GRASS_BLOCK, STONE};
-use endstone::{ClickAction, Color, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig, Text};
+use endstone::{ClickEvent, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
 
 /// The name of an instance, kept in the instance attachments.
 struct InstanceName(&'static str);
@@ -43,7 +43,11 @@ fn go(ctx: &mut GameContext, player: PlayerId, target: &str) -> CommandResult {
 	let spawn = ctx.instances.get(instance).expect("the plugin made it").spawn.position();
 	let p = ctx.players.get_mut(player).ok_or("You are not online")?;
 	p.attachments_mut().get_or_insert_with(Visits::default).0 += 1;
-	p.send_message(Text::new("Moving to ").color(Color::Gray).append(Text::new(target).color(Color::Gold).bold()));
+	p.send_message(
+		TextComponent::new("Moving to ")
+			.color(TextColor::Gray)
+			.append(TextComponent::new(target).color(TextColor::Gold).bold(true)),
+	);
 	ctx.transfer(player, instance, spawn);
 	Ok(())
 }
@@ -80,8 +84,13 @@ impl Plugin for TwoInstances {
 		ctx.events.on(move |_, join: &mut PlayerPreJoin| join.set_instance(first));
 		ctx.events.on(|ctx, e: &mut PlayerJoin| {
 			if let Some(p) = ctx.players.get(e.player) {
-				let command = |c: &str| Text::new(c).color(Color::Aqua).click(ClickAction::SuggestCommand(c.to_string())).hover(format!("Put {c} in the chat"));
-				p.send_message(Text::new("Use ").append(command("/go <a|b|end>")).append(" and ").append(command("/where")));
+				let command = |c: &str| {
+					TextComponent::new(c)
+						.color(TextColor::Aqua)
+						.click(ClickEvent::suggest_command(c.to_string()))
+						.hover(format!("Put {c} in the chat"))
+				};
+				p.send_message(TextComponent::new("Use ").append(command("/go <a|b|end>")).append(" and ").append(command("/where")));
 			}
 		});
 	}

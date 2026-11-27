@@ -1,18 +1,18 @@
-//! A vanilla-style server: the three vanilla dimensions (flat for now) and vanilla player data.
+//! A vanilla-style server: the three vanilla dimensions (flat for now), vanilla player data and
+//! vanilla commands. All of it comes from the optional `endstone-vanilla` crate.
 //!
-//! Usage: `cargo run --example vanilla`. The config is `endstone.toml` in the current folder.
+//! Run: `cargo run --example vanilla`. The world folder is `level-name` in `endstone.toml`.
 
-use endstone::ServerConfig;
 use endstone::plugin::builtin::LoggingPlugin;
-use endstone::server::Server;
+use endstone::{Server, ServerConfig};
 use endstone_vanilla::VanillaPlugin;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
-
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 
+	// `VanillaPlugin` opens (or makes) the world folder. `LoggingPlugin` logs joins and leaves.
 	let vanilla = VanillaPlugin::open(&config.level_name)?;
 	Server::builder(config).plugin(vanilla).plugin(LoggingPlugin).build().run().await
 }

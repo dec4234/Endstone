@@ -14,7 +14,7 @@ use crate::item::ItemStack;
 use crate::network::login::{GameProfile, ProfileProperty};
 use crate::network::{ConnectionHandle, ConnectionId};
 use crate::player::gamemode::GameMode;
-use crate::text::Text;
+use crate::text::TextComponent;
 use sandstone::protocol::packets::packet_parts::GameEventType;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
@@ -118,7 +118,7 @@ pub struct Player {
 	/// The time of the last keep-alive answer, in milliseconds.
 	latency: i32,
 	/// The name in the player list. `None` shows the player name.
-	list_name: Option<Text>,
+	list_name: Option<TextComponent>,
 	/// The Player Info Update actions that changed (game mode, latency, display name).
 	pub(crate) info_changes: u8,
 	/// The state that the viewers of this player get.
@@ -270,12 +270,12 @@ impl Player {
 	}
 
 	/// The name in the player list. `None` shows the player name.
-	pub fn list_name(&self) -> Option<&Text> {
+	pub fn list_name(&self) -> Option<&TextComponent> {
 		self.list_name.as_ref()
 	}
 
 	/// Set the name in the player list of all players.
-	pub fn set_list_name(&mut self, name: Option<Text>) {
+	pub fn set_list_name(&mut self, name: Option<TextComponent>) {
 		self.list_name = name;
 		self.info_changes |= crate::game::entity::INFO_DISPLAY_NAME;
 	}
@@ -403,18 +403,18 @@ impl Player {
 	}
 
 	/// Show a system message in the chat.
-	pub fn send_message(&self, text: impl Into<Text>) {
-		self.connection.send(SystemChatMessagePacket::new(text.into().to_component(), false));
+	pub fn send_message(&self, text: impl Into<TextComponent>) {
+		self.connection.send(SystemChatMessagePacket::new(text.into(), false));
 	}
 
 	/// Show a message above the hotbar (the action bar).
-	pub fn send_action_bar(&self, text: impl Into<Text>) {
-		self.connection.send(SystemChatMessagePacket::new(text.into().to_component(), true));
+	pub fn send_action_bar(&self, text: impl Into<TextComponent>) {
+		self.connection.send(SystemChatMessagePacket::new(text.into(), true));
 	}
 
 	/// Show `reason` to the player and close the connection.
-	pub fn kick(&self, reason: impl Into<Text>) {
-		self.connection.send(DisconnectPlayPacket::new(reason.into().to_component()));
+	pub fn kick(&self, reason: impl Into<TextComponent>) {
+		self.connection.send(DisconnectPlayPacket::new(reason.into()));
 		self.connection.disconnect();
 	}
 
@@ -502,7 +502,7 @@ impl Players {
 	}
 
 	/// Send a system message to all online players.
-	pub fn broadcast(&self, text: impl Into<Text>) {
+	pub fn broadcast(&self, text: impl Into<TextComponent>) {
 		let text = text.into();
 		for player in self.map.values() {
 			player.send_message(text.clone());
@@ -510,7 +510,7 @@ impl Players {
 	}
 
 	/// Send a system message to all players in one instance.
-	pub fn broadcast_in(&self, instance: InstanceId, text: impl Into<Text>) {
+	pub fn broadcast_in(&self, instance: InstanceId, text: impl Into<TextComponent>) {
 		let text = text.into();
 		for player in self.in_instance(instance) {
 			player.send_message(text.clone());

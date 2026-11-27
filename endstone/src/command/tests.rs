@@ -402,7 +402,7 @@ fn chat_listeners_can_cancel_and_change() {
 	});
 	ctx.events.on(move |_, e: &mut PlayerChat| {
 		e.recipients.retain(|r| *r != bob);
-		e.display = Some(Text::new(format!("[team] {}", e.message)));
+		e.display = Some(TextComponent::new(format!("[team] {}", e.message)));
 	});
 
 	ctx.handle_packet(alex, chat("secret"));

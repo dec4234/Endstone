@@ -1,33 +1,34 @@
-//! Milestone 4 test: chunks and blocks.
+//! Blocks: set blocks, stop block changes in an area, and change a block when it is placed.
 //!
-//! Usage: `cargo run --example blocks`, then in the game (creative mode):
-//! - Fly far in any direction. The chunks load in front of you and unload behind you.
-//! - Break and place blocks. Other players see the changes.
-//! - Blocks in the protected square around the spawn point cannot change. The server cancels
-//!   the break or the place, and the client does not keep a ghost block.
-//! - Place an oak log: a placement rule turns it to the clicked face.
-//! - `/chunks`: show the loaded chunks of the instance and your chunk view.
+//! Run: `cargo run --example blocks`, then in the game (creative mode):
+//! - The square in the stone border is protected. You cannot break or place blocks in it.
+//! - Place an oak log out of the square: it turns to the face that you click.
 
-use endstone::command::{CommandResult, literal};
-use endstone::event::{BlockBreak, BlockPlace, PlayerJoin, PlayerPreJoin};
+use endstone::event::{BlockBreak, BlockPlace, PlayerPreJoin};
 use endstone::instance::block::{BlockPos, with_property};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::instance::placement::{BlockPlacementRule, PlacementState};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, STONE};
 use endstone::sandstone::protocol::packets::packet_parts::block::BlockFace;
-use endstone::{Cancellable, Color, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, Text};
+use endstone::{Cancellable, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
 
 /// The half size of the protected square around 0, 0.
-const PROTECTED: i32 = 8;
+const SIZE: i32 = 8;
 
 fn protected(pos: BlockPos) -> bool {
-	pos.x.abs() <= PROTECTED && pos.z.abs() <= PROTECTED
+	pos.x.abs() <= SIZE && pos.z.abs() <= SIZE
 }
 
-/// A log gets the axis of the clicked face, the same as vanilla.
+fn warn(ctx: &GameContext, player: PlayerId) {
+	if let Some(p) = ctx.players.get(player) {
+		p.send_action_bar(TextComponent::new("This area is protected").color(TextColor::Red));
+	}
+}
+
+/// A placement rule changes the block state that the server places. This rule gives a log the
+/// axis of the clicked face. Return `None` to cancel the place.
 struct LogAxis;
 
 impl BlockPlacementRule for LogAxis {
@@ -41,23 +42,6 @@ impl BlockPlacementRule for LogAxis {
 	}
 }
 
-fn chunks(ctx: &GameContext, player: PlayerId) -> CommandResult {
-	let p = ctx.players.get(player).ok_or("You are not online")?;
-	let loaded = ctx.instances.get(p.instance()).map_or(0, |i| i.loaded_chunk_count());
-	let view = p.chunk_view().ok_or("You have no chunks")?;
-	p.send_message(format!(
-		"The instance has {loaded} loaded chunks. Your view: center {}, {} and radius {}.",
-		view.center_x, view.center_z, view.radius
-	));
-	Ok(())
-}
-
-fn warn(ctx: &GameContext, player: PlayerId) {
-	if let Some(p) = ctx.players.get(player) {
-		p.send_action_bar(Text::new("The spawn area is protected").color(Color::Red));
-	}
-}
-
 struct Blocks;
 
 impl Plugin for Blocks {
@@ -66,26 +50,25 @@ impl Plugin for Blocks {
 	}
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
-		let layers = [FlatLayer::new(BEDROCK, 1), FlatLayer::new(STONE, 2), FlatLayer::new(DIRT, 2), FlatLayer::new(GRASS_BLOCK, 1)];
-		let mut instance = Instance::new(DimensionType::OVERWORLD, FlatGenerator::new(&DimensionType::OVERWORLD, &layers, "minecraft:plains"));
-		// Show the protected square with a stone border.
-		for i in -PROTECTED - 1..=PROTECTED + 1 {
-			for (x, z) in [(i, -PROTECTED - 1), (i, PROTECTED + 1), (-PROTECTED - 1, i), (PROTECTED + 1, i)] {
-				instance.set_block(BlockPos::new(x, -59, z), STONE);
+		let layers = [FlatLayer::new(BEDROCK, 1), FlatLayer::new(DIRT, 2), FlatLayer::new(GRASS_BLOCK, 1)];
+		let dimension = DimensionType::OVERWORLD;
+		let mut instance = Instance::new(dimension, FlatGenerator::new(&dimension, &layers, "minecraft:plains"));
+
+		// Set blocks before the instance is added. The world starts at y = -64, so the grass layer is
+		// at y = -61 and the border goes on top of it at y = -60.
+		for i in -SIZE - 1..=SIZE + 1 {
+			for (x, z) in [(i, -SIZE - 1), (i, SIZE + 1), (-SIZE - 1, i), (SIZE + 1, i)] {
+				instance.set_block(BlockPos::new(x, -60, z), STONE);
 			}
 		}
-		let id = ctx.instances.add(instance);
-		ctx.placement_rules.register("oak_log", LogAxis);
+		let world = ctx.instances.add(instance);
 
 		ctx.events.on(move |_, e: &mut PlayerPreJoin| {
-			e.set_instance(id);
+			e.set_instance(world);
 			e.game_mode = GameMode::Creative;
 		});
-		ctx.events.on(|ctx, e: &mut PlayerJoin| {
-			if let Some(p) = ctx.players.get(e.player) {
-				p.send_message("Fly far, break and place blocks. The square in the stone border is protected. Use /chunks to see the loaded chunks.");
-			}
-		});
+
+		// Cancel a break or a place, and the server sends the old block back to the client.
 		ctx.events.on(|ctx, e: &mut BlockBreak| {
 			if protected(e.position) {
 				e.cancel();
@@ -98,7 +81,10 @@ impl Plugin for Blocks {
 				warn(ctx, e.player);
 			}
 		});
-		ctx.commands.register(literal("chunks").executes(|ctx, cmd| chunks(ctx, cmd.player()?)));
+
+		// The rule is for one block name. The core has no vanilla rules, so add the rules that
+		// your game needs.
+		ctx.placement_rules.register("oak_log", LogAxis);
 	}
 }
 
@@ -106,5 +92,5 @@ impl Plugin for Blocks {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Blocks).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(Blocks).build().run().await
 }

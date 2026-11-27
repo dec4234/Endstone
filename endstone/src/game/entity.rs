@@ -244,7 +244,7 @@ impl GameContext {
 				update_game_mode: Some(VarInt(player.game_mode.id())),
 				update_listed: Some(true),
 				update_latency: Some(VarInt(player.latency())),
-				update_display_name: Some(PrefixedOptional::new(player.list_name().map(|n| n.to_component()))),
+				update_display_name: Some(PrefixedOptional::new(player.list_name().cloned())),
 				update_list_priority: None,
 				update_hat: None,
 			},

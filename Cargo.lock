@@ -449,6 +449,17 @@ dependencies = [
  "endstone",
  "endstone-vanilla",
  "log",
+ "simple_logger",
+ "tokio",
+]
+
+[[package]]
+name = "endstone-testbeds"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "endstone",
+ "log",
  "sandstone",
  "simple_logger",
  "tokio",

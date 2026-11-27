@@ -2,14 +2,15 @@
 //! and the values of each entity type). Each value has an index. The indexes of each entity type
 //! are on <https://minecraft.wiki/w/Java_Edition_protocol/Entity_metadata>.
 
-use crate::text::Text;
+use crate::text::TextComponent;
 use sandstone::protocol::game::entity::{EntityMetadata, EntityMetadataEntry};
 use sandstone::protocol::serialization::serializer_types::PrefixedOptional;
-use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One metadata value. This is the sandstone type.
 pub use sandstone::protocol::game::entity::EntityMetadataValue as MetadataValue;
+/// The types that some metadata values contain. These are the sandstone types.
+pub use sandstone::protocol::game::entity::{ArmadilloState, CopperGolemState, Direction, Pose, SnifferState, VillagerData, WeatheringCopperState};
 
 /// The indexes of the base `Entity` class. All entity types have them.
 pub mod index {
@@ -49,31 +50,6 @@ impl EntityFlag {
 	pub const INVISIBLE: EntityFlag = EntityFlag(0x20);
 	pub const GLOWING: EntityFlag = EntityFlag(0x40);
 	pub const FLYING_WITH_ELYTRA: EntityFlag = EntityFlag(0x80);
-}
-
-/// The body position of an entity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[repr(i32)]
-pub enum Pose {
-	#[default]
-	Standing = 0,
-	FallFlying = 1,
-	Sleeping = 2,
-	Swimming = 3,
-	SpinAttack = 4,
-	Sneaking = 5,
-	LongJumping = 6,
-	Dying = 7,
-	Croaking = 8,
-	UsingTongue = 9,
-	Sitting = 10,
-	Roaring = 11,
-	Sniffing = 12,
-	Emerging = 13,
-	Digging = 14,
-	Sliding = 15,
-	Shooting = 16,
-	Inhaling = 17,
 }
 
 /// The metadata values of one entity, and the values that changed since the last sync.
@@ -126,8 +102,8 @@ impl Metadata {
 
 	/// The name above the entity. The client shows it when the player looks at the entity, or
 	/// always if `set_custom_name_visible(true)`.
-	pub fn set_custom_name(&mut self, name: Option<Text>) {
-		self.set(index::CUSTOM_NAME, MetadataValue::OptionalTextComponent(PrefixedOptional::new(name.map(|n| n.to_component()))));
+	pub fn set_custom_name(&mut self, name: Option<TextComponent>) {
+		self.set(index::CUSTOM_NAME, MetadataValue::OptionalTextComponent(PrefixedOptional::new(name)));
 	}
 
 	pub fn set_custom_name_visible(&mut self, visible: bool) {
@@ -144,13 +120,13 @@ impl Metadata {
 
 	pub fn pose(&self) -> Pose {
 		match self.values.get(&index::POSE) {
-			Some(MetadataValue::Pose(VarInt(p))) => POSES.get(*p as usize).copied().unwrap_or_default(),
+			Some(MetadataValue::Pose(pose)) => *pose,
 			_ => Pose::Standing,
 		}
 	}
 
 	pub fn set_pose(&mut self, pose: Pose) {
-		self.set(index::POSE, MetadataValue::Pose(VarInt(pose as i32)));
+		self.set(index::POSE, MetadataValue::Pose(pose));
 	}
 
 	/// All set values, for a new viewer. `None` if no value is set.
@@ -189,27 +165,6 @@ impl Metadata {
 		})
 	}
 }
-
-const POSES: [Pose; 18] = [
-	Pose::Standing,
-	Pose::FallFlying,
-	Pose::Sleeping,
-	Pose::Swimming,
-	Pose::SpinAttack,
-	Pose::Sneaking,
-	Pose::LongJumping,
-	Pose::Dying,
-	Pose::Croaking,
-	Pose::UsingTongue,
-	Pose::Sitting,
-	Pose::Roaring,
-	Pose::Sniffing,
-	Pose::Emerging,
-	Pose::Digging,
-	Pose::Sliding,
-	Pose::Shooting,
-	Pose::Inhaling,
-];
 
 #[cfg(test)]
 mod tests {

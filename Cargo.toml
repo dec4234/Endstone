@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["endstone", "endstone-vanilla", "examples"]
+members = ["endstone", "endstone-vanilla", "examples", "testbeds"]
 
 [workspace.package]
 version = "0.1.0"

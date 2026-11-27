@@ -1,6 +1,6 @@
 //! Ping an Endstone (or any) server and print the server list status.
 //!
-//! Usage: `cargo run --example status_ping -- 127.0.0.1:25565`
+//! Usage: `cargo run -p endstone-testbeds --bin status_ping -- 127.0.0.1:25565`
 
 use sandstone::network::CraftConnection;
 use sandstone::network::client::client_handlers::ClientStatusHandler;

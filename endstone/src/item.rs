@@ -8,12 +8,11 @@
 //! ```ignore
 //! let sword = ItemStack::of("diamond_sword")
 //!     .unwrap()
-//!     .with_name(Text::new("Kit: Warrior").color(Color::Gold))
-//!     .with_lore([Text::new("Click to select")])
+//!     .with_name(TextComponent::new("Kit: Warrior").color(TextColor::Gold))
+//!     .with_lore([TextComponent::new("Click to select")])
 //!     .with_glint(true);
 //! ```
 
-use crate::text::Text;
 use log::debug;
 use sandstone::protocol::game::player::inventory::components::{CustomModelDataComponent, StructuredComponent};
 use sandstone::protocol::game::player::inventory::slotdata::SlotData;
@@ -210,15 +209,15 @@ impl ItemStack {
 		}
 	}
 
-	/// Set the custom name. To show it with no italics, set `style.italic = Some(false)` on the
+	/// Set the custom name. To show it with no italics, use `italic(false)` on the
 	/// text, or use `with_item_name`.
-	pub fn with_name(self, name: impl Into<Text>) -> Self {
-		self.with_component(StructuredComponent::CustomName(name.into().to_component()))
+	pub fn with_name(self, name: impl Into<TextComponent>) -> Self {
+		self.with_component(StructuredComponent::CustomName(name.into()))
 	}
 
 	/// Set the item name. Unlike the custom name, the client does not show it in italics.
-	pub fn with_item_name(self, name: impl Into<Text>) -> Self {
-		self.with_component(StructuredComponent::ItemName(name.into().to_component()))
+	pub fn with_item_name(self, name: impl Into<TextComponent>) -> Self {
+		self.with_component(StructuredComponent::ItemName(name.into()))
 	}
 
 	/// The lines under the name.
@@ -229,8 +228,8 @@ impl ItemStack {
 		}
 	}
 
-	pub fn with_lore<T: Into<Text>>(self, lines: impl IntoIterator<Item = T>) -> Self {
-		let lines = lines.into_iter().map(|l| l.into().to_component()).collect();
+	pub fn with_lore<T: Into<TextComponent>>(self, lines: impl IntoIterator<Item = T>) -> Self {
+		let lines = lines.into_iter().map(|l| l.into()).collect();
 		self.with_component(StructuredComponent::Lore(PrefixedArray::new(lines)))
 	}
 
@@ -526,7 +525,7 @@ mod tests {
 		let stack = ItemStack::of("stone").unwrap().with_glint(true).with_name("a").with_name("b").with_max_stack_size(8);
 		let ids: Vec<i32> = stack.components().iter().map(|c| c.variant_id()).collect();
 		assert_eq!(ids, vec![component_id::MAX_STACK_SIZE, component_id::CUSTOM_NAME, component_id::ENCHANTMENT_GLINT_OVERRIDE]);
-		assert_eq!(stack.custom_name().unwrap(), &Text::new("b").to_component());
+		assert_eq!(stack.custom_name().unwrap(), &TextComponent::new("b"));
 		assert_eq!(stack.max_stack_size(), 8);
 		assert_eq!(stack.glint(), Some(true));
 		// The order of the calls does not change the stack, so similar items stack.
@@ -576,7 +575,7 @@ mod tests {
 		let mut stack = ItemStack::of("apple")
 			.unwrap()
 			.with_count(7)
-			.with_name(Text::new("Gold").bold())
+			.with_name(TextComponent::new("Gold").bold(true))
 			.with_lore(["one", "two"])
 			.with_glint(false)
 			.with_custom_tag("shop", 3)

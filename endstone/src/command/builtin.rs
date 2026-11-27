@@ -3,7 +3,7 @@
 //! replace it with `register`.
 
 use crate::command::{ArgumentType, CommandError, Commands, argument, literal};
-use crate::text::{Color, Text};
+use crate::text::{TextColor, TextComponent};
 
 pub(crate) fn register(commands: &mut Commands) {
 	commands.register(literal("list").executes(|ctx, cmd| {
@@ -28,7 +28,7 @@ pub(crate) fn register(commands: &mut Commands) {
 	);
 
 	commands.register(literal("stop").permission(4).executes(|ctx, cmd| {
-		cmd.reply(ctx, Text::new("Stopping the server").color(Color::Yellow));
+		cmd.reply(ctx, TextComponent::new("Stopping the server").color(TextColor::Yellow));
 		ctx.shutdown();
 		Ok(())
 	}));

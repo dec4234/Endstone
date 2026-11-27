@@ -19,7 +19,6 @@ use crate::player::store::SavedAttachments;
 use crate::player::{Hand, Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
 use crate::scheduler::Scheduler;
-use crate::text::Text;
 use log::{debug, error, info, warn};
 use sandstone::protocol::packets::{ClientboundKeepAlivePacket, DisconnectPlayPacket, Packet};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
@@ -251,7 +250,9 @@ impl GameContext {
 		}
 		let Some(player) = self.players.get(id) else { return };
 		info!("<{}> {}", player.name, event.message);
-		let text = event.display.unwrap_or_else(|| Text::translate("chat.type.text", [Text::new(&player.name), Text::new(event.message)]));
+		let text = event
+			.display
+			.unwrap_or_else(|| TextComponent::translatable_with("chat.type.text", [TextComponent::new(player.name.clone()), TextComponent::new(event.message)]));
 		for recipient in event.recipients.iter().filter_map(|r| self.players.get(*r)) {
 			recipient.send_message(text.clone());
 		}

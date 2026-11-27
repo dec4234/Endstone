@@ -116,7 +116,8 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone` | The engine. No vanilla mechanics. No file format except what milestone 7 needs. |
 | `endstone-vanilla` | Optional: vanilla folder layout, player data, `level.dat`, Anvil read and write, vanilla mechanics. The current `storage/` and `Worlds::vanilla()` code moves here. |
 | `endstone-test` | Optional: headless test client and test helpers (milestone 10). |
-| `examples/` | Small servers: `lobby`, `parkour`, `spawn_protection`, `two_instances`. The current binary becomes an example. |
+| `examples/` | Short examples for users. Each one shows one part of the API, with comments. |
+| `testbeds/` | The manual milestone test servers and the headless clients. Not examples: they test many features at once. |
 
 ### Architecture rules
 
@@ -132,7 +133,7 @@ Game loop (one thread now; one thread for each instance later)
 
 | File | Purpose |
 |---|---|
-| `Cargo.toml` | The workspace: `endstone`, `endstone-vanilla`, `examples`. Shared dependency versions. |
+| `Cargo.toml` | The workspace: `endstone`, `endstone-vanilla`, `examples`, `testbeds`. Shared dependency versions. |
 | `endstone/src/lib.rs` | The core library and its public re-exports. |
 | `endstone/src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. |
 | `endstone/src/server.rs` | `Server` and `ServerBuilder` (plugins). Accept loop, the console reader (stdin thread), Ctrl+C, `/stop` and graceful shutdown. |
@@ -170,7 +171,7 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/command/mod.rs` | `Commands` (`ctx.commands`): the command tree, `literal`/`argument` builder, permissions, parse, suggestions, the Commands packet for each player, `execute_command`, `set_permission_level`. |
 | `endstone/src/command/argument.rs` | `ArgumentType` (bool, integer, float, word, quoted, greedy, player, position, enum): read, client parser, default suggestions. |
 | `endstone/src/command/builtin.rs` | The engine commands: `/list`, `/kick`, `/stop`. |
-| `endstone/src/text.rs` | `Text`: the text API (color, style, `ClickAction`, `HoverAction`, translate), converted to the sandstone `TextComponent`. |
+| `endstone/src/text.rs` | The text API: re-exports the sandstone `TextComponent` (with its builder methods), `TextColor`, `ClickEvent` and `HoverEvent`. |
 | `endstone/src/scheduler.rs` | `Scheduler` (`ctx.scheduler`): `run_later`, `run_every`, `cancel`, `spawn_async`, `spawn_async_then`. |
 | `endstone/src/plugin/` | `Plugin` trait (`on_enable`, `on_disable`), `PluginManager`, `LoggingPlugin`. |
 | `endstone-vanilla/src/lib.rs` | `VanillaPlugin::open` (holds `session.lock`, reads `level.dat`) and the `VanillaLevel` resource: the three vanilla dimensions as instances with Anvil loaders, names and `SavePolicy::Autosave`, the player store, `level.dat` at each save of the overworld and at stop. |
@@ -179,14 +180,22 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone-vanilla/src/storage/anvil.rs` | `AnvilChunkLoader`: region files through the sandstone Anvil code. A save keeps unknown tags and unchanged block entities of the old chunk. |
 | `endstone-vanilla/src/storage/level_dat.rs` | `LevelData` (spawn, time, seed, other tags kept) and `SessionLock`. |
 | `endstone-vanilla/src/storage/player_data.rs` | `PlayerData` (vanilla tags, the inventory as `Inventory`, `equipment` and `SelectedItemSlot`, other tags kept, `endstone:attachments`) and `PlayerDataStorage`, which is the vanilla `PlayerStore`. |
-| `examples/vanilla.rs` | The old default binary: `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
-| `examples/two_instances.rs` | Milestone 1 and 3 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. `/go` uses an enum argument with server suggestions. |
-| `examples/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
-| `examples/blocks.rs` | Milestone 4 test: a protected square (cancelled break and place), a log placement rule, `/chunks`. |
-| `examples/entities.rs` | Milestone 5 test: a zombie with a behavior (walks in a circle, glows on right-click, critical hit particles on hit), a named armor stand, a chicken on a pig, `/spawn <type>`, `/ride`, `/dismount` (and sneak), `/hide`, `/show`, `/entities`. |
-| `examples/menus.rs` | Milestone 6 test: a compass that opens a read-only game selector (a click moves the player to another instance, also one with another dimension type), `/kits` (a read-only menu that gives copies), `/box` (an editable hopper menu that keeps its items for each player), a compass that cannot move or drop. |
-| `examples/walker_bot.rs` | A headless offline test client (sandstone): joins, walks in a circle, sneaks and punches, and logs the players that it sees and their movement packets. |
-| `examples/status_ping.rs` | Pings a server and prints the status. |
+| `examples/hello_world.rs` | The smallest server: one flat instance and a welcome message. `cargo run --example hello_world`. |
+| `examples/events.rs` | Listeners, cancel, priorities, instance and player filters, attachments, `run_later`. |
+| `examples/commands.rs` | Literals, enum and player arguments, a greedy argument, command errors, clickable text. |
+| `examples/instances.rs` | A lobby, an arena and an end-type instance, and `/join` to move between them. |
+| `examples/blocks.rs` | `set_block`, a protected square (cancelled break and place), a log placement rule. |
+| `examples/entities.rs` | A zombie with a behavior and equipment, a named armor stand, a chicken on a pig. |
+| `examples/menus.rs` | A tagged compass that opens a read-only menu, click actions, a locked item. |
+| `examples/vanilla.rs` | `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
+| `testbeds/two_instances.rs` | Milestone 1 and 3 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. `/go` uses an enum argument with server suggestions. |
+| `testbeds/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
+| `testbeds/blocks.rs` | Milestone 4 test: a protected square (cancelled break and place), a log placement rule, `/chunks`. |
+| `testbeds/entities.rs` | Milestone 5 test: a zombie with a behavior (walks in a circle, glows on right-click, critical hit particles on hit), a named armor stand, a chicken on a pig, `/spawn <type>`, `/ride`, `/dismount` (and sneak), `/hide`, `/show`, `/entities`. |
+| `testbeds/menus.rs` | Milestone 6 test: a compass that opens a read-only game selector (a click moves the player to another instance, also one with another dimension type), `/kits` (a read-only menu that gives copies), `/box` (an editable hopper menu that keeps its items for each player), a compass that cannot move or drop. |
+| `testbeds/walker_bot.rs` | A headless offline test client (sandstone): joins, walks in a circle, sneaks and punches, and logs the players that it sees and their movement packets. |
+| `testbeds/status_ping.rs` | Pings a server and prints the status. |
+| `testbeds/Cargo.toml` | One binary for each test: `cargo run -p endstone-testbeds --bin <name>`. |
 
 ## Done work
 
@@ -523,41 +532,13 @@ Endstone supports one game version at a time. To update quickly:
 
 Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when possible:
 
-- Done in sandstone: `handle_login` returns a `LoginProfile`, and `DefaultServerLoginHandler`
-  has the steps `begin_login`, `finish_login`, `handle_configuration` and `enter_play`. Login
-  Success uses the Mojang UUID in online mode and the vanilla offline UUID (`offline_uuid`) in
-  offline mode. `LoginSuccessPacket::session_id` is documented (a 26.3 client needs it).
-  `mojang_api` is re-exported. `receive_packet` is cancel safe. Endstone uses `begin_login`,
-  then its ban, whitelist, full and duplicate checks, then `finish_login`.
 - `handle_configuration` does not return the Client Information of the client, and its brand
   and tags are fixed. Endstone keeps its own copy of the configuration state (`configure` in
   `src/network/login.rs`) for this reason.
 - sNBT is not available yet. The Anvil format is in sandstone (`world::anvil`) and Endstone uses it.
-- Done in sandstone (local, not on GitHub yet): `RegionFile::sync`. `AnvilChunkLoader::flush` syncs the regions that a save
-  wrote, and syncs them before the cache of open regions closes them.
 - Item names: added `ITEMS` to `block_state_table.rs` (the `block_states` data collector writes
   it from `registries.json`). This is a local sandstone change, not on GitHub yet.
-- Done in sandstone (local, not on GitHub yet): `world::block_physics` (`hardness`, `collision_shape`). `game/block.rs` uses
-  them for survival instant break, unbreakable blocks and the "block in a player" check. Blocks
-  with a dynamic shape (scaffolding, powder snow) have only a default shape.
-- Done in sandstone `56ae14d`: the command graph has senders, requirements, handlers, suggestion
-  providers and argument types. `command/mod.rs` now uses the sandstone graph for the parse, the
-  suggestions and the Commands packet. The `CommandSource` trait (local sandstone change, not on
-  GitHub yet) lets `command::Source<'a>` borrow `GameContext`, so no `unsafe` is necessary. The
-  workspace `Cargo.toml` has a `[patch]` to `../ironcraft/sandstone` until that change is pushed.
-- Done in sandstone (local, not on GitHub yet): `CraftConnection::into_split` gives `CraftReader` and `CraftWriter`.
-  `play_loop` uses them. After a split, a change of state or compression must go to both halves.
 - A data generator from the vanilla data reports (see "Version update process").
-- Done locally (not on GitHub yet): `ENTITY_TYPES` in `block_state_table.rs` (the data collector
-  writes it from `registries.json`), and the missing `action` field of `PlayerCommandPacket`
-  (the client sends entity ID, action, jump boost).
-- `EntityMetadataValue` type IDs: the wiki (26.3) gives Humanoid Arm the type ID 42, but sandstone
-  has 38, so some types between them are missing. Endstone does not send the types after 33.
-- Done in sandstone (local, not on GitHub yet): `Packet` was 600 bytes, so each queued packet was
-  a large copy. Now the 33 packet bodies that are larger than 128 bytes are `boxed` in `packets!`,
-  and `Packet` is 136 bytes (a sandstone test checks this). `send_packet` and
-  `ConnectionHandle::send` take `impl Into<Packet>`, so a packet body goes in with no `Box::new`.
-  Milestone 5 benchmark (release): average tick 10 ms before, 4 ms after.
 - The `TeleportEntity` packet is "Entity Position Sync" (`entity_position_sync`, 0x23) on the wiki.
   The name is confusing.
 

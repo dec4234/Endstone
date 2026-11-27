@@ -1,0 +1,54 @@
+[package]
+name = "endstone-testbeds"
+description = "Test servers and headless clients for the manual milestone tests of Endstone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Each test is a binary: `cargo run -p endstone-testbeds --bin <name>`.
+# The examples for users are in `examples/`.
+
+[dependencies]
+endstone.workspace = true
+sandstone.workspace = true
+tokio.workspace = true
+log.workspace = true
+simple_logger.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+
+# Milestone 1 and 3: instances, transfers, commands with suggestions.
+[[bin]]
+name = "two_instances"
+path = "two_instances.rs"
+
+# Milestone 2: events, priorities, cancel, filters, scheduler.
+[[bin]]
+name = "spawn_protection"
+path = "spawn_protection.rs"
+
+# Milestone 4: chunks, block break and place, placement rules.
+[[bin]]
+name = "blocks"
+path = "blocks.rs"
+
+# Milestone 5: entities and visibility.
+[[bin]]
+name = "entities"
+path = "entities.rs"
+
+# Milestone 6: inventories and menus.
+[[bin]]
+name = "menus"
+path = "menus.rs"
+
+# Headless client: the second player of the milestone 5 test.
+[[bin]]
+name = "walker_bot"
+path = "walker_bot.rs"
+
+# Headless client: ping a server and print the status.
+[[bin]]
+name = "status_ping"
+path = "status_ping.rs"
