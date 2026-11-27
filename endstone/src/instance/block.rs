@@ -173,6 +173,41 @@ pub fn with_property(state: i32, name: &str, value: &str) -> Option<i32> {
 	None
 }
 
+/// The full name of a state, with all properties in the order of the block, for example
+/// `minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]`. A block with
+/// no properties gives only its name. Returns `None` if the state ID is not valid.
+pub fn state_string(state: i32) -> Option<String> {
+	let block = block_info(state)?;
+	if block.properties.is_empty() {
+		return Some(block.name.to_string());
+	}
+	let mut values = Vec::with_capacity(block.properties.len());
+	let mut index = (state - block.first_id) as usize;
+	for (prop, options) in block.properties.iter().rev() {
+		values.push(format!("{prop}={}", options[index % options.len()]));
+		index /= options.len();
+	}
+	values.reverse();
+	Some(format!("{}[{}]", block.name, values.join(",")))
+}
+
+/// The state ID of a state string, for example `minecraft:oak_stairs[facing=east]` or `stone`.
+/// A property that is not in the string has its default value. Returns `None` for an unknown
+/// block, property or value, or a string with a wrong form.
+pub fn parse_state(text: &str) -> Option<i32> {
+	let text = text.trim();
+	let (name, props) = match text.split_once('[') {
+		Some((name, rest)) => (name, Some(rest.strip_suffix(']')?)),
+		None => (text, None),
+	};
+	let mut state = default_state(name)?;
+	for pair in props.into_iter().flat_map(|p| p.split(',')).filter(|p| !p.trim().is_empty()) {
+		let (key, value) = pair.split_once('=')?;
+		state = with_property(state, key.trim(), value.trim())?;
+	}
+	Some(state)
+}
+
 /// The name of an item by its protocol ID, for example `minecraft:stone`.
 pub fn item_name(item: i32) -> Option<&'static str> {
 	usize::try_from(item).ok().and_then(|i| ITEMS.get(i).copied())
@@ -218,6 +253,23 @@ mod tests {
 		assert_eq!(with_property(east, "facing", "north"), Some(OAK_STAIRS));
 		assert_eq!(with_property(STONE, "facing", "north"), None);
 		assert_eq!(with_property(OAK_STAIRS, "facing", "up"), None);
+	}
+
+	#[test]
+	fn state_strings_round_trip() {
+		assert_eq!(state_string(STONE).as_deref(), Some("minecraft:stone"));
+		assert_eq!(parse_state("stone"), Some(STONE));
+		assert_eq!(parse_state("minecraft:grass_block[snowy=true]"), Some(GRASS_BLOCK - 1));
+		let east = parse_state("minecraft:oak_stairs[facing=east]").unwrap();
+		assert_eq!(property(east, "facing"), Some("east"));
+		assert_eq!(property(east, "half"), property(OAK_STAIRS, "half"));
+		assert_eq!(parse_state("minecraft:oak_stairs[]"), Some(OAK_STAIRS));
+		assert_eq!(parse_state("minecraft:oak_stairs[facing=up]"), None);
+		assert_eq!(parse_state("minecraft:oak_stairs[facing=east"), None);
+		assert_eq!(parse_state("minecraft:not_a_block"), None);
+		for state in [AIR, STONE, OAK_STAIRS, east, GRASS_BLOCK - 1] {
+			assert_eq!(parse_state(&state_string(state).unwrap()), Some(state));
+		}
 	}
 
 	#[test]

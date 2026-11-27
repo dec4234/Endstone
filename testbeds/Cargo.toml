@@ -52,3 +52,8 @@ path = "walker_bot.rs"
 [[bin]]
 name = "status_ping"
 path = "status_ping.rs"
+
+# Milestone 7: map files, instance templates, reset and schematics.
+[[bin]]
+name = "templates"
+path = "templates.rs"

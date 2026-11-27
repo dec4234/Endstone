@@ -14,3 +14,4 @@ toml.workspace = true
 anyhow.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 slotmap.workspace = true
+flate2.workspace = true

@@ -162,6 +162,9 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/instance/chunk.rs` | `ChunkPos`, `Chunk` and `Section` (the block model), changed-block tracking, the save flag, chunk packet data (to and from), full sky light. |
 | `endstone/src/instance/block.rs` | `BlockPos`, faces, block state lookup (name, properties, `with_property`), item names and `block_for_item`. |
 | `endstone/src/instance/view.rs` | `ChunkView` and `ChunkTracker`: the chunks of each client, and the vanilla chunk send speed (Chunk Batch Received). |
+| `endstone/src/instance/map.rs` | The Endstone map format (`.emap`): a single file with block and biome palettes by name, zlib compressed. `encode`, `decode` (other dimension heights are cut or filled with air). |
+| `endstone/src/instance/template.rs` | `InstanceTemplate`: a map in memory (from code, a map file, an instance or a loader). `read_map`, `write_map`, `set_block`. |
+| `endstone/src/instance/schematic.rs` | `Schematic` (Sponge versions 1, 2 and 3, blocks only), `PasteOptions`, the `BlockWriter` trait (instances and templates). |
 | `endstone/src/instance/loader.rs` | `ChunkLoader` trait (load on the game thread, save on a blocking thread, `&self`, `Sync`) and `MemoryChunkLoader`. |
 | `endstone/src/instance/placement.rs` | `BlockPlacementRule` trait and `PlacementRules` (`ctx.placement_rules`). |
 | `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
@@ -187,12 +190,14 @@ Game loop (one thread now; one thread for each instance later)
 | `examples/blocks.rs` | `set_block`, a protected square (cancelled break and place), a log placement rule. |
 | `examples/entities.rs` | A zombie with a behavior and equipment, a named armor stand, a chicken on a pig. |
 | `examples/menus.rs` | A tagged compass that opens a read-only menu, click actions, a locked item. |
+| `examples/templates.rs` | A map file, three instances from one template, `/reset`. |
 | `examples/vanilla.rs` | `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
 | `testbeds/two_instances.rs` | Milestone 1 and 3 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. `/go` uses an enum argument with server suggestions. |
 | `testbeds/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
 | `testbeds/blocks.rs` | Milestone 4 test: a protected square (cancelled break and place), a log placement rule, `/chunks`. |
 | `testbeds/entities.rs` | Milestone 5 test: a zombie with a behavior (walks in a circle, glows on right-click, critical hit particles on hit), a named armor stand, a chicken on a pig, `/spawn <type>`, `/ride`, `/dismount` (and sneak), `/hide`, `/show`, `/entities`. |
 | `testbeds/menus.rs` | Milestone 6 test: a compass that opens a read-only game selector (a click moves the player to another instance, also one with another dimension type), `/kits` (a read-only menu that gives copies), `/box` (an editable hopper menu that keeps its items for each player), a compass that cannot move or drop. |
+| `testbeds/templates.rs` | Milestone 7 test: builds an arena template, writes and reads `maps/arena.emap` (and pastes `maps/arena.schem` if it is there), 50 instances, `/arena <1-50>`, `/reset`, `/paste <file>`, `/savemap <name>`, `/where`. |
 | `testbeds/walker_bot.rs` | A headless offline test client (sandstone): joins, walks in a circle, sneaks and punches, and logs the players that it sees and their movement packets. |
 | `testbeds/status_ping.rs` | Pings a server and prints the status. |
 | `testbeds/Cargo.toml` | One binary for each test: `cargo run -p endstone-testbeds --bin <name>`. |
@@ -323,6 +328,27 @@ Game loop (one thread now; one thread for each instance later)
   sandstone cannot read closes the connection (milestone 8); no recipes, so the crafting result is
   always empty; the swap-hands key has no event; menus of other types (anvil, furnace, merchant)
   are not in the core; survival block breaking must be tested again with the new status IDs.
+
+- **Milestone 7: World formats and templates.** Done 2026-11-27. A full section is an
+  `Arc<[u16; 4096]>` (copy on write), so a chunk copy shares the block arrays, and the first change
+  copies one section (this also makes the save copies cheap). The Endstone map format (`.emap`,
+  `instance::map`): block states and biomes by name (so a map stays correct after a version update),
+  one value for a uniform section, local palettes with byte indices, zlib. `InstanceTemplate` from
+  code, a map file, an instance or a loader (an Anvil world through `AnvilChunkLoader`).
+  `Instance::from_template` and `with_template`: the load order is pending saves, loader, template,
+  generator. `Instance::reset` makes each loaded chunk the same as the template (or the generator)
+  and records only the blocks that are different, so the sync pass sends them; sections that still
+  share the template array are not compared. Sponge schematics (versions 1, 2, 3; blocks only;
+  unknown blocks become air and are listed) with `paste` into an instance or a template. Unit tests:
+  50 instances of a 256-chunk template with all chunks loaded in 28 ms (debug) and 11 ms (release);
+  2000 changes and a reset give the template blocks back and the same number of block changes for
+  the clients; a 256-chunk map (17 KB) reads in 2 ms (release). Tested with a real 26.3 client
+  (`templates` testbed): the client got the template blocks, 80 broken blocks came back at `/reset`
+  (1 ms) with no air left on the client, arena 2 had none of the changes of arena 1, and arena 1 kept
+  its 48 changes after the player left until its reset; `/savemap` wrote 441 chunks. No warnings in
+  the client log. Open: block entities, entities and light are not in the map format or in
+  schematics; a reset does not change chunks that a loader saved; `/paste` of a real WorldEdit file
+  was not tested with a client (unit tests build v2 and v3 files).
 
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
@@ -457,7 +483,7 @@ write down the reason before you change the design.
 Done when: an example shows a read-only selector menu, and a click on an item moves the player
 to an instance with no inventory desync.
 
-## Milestone 7: World formats and templates
+## Milestone 7: World formats and templates (done; see "Done work")
 
 1. Make a fast single-file format for small maps (similar to Minestom Polar). It loads a full
    map into memory in milliseconds.

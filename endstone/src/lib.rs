@@ -29,6 +29,8 @@ pub use game::GameContext;
 pub use instance::block::BlockPos;
 pub use instance::chunk::{Chunk, ChunkPos};
 pub use instance::loader::{ChunkLoader, MemoryChunkLoader};
+pub use instance::schematic::{PasteOptions, Schematic};
+pub use instance::template::InstanceTemplate;
 pub use instance::{Instance, InstanceId, Instances, SavePolicy};
 pub use inventory::{ClickType, Menu, MenuClick, MenuKind, PlayerInventory};
 pub use item::ItemStack;

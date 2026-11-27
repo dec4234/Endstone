@@ -8,6 +8,8 @@ use sandstone::protocol::game::world::chunk::{ChunkByteData, ChunkData, ChunkSec
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use sandstone::util::java::bitset::BitSet;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The position of a chunk column, in chunks (block coordinate `>> 4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -40,22 +42,27 @@ impl ChunkPos {
 /// A changed block: local x, local y in the section, local z, and the new state.
 pub(crate) type ChangedBlock = (u8, u8, u8, i32);
 
-const SECTION_BLOCKS: usize = 4096;
-const SECTION_BIOMES: usize = 64;
+pub(crate) const SECTION_BLOCKS: usize = 4096;
+pub(crate) const SECTION_BIOMES: usize = 64;
 
 /// The block index in a section. The order is YZX, the same as the protocol.
 const fn block_index(x: usize, y: usize, z: usize) -> usize {
 	(y << 8) | (z << 4) | x
 }
 
+/// The blocks of a section. A full section is shared (copy on write): a copy of a chunk (for a
+/// save, or from a template) shares the arrays, and the first change to a section copies only that
+/// section.
 #[derive(Debug, Clone)]
 enum Blocks {
 	/// All 4096 blocks are the same state.
 	Single(u16),
-	Full(Box<[u16; SECTION_BLOCKS]>),
+	Full(Arc<[u16; SECTION_BLOCKS]>),
 }
 
 /// 16 x 16 x 16 blocks and 4 x 4 x 4 biome cells.
+///
+/// A clone is cheap: it shares the block array until one of the two copies changes.
 #[derive(Debug, Clone)]
 pub struct Section {
 	blocks: Blocks,
@@ -96,15 +103,12 @@ impl Section {
 		if old == state {
 			return old;
 		}
-		let blocks = match &mut self.blocks {
-			Blocks::Full(blocks) => blocks,
-			Blocks::Single(fill) => {
-				self.blocks = Blocks::Full(Box::new([*fill; SECTION_BLOCKS]));
-				let Blocks::Full(blocks) = &mut self.blocks else { unreachable!() };
-				blocks
-			}
-		};
-		blocks[index] = state as u16;
+		if let Blocks::Single(fill) = self.blocks {
+			self.blocks = Blocks::Full(Arc::new([fill; SECTION_BLOCKS]));
+		}
+		let Blocks::Full(blocks) = &mut self.blocks else { unreachable!() };
+		// Copy the array only if another chunk shares it.
+		Arc::make_mut(blocks)[index] = state as u16;
 		self.non_air = self.non_air + !is_air(state) as u16 - !is_air(old) as u16;
 		self.fluids = self.fluids + is_fluid(state) as u16 - is_fluid(old) as u16;
 		old
@@ -113,6 +117,59 @@ impl Section {
 	/// True if the section has only air.
 	pub fn is_empty(&self) -> bool {
 		self.non_air == 0
+	}
+
+	/// A section from its block states (YZX order) and its biomes. The states must be valid
+	/// state IDs.
+	pub(crate) fn from_states(states: Box<[u16; SECTION_BLOCKS]>, biomes: [u16; SECTION_BIOMES]) -> Self {
+		let first = states[0];
+		let mut out = Self::filled(first as i32);
+		out.biomes = biomes;
+		if states.iter().any(|s| *s != first) {
+			// Look up each different state one time: `is_fluid` searches the block table.
+			let mut counts: HashMap<u16, u16> = HashMap::new();
+			for run in states.chunk_by(|a, b| a == b) {
+				*counts.entry(run[0]).or_default() += run.len() as u16;
+			}
+			out.non_air = counts.iter().filter(|(s, _)| !is_air(**s as i32)).map(|(_, n)| *n).sum();
+			out.fluids = counts.iter().filter(|(s, _)| is_fluid(**s as i32)).map(|(_, n)| *n).sum();
+			out.blocks = Blocks::Full(Arc::from(states));
+		}
+		out
+	}
+
+	/// A section with one state and the given biomes.
+	pub(crate) fn uniform(state: i32, biomes: [u16; SECTION_BIOMES]) -> Self {
+		let mut out = Self::filled(state);
+		out.biomes = biomes;
+		out
+	}
+
+	/// The state of all blocks, if they are all the same and the section is stored as one value.
+	pub(crate) fn single_state(&self) -> Option<i32> {
+		match self.blocks {
+			Blocks::Single(state) => Some(state as i32),
+			Blocks::Full(_) => None,
+		}
+	}
+
+	/// The state at a block index (YZX order).
+	pub(crate) fn state_at(&self, index: usize) -> i32 {
+		self.get(index)
+	}
+
+	pub(crate) fn biomes(&self) -> &[u16; SECTION_BIOMES] {
+		&self.biomes
+	}
+
+	/// True if the two sections have the same blocks for sure, with no compare of each block:
+	/// the same single state, or the same shared array.
+	fn same_blocks(&self, other: &Section) -> bool {
+		match (&self.blocks, &other.blocks) {
+			(Blocks::Single(a), Blocks::Single(b)) => a == b,
+			(Blocks::Full(a), Blocks::Full(b)) => Arc::ptr_eq(a, b),
+			_ => false,
+		}
 	}
 
 	/// A section from the packet form. Each state must be a valid state ID.
@@ -126,18 +183,11 @@ impl Section {
 		for (biome, value) in biomes.iter_mut().zip(&biome_values) {
 			*biome = u16::try_from(*value).map_err(|_| anyhow::anyhow!("invalid biome ID {value}"))?;
 		}
-		let mut out = Self::filled(states[0]);
-		out.biomes = biomes;
-		if states.iter().any(|s| *s != states[0]) {
-			let mut blocks = Box::new([0u16; SECTION_BLOCKS]);
-			for (block, state) in blocks.iter_mut().zip(&states) {
-				*block = *state as u16;
-			}
-			out.blocks = Blocks::Full(blocks);
-			out.non_air = states.iter().filter(|s| !is_air(**s)).count() as u16;
-			out.fluids = states.iter().filter(|s| is_fluid(**s)).count() as u16;
+		let mut blocks = Box::new([0u16; SECTION_BLOCKS]);
+		for (block, state) in blocks.iter_mut().zip(&states) {
+			*block = *state as u16;
 		}
-		Ok(out)
+		Ok(Self::from_states(blocks, biomes))
 	}
 
 	fn to_packet(&self) -> ChunkSection {
@@ -223,6 +273,50 @@ impl Chunk {
 
 	pub fn sections(&self) -> &[Section] {
 		&self.sections
+	}
+
+	/// A chunk from its sections, from the bottom up.
+	pub(crate) fn from_sections(pos: ChunkPos, min_y: i32, sections: Vec<Section>) -> Self {
+		Self {
+			pos,
+			min_y,
+			changes: vec![Vec::new(); sections.len()],
+			sections,
+			track: false,
+			needs_save: false,
+			save_blocked: false,
+		}
+	}
+
+	/// The same blocks and biomes at another position (for example, a template chunk that an
+	/// instance uses). The copy shares the block arrays, so it is cheap.
+	pub fn copy_at(&self, pos: ChunkPos) -> Chunk {
+		let mut copy = self.save_copy();
+		copy.pos = pos;
+		copy
+	}
+
+	/// Make the blocks and biomes the same as `base` (a chunk of the same height), and record
+	/// each block that changes, so that the sync pass sends it. The save flag is cleared. Returns
+	/// the number of changed blocks.
+	pub(crate) fn reset_to(&mut self, base: &Chunk) -> usize {
+		let mut changed = 0;
+		for (i, (section, from)) in self.sections.iter_mut().zip(&base.sections).enumerate() {
+			if !section.same_blocks(from) {
+				for index in 0..SECTION_BLOCKS {
+					if section.get(index) != from.get(index) {
+						changed += 1;
+						if self.track {
+							self.changes[i].push(index as u16);
+						}
+					}
+				}
+			}
+			// Share the arrays of the base again, so that the next reset is fast.
+			section.clone_from(from);
+		}
+		self.needs_save = false;
+		changed
 	}
 
 	fn locate(&self, x: u8, y: i32, z: u8) -> Option<(usize, usize)> {
@@ -482,6 +576,32 @@ mod tests {
 		assert_eq!(back.sections()[4].biomes[0], 7);
 		assert!(!back.needs_save());
 		assert!(Chunk::from_packet_data(ChunkPos::default(), &DimensionType::THE_END, &c.to_packet_data()).is_err());
+	}
+
+	#[test]
+	fn copies_share_sections_until_a_change() {
+		let mut base = chunk();
+		base.set_block(0, 0, 0, STONE);
+		let mut copy = base.copy_at(ChunkPos::new(4, 4));
+		assert_eq!(copy.pos(), ChunkPos::new(4, 4));
+		assert!(copy.sections()[4].same_blocks(&base.sections()[4]), "the copy shares the array");
+
+		copy.start_tracking();
+		copy.set_block(1, 0, 0, STONE);
+		assert!(!copy.sections()[4].same_blocks(&base.sections()[4]));
+		assert_eq!(base.block(1, 0, 0), Some(AIR), "the base does not change");
+		assert_eq!(copy.block(0, 0, 0), Some(STONE));
+		copy.set_block(2, 100, 0, STONE);
+		copy.take_changes();
+
+		assert_eq!(copy.reset_to(&base), 2);
+		assert_eq!(copy.block(1, 0, 0), Some(AIR));
+		assert_eq!(copy.block(2, 100, 0), Some(AIR));
+		assert!(!copy.needs_save());
+		let changes = copy.take_changes();
+		assert_eq!(changes, vec![(4, vec![(1, 0, 0, AIR)]), (10, vec![(2, 4, 0, AIR)])]);
+		assert!(copy.sections().iter().zip(base.sections()).all(|(a, b)| a.same_blocks(b)));
+		assert_eq!(copy.reset_to(&base), 0);
 	}
 
 	#[test]

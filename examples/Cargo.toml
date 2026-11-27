@@ -46,5 +46,9 @@ name = "menus"
 path = "menus.rs"
 
 [[example]]
+name = "templates"
+path = "templates.rs"
+
+[[example]]
 name = "vanilla"
 path = "vanilla.rs"

@@ -14,7 +14,10 @@ pub mod chunk;
 pub mod dimension;
 pub mod generator;
 pub mod loader;
+pub mod map;
 pub mod placement;
+pub mod schematic;
+pub mod template;
 pub mod view;
 
 use crate::attachment::{Attachments, impl_attachments};
@@ -22,8 +25,9 @@ use crate::entity::SpatialGrid;
 use crate::instance::block::{BlockPos, is_valid_state};
 use crate::instance::chunk::{Chunk, ChunkPos, full_light};
 use crate::instance::dimension::{DimensionKey, DimensionType};
-use crate::instance::generator::ChunkGenerator;
+use crate::instance::generator::{ChunkGenerator, VoidGenerator};
 use crate::instance::loader::ChunkLoader;
+use crate::instance::template::InstanceTemplate;
 use crate::player::Vec3;
 use log::error;
 use sandstone::protocol::game::world::chunk::LightData;
@@ -107,6 +111,9 @@ pub struct Instance {
 	pub flat: bool,
 	generator: Box<dyn ChunkGenerator>,
 	loader: Option<Arc<dyn ChunkLoader>>,
+	/// The map that this instance was made from. Its chunks come after the loader and before the
+	/// generator, and `reset` goes back to it.
+	template: Option<Arc<InstanceTemplate>>,
 	save_policy: SavePolicy,
 	chunks: HashMap<ChunkPos, Chunk>,
 	/// The chunks that are in a save now. `load_chunk` reads from here first, so that a chunk
@@ -141,6 +148,7 @@ impl Instance {
 			flat: true,
 			generator: Box::new(generator),
 			loader: None,
+			template: None,
 			save_policy: SavePolicy::Never,
 			chunks: HashMap::new(),
 			pending_saves: HashMap::new(),
@@ -150,6 +158,69 @@ impl Instance {
 			entity_grid: SpatialGrid::default(),
 			attachments: Attachments::new(),
 		}
+	}
+
+	/// An instance made from a template: it has the dimension type, the chunks and the spawn
+	/// point of the template, and air outside the chunks of the template. The instance shares the
+	/// block data of the template until its blocks change, so this is fast. See `reset`.
+	pub fn from_template(template: Arc<InstanceTemplate>) -> Self {
+		let spawn = template.spawn.unwrap_or_else(|| SpawnPoint {
+			x: 0,
+			y: template.surface_y(0, 0).unwrap_or(template.dimension_type().min_y.max(0)),
+			z: 0,
+			yaw: 0.0,
+		});
+		Self::new(*template.dimension_type(), VoidGenerator).with_spawn(spawn).with_template(template)
+	}
+
+	/// Use the chunks of a template. They come after the loader and before the generator, so the
+	/// generator makes the chunks outside the template. This does not change the spawn point.
+	///
+	/// Panics if the template has another height than the dimension type of the instance.
+	pub fn with_template(mut self, template: Arc<InstanceTemplate>) -> Self {
+		let t = template.dimension_type();
+		assert!(
+			t.min_y == self.dimension_type.min_y && t.height == self.dimension_type.height,
+			"the template ({}) has another height than the instance ({})",
+			t.name,
+			self.dimension_type.name
+		);
+		self.template = Some(template);
+		self
+	}
+
+	/// The template of this instance.
+	pub fn template(&self) -> Option<&Arc<InstanceTemplate>> {
+		self.template.as_ref()
+	}
+
+	/// Make the instance the same as its template again: each loaded chunk gets the blocks and
+	/// biomes of the template (or of the generator, outside the template), and at the end of the
+	/// tick the players get the blocks that changed back. Returns the number of changed blocks.
+	///
+	/// The changes are not saved, and their save flags are cleared. A reset does not change the
+	/// chunks that a loader saved before, so use it with `SavePolicy::Never` (the default). An
+	/// instance with no template goes back to its generator. Entities do not change.
+	pub fn reset(&mut self) -> usize {
+		let Self {
+			chunks,
+			template,
+			generator,
+			dimension_type,
+			..
+		} = self;
+		let mut changed = 0;
+		for (pos, chunk) in chunks.iter_mut() {
+			changed += match template.as_ref().and_then(|t| t.chunk(*pos)) {
+				Some(base) => chunk.reset_to(base),
+				None => {
+					let mut base = Chunk::new(*pos, dimension_type);
+					generator.generate(*pos, &mut base);
+					chunk.reset_to(&base)
+				}
+			};
+		}
+		changed
 	}
 
 	/// Read saved chunks with `loader`. The generator makes the chunks that the loader does not
@@ -248,6 +319,7 @@ impl Instance {
 			generator,
 			dimension_type,
 			pending_saves,
+			template,
 			..
 		} = self;
 		chunks.entry(pos).or_insert_with(|| {
@@ -264,6 +336,7 @@ impl Instance {
 					}
 				})
 			};
+			let loaded = loaded.or_else(|| template.as_ref().and_then(|t| t.chunk(pos)).map(|c| c.copy_at(pos)));
 			let mut chunk = match loaded {
 				Some(chunk) if chunk.pos() == pos && chunk.sections().len() == dimension_type.section_count() => chunk,
 				other => {
