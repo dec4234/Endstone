@@ -4,14 +4,15 @@
 //! point, the position, then the chunks.
 
 use crate::game::GameContext;
-use crate::instance::{ChunkView, Instance, InstanceId, send_chunks, unload_chunks};
+use crate::instance::{ChunkView, Instance, InstanceId};
 use crate::network::ConnectionHandle;
 use crate::network::login::GameProfile;
 use crate::player::gamemode::GameMode;
 use crate::player::{Player, PlayerId, PlayerSpawn, Vec3};
 use log::warn;
 use sandstone::protocol::game::player::RespawnKeptData;
-use sandstone::protocol::packets::{LoginInfoPacket, Packet, RespawnPacket, SetDefaultSpawnPositionPacket};
+use sandstone::protocol::packets::packet_parts::GameEventType;
+use sandstone::protocol::packets::{GameEventPacket, LoginInfoPacket, Packet, RespawnPacket, SetDefaultSpawnPositionPacket, UnloadChunkPacket};
 use sandstone::protocol::serialization::serializer_error::SerializingErr;
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::game_types::Position;
@@ -30,7 +31,8 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 	send_spawn_point(&player, instance)?;
 	let (position, yaw, pitch) = (player.position, player.yaw, player.pitch);
 	player.teleport(position, yaw, pitch);
-	send_view(ctx.config.view_distance, &mut player, instance, position, true);
+	let instance = ctx.instances.get_mut(spawn.instance).expect("the caller checks the instance");
+	send_view(ctx.config.view_distance, &mut player, instance, true);
 
 	let id = ctx.players.insert_with(handle.id, |id| {
 		player.id = id;
@@ -108,11 +110,18 @@ fn send_spawn_point(player: &Player, instance: &Instance) -> Result<(), Serializ
 	Ok(())
 }
 
-/// Send the chunks around the player, and remember them as the chunk view of the player.
-fn send_view(view_distance: i32, player: &mut Player, instance: &Instance, position: Vec3, after_respawn: bool) {
-	let view = ChunkView::around(position, view_distance);
-	send_chunks(&player.connection, instance, view, after_respawn);
-	player.chunk_view = Some(view);
+/// Send all chunks around the player now, in one batch. Later chunks (when the player moves) use
+/// the send speed of the client.
+///
+/// Set `after_respawn` after Login (play) and Respawn. Then the client gets the "start waiting for
+/// level chunks" event, and it shows the world when the chunk at its position arrives.
+fn send_view(view_distance: i32, player: &mut Player, instance: &mut Instance, after_respawn: bool) {
+	if after_respawn {
+		player.connection.send(Packet::GameEvent(GameEventPacket::new(GameEventType::StartWaitingForLevelChunks, 0.0)));
+	}
+	let view = ChunkView::around(player.position, view_distance);
+	player.chunks.set_view(&player.connection, view);
+	player.chunks.send_all(&player.connection, instance);
 }
 
 /// Move a player to a position in an instance (the same instance or a different one).
@@ -133,7 +142,11 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 		..
 	} = ctx;
 	let Some(player) = players.get_mut(player_id) else { return };
-	let Some(target) = instances.get(instance_id) else {
+	let same_type = match (instances.get(player.instance), instances.get(instance_id)) {
+		(Some(old), Some(new)) => old.dimension_type == new.dimension_type,
+		_ => false,
+	};
+	let Some(target) = instances.get_mut(instance_id) else {
 		warn!("Cannot move {} to instance {instance_id:?}: the instance does not exist", player.name);
 		return;
 	};
@@ -142,15 +155,17 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 		return;
 	}
 	let (yaw, pitch) = rotation.unwrap_or((player.yaw, player.pitch));
-	let same_type = instances.get(player.instance).is_some_and(|i| i.dimension_type == target.dimension_type);
 
 	if same_type {
-		let old_view = player.chunk_view.take();
+		// The old chunks are from the other instance, so the client gets all chunks again.
+		let old_chunks = player.chunks.reset();
 		player.instance = instance_id;
-		send_view(config.view_distance, player, target, position, false);
+		player.position = position;
+		send_view(config.view_distance, player, target, false);
 		player.teleport(position, yaw, pitch);
-		if let Some(old_view) = old_view {
-			unload_chunks(&player.connection, old_view, player.chunk_view);
+		let view = player.chunks.view().expect("send_view sets the view");
+		for pos in old_chunks.into_iter().filter(|pos| !view.contains(pos.x, pos.z)) {
+			player.connection.send(Packet::UnloadChunk(UnloadChunkPacket::new(pos.z, pos.x)));
 		}
 	} else {
 		if let Err(e) = send_respawn(player, target) {
@@ -158,10 +173,10 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 			return;
 		}
 		// The client removes all chunks when it makes the new level.
-		player.chunk_view = None;
+		player.chunks.reset();
 		player.instance = instance_id;
 		player.teleport(position, yaw, pitch);
-		send_view(config.view_distance, player, target, position, true);
+		send_view(config.view_distance, player, target, true);
 	}
 
 	if let Err(e) = send_spawn_point(player, target) {

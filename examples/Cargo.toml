@@ -30,3 +30,7 @@ path = "spawn_protection.rs"
 [[example]]
 name = "status_ping"
 path = "status_ping.rs"
+
+[[example]]
+name = "blocks"
+path = "blocks.rs"

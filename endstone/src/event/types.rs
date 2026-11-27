@@ -2,12 +2,14 @@
 
 use crate::event::{Event, cancellable};
 use crate::instance::InstanceId;
+use crate::instance::block::BlockPos;
 use crate::network::login::GameProfile;
 use crate::player::gamemode::GameMode;
-use crate::player::{Location, Player, PlayerId, Vec3};
+use crate::player::{Hand, Location, Player, PlayerId, Vec3};
 use crate::scheduler::TaskId;
 use crate::text::Text;
 use sandstone::protocol::packets::Packet;
+use sandstone::protocol::packets::packet_parts::block::BlockFace;
 
 /// A player finished login and is not in an instance yet. A listener must select the instance,
 /// or the server kicks the player. This is the same as the Minestom
@@ -286,3 +288,102 @@ pub struct AsyncComplete<T> {
 }
 
 impl<T: Send + 'static> Event for AsyncComplete<T> {}
+
+/// A player broke a block. In creative mode this is at the start of the dig. In survival mode it
+/// is when the client says that the dig is done.
+///
+/// Cancel the event to keep the block. The server sends the block to the client again, so the
+/// client does not show a hole.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockBreak {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub position: BlockPos,
+	/// The state of the block.
+	pub block: i32,
+	cancelled: bool,
+}
+
+impl BlockBreak {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, position: BlockPos, block: i32) -> Self {
+		Self {
+			player,
+			instance,
+			position,
+			block,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for BlockBreak {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(BlockBreak);
+
+/// A player places a block. The event comes after the placement rule of the block.
+///
+/// Change `block` to place another state. Cancel the event to place nothing. The server sends
+/// the old blocks to the client again, so the client does not show a block that is not there.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockPlace {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The position of the new block.
+	pub position: BlockPos,
+	/// The block that the player clicked.
+	pub against: BlockPos,
+	/// The face of `against` that the player clicked.
+	pub face: BlockFace,
+	/// The position of the crosshair on the face, from 0 to 1 on each axis.
+	pub cursor: Vec3,
+	pub hand: Hand,
+	/// The item in the hand (a protocol ID in the `minecraft:item` registry).
+	pub item: i32,
+	/// The state to place.
+	pub block: i32,
+	cancelled: bool,
+}
+
+impl BlockPlace {
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, position: BlockPos, against: BlockPos, face: BlockFace, cursor: Vec3, hand: Hand, item: i32, block: i32) -> Self {
+		Self {
+			player,
+			instance,
+			position,
+			against,
+			face,
+			cursor,
+			hand,
+			item,
+			block,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for BlockPlace {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(BlockPlace);

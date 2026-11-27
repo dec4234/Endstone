@@ -1,0 +1,536 @@
+//! Block break and block place by players, neighbor updates, and the block and chunk sync pass.
+//!
+//! The client predicts each block change and sends a sequence number with it. The server
+//! acknowledges the highest sequence at the end of the tick, after the block updates. Then the
+//! client keeps the server state of each predicted block: the new block if the server changed it,
+//! or the old block if a listener cancelled the change.
+
+use crate::event::{BlockBreak, BlockPlace, Event};
+use crate::game::GameContext;
+use crate::instance::InstanceId;
+use crate::instance::block::{ALL_FACES, BlockPos, block_for_item, block_name, is_air, opposite};
+use crate::instance::chunk::ChunkPos;
+use crate::instance::placement::{PlacementState, UpdateState};
+use crate::instance::view::ChunkView;
+use crate::player::gamemode::GameMode;
+use crate::player::{Hand, Player, PlayerId, Vec3};
+use sandstone::protocol::game::world::block_states::AIR;
+use sandstone::protocol::packets::packet_parts::block::BlockFace;
+use sandstone::protocol::packets::packet_parts::player::{PlayerActionStatus, UseItemHand};
+use sandstone::protocol::packets::{AcknowledgeBlockChangePacket, BlockUpdatePacket, Packet, UseItemOnPacket};
+use sandstone::protocol_types::datatypes::game_types::Position;
+use sandstone::protocol_types::datatypes::var_types::VarInt;
+use std::collections::{HashSet, VecDeque};
+
+/// The vanilla `block_interaction_range` attribute: 4.5 blocks, and 5 in creative mode.
+const SURVIVAL_RANGE: f64 = 4.5;
+const CREATIVE_RANGE: f64 = 5.0;
+/// Vanilla allows one more block, for the delay between the client and the server.
+const RANGE_BUFFER: f64 = 1.0;
+/// The most blocks that one change can change with placement rules.
+const MAX_NEIGHBOR_UPDATES: usize = 512;
+/// The player hitbox, for the check that a new block is not in a player.
+const PLAYER_HALF_WIDTH: f64 = 0.3;
+const PLAYER_HEIGHT: f64 = 1.8;
+
+/// True if the block is near enough to the eyes of the player (the vanilla check).
+fn within_reach(player: &Player, pos: BlockPos) -> bool {
+	fn axis(eye: f64, min: i32) -> f64 {
+		let min = min as f64;
+		if eye < min {
+			min - eye
+		} else if eye > min + 1.0 {
+			eye - min - 1.0
+		} else {
+			0.0
+		}
+	}
+	let eye = player.eye_position();
+	let range = if player.game_mode == GameMode::Creative {
+		CREATIVE_RANGE
+	} else {
+		SURVIVAL_RANGE
+	} + RANGE_BUFFER;
+	let (dx, dy, dz) = (axis(eye.x, pos.x), axis(eye.y, pos.y), axis(eye.z, pos.z));
+	dx * dx + dy * dy + dz * dz < range * range
+}
+
+/// True if the player hitbox is in the block.
+fn in_block(position: Vec3, pos: BlockPos) -> bool {
+	let (x, y, z) = (pos.x as f64, pos.y as f64, pos.z as f64);
+	position.x - PLAYER_HALF_WIDTH < x + 1.0
+		&& position.x + PLAYER_HALF_WIDTH > x
+		&& position.y < y + 1.0
+		&& position.y + PLAYER_HEIGHT > y
+		&& position.z - PLAYER_HALF_WIDTH < z + 1.0
+		&& position.z + PLAYER_HALF_WIDTH > z
+}
+
+/// True if a new block can go in place of `state`: air, water and lava.
+fn can_replace(state: i32) -> bool {
+	is_air(state) || matches!(block_name(state), Some("minecraft:water" | "minecraft:lava"))
+}
+
+impl GameContext {
+	pub(crate) fn handle_player_action(&mut self, id: PlayerId, status: PlayerActionStatus, location: Position, sequence: i32) {
+		let Some(player) = self.players.get_mut(id) else { return };
+		let breaks = match status {
+			// A creative mode player breaks a block at once.
+			PlayerActionStatus::StartedDigging => player.game_mode == GameMode::Creative,
+			// TODO: a survival mode player breaks some blocks (flowers, grass) at once, and the
+			// client sends only StartedDigging. That needs the block hardness, which sandstone
+			// does not have yet.
+			PlayerActionStatus::FinishedDigging => player.game_mode == GameMode::Survival,
+			PlayerActionStatus::CancelledDigging => false,
+			// Drop and swap are not block changes and have no sequence.
+			_ => return,
+		};
+		player.ack_block_change(sequence);
+		if breaks {
+			self.player_break_block(id, BlockPos::from_position(&location));
+		}
+	}
+
+	fn player_break_block(&mut self, id: PlayerId, pos: BlockPos) {
+		let Some(player) = self.players.get(id) else { return };
+		let instance_id = player.instance;
+		let Some(block) = self.instances.get(instance_id).and_then(|i| i.get_block(pos)) else { return };
+		if is_air(block) || !within_reach(player, pos) || !player.chunks.has(ChunkPos::of_block(pos.x, pos.z)) {
+			self.resend_blocks(id, &[pos]);
+			return;
+		}
+
+		let mut event = BlockBreak::new(id, instance_id, pos, block);
+		self.fire(&mut event);
+		if event.is_cancelled() {
+			self.resend_blocks(id, &[pos]);
+			return;
+		}
+		if let Some(instance) = self.instances.get_mut(instance_id) {
+			instance.set_block(pos, AIR);
+			self.update_neighbors(instance_id, pos);
+		}
+	}
+
+	pub(crate) fn handle_use_item_on(&mut self, id: PlayerId, p: UseItemOnPacket) {
+		let Some(player) = self.players.get_mut(id) else { return };
+		player.ack_block_change(p.sequence.0);
+		if player.game_mode == GameMode::Spectator {
+			return;
+		}
+		let hand = match p.hand {
+			UseItemHand::MainHand => Hand::Main,
+			UseItemHand::OffHand => Hand::Off,
+		};
+		let against = BlockPos::from_position(&p.location);
+		let target = against.relative(p.face);
+		let cursor = Vec3::new(p.cursor_position_x as f64, p.cursor_position_y as f64, p.cursor_position_z as f64);
+		if !self.player_place_block(id, hand, against, target, p.face, cursor) {
+			self.resend_blocks(id, &[against, target]);
+		}
+	}
+
+	/// Returns false if no block was placed.
+	fn player_place_block(&mut self, id: PlayerId, hand: Hand, against: BlockPos, target: BlockPos, face: BlockFace, cursor: Vec3) -> bool {
+		let Some(player) = self.players.get(id) else { return false };
+		let instance_id = player.instance;
+		let Some(instance) = self.instances.get(instance_id) else { return false };
+		// TODO(plan milestone 6): adventure mode places only with the `can_place_on` component.
+		if player.game_mode == GameMode::Adventure {
+			return false;
+		}
+		let Some(item) = player.item_in_hand(hand) else { return false };
+		let Some(mut block) = block_for_item(item) else { return false };
+		if !within_reach(player, against) || !player.chunks.has(ChunkPos::of_block(target.x, target.z)) {
+			return false;
+		}
+		if !instance.get_block(target).is_some_and(can_replace) {
+			return false;
+		}
+		// TODO: blocks with no collision (torches, flowers) can go in a player. That needs the
+		// collision shapes, which sandstone does not have yet.
+		if self.players.in_instance(instance_id).any(|p| p.game_mode != GameMode::Spectator && in_block(p.position, target)) {
+			return false;
+		}
+
+		if let Some(rule) = self.placement_rules.get(block) {
+			let state = PlacementState {
+				instance,
+				position: target,
+				block,
+				face,
+				cursor,
+				player_position: player.position,
+				yaw: player.yaw,
+				pitch: player.pitch,
+			};
+			match rule.block_place(&state) {
+				Some(new) => block = new,
+				None => return false,
+			}
+		}
+
+		let mut event = BlockPlace::new(id, instance_id, target, against, face, cursor, hand, item, block);
+		self.fire(&mut event);
+		if event.is_cancelled() {
+			return false;
+		}
+		let Some(instance) = self.instances.get_mut(instance_id) else { return false };
+		if !instance.set_block(target, event.block) {
+			return false;
+		}
+		self.update_neighbors(instance_id, target);
+		true
+	}
+
+	/// Run the placement rules of the six blocks next to `pos`, after `pos` changed. A block that
+	/// changes also updates its own neighbors, up to 512 changes in total. Call this after
+	/// `Instance::set_block` if the blocks near it have placement rules.
+	pub fn update_neighbors(&mut self, instance: InstanceId, pos: BlockPos) {
+		if self.placement_rules.is_empty() {
+			return;
+		}
+		let Some(instance) = self.instances.get_mut(instance) else { return };
+		let mut queue = VecDeque::from([pos]);
+		let mut budget = MAX_NEIGHBOR_UPDATES;
+		while let Some(pos) = queue.pop_front() {
+			for face in ALL_FACES {
+				let neighbor = pos.relative(face);
+				let Some(state) = instance.get_block(neighbor) else { continue };
+				let Some(rule) = self.placement_rules.get(state) else { continue };
+				let new = rule.block_update(&UpdateState {
+					instance,
+					position: neighbor,
+					block: state,
+					from_face: opposite(face),
+				});
+				if new != state && budget > 0 && instance.set_block(neighbor, new) {
+					budget -= 1;
+					queue.push_back(neighbor);
+				}
+			}
+		}
+	}
+
+	/// Send the server state of some blocks to one player, after a change that the server did not
+	/// do.
+	fn resend_blocks(&self, id: PlayerId, positions: &[BlockPos]) {
+		let Some(player) = self.players.get(id) else { return };
+		let Some(instance) = self.instances.get(player.instance) else { return };
+		for pos in positions {
+			if let Some(state) = instance.get_block(*pos) {
+				player.connection.send(Packet::BlockUpdate(BlockUpdatePacket::new(pos.to_position(), VarInt(state))));
+			}
+		}
+	}
+
+	/// The end of the tick: send the block changes to the players that have the chunks, then
+	/// the block change acknowledgements.
+	pub(crate) fn sync_blocks(&mut self) {
+		for (instance_id, instance) in self.instances.iter_mut() {
+			for (pos, packets) in instance.take_block_changes() {
+				for player in self.players.values().filter(|p| p.instance == instance_id && p.chunks.has(pos)) {
+					for packet in &packets {
+						player.connection.send(packet.clone());
+					}
+				}
+			}
+		}
+		for (_, player) in self.players.iter_mut() {
+			if let Some(sequence) = player.block_ack.take() {
+				player.connection.send(Packet::AcknowledgeBlockChange(AcknowledgeBlockChangePacket::new(VarInt(sequence))));
+			}
+		}
+	}
+
+	/// Move the chunk view of each player that went into a new chunk, and send the next chunks
+	/// at the speed of the client.
+	pub(crate) fn send_chunks(&mut self) {
+		let view_distance = self.config.view_distance;
+		for (_, player) in self.players.iter_mut() {
+			let Some(old) = player.chunks.view() else { continue };
+			let view = ChunkView::around(player.position, view_distance);
+			if view != old {
+				player.chunks.set_view(&player.connection, view);
+			}
+			if let Some(instance) = self.instances.get_mut(player.instance) {
+				player.chunks.send_next(&player.connection, instance);
+			}
+		}
+	}
+
+	/// Unload the chunks that no player has or waits for.
+	pub(crate) fn unload_unused_chunks(&mut self) {
+		for (instance_id, instance) in self.instances.iter_mut() {
+			let keep: HashSet<ChunkPos> = self.players.values().filter(|p| p.instance == instance_id).flat_map(|p| p.chunks.wanted()).collect();
+			instance.unload_unused(&keep);
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::event::Cancellable;
+	use crate::game::join;
+	use crate::game::tests::{count, packets, ready, setup, walk};
+	use crate::instance::block::{default_state, item_by_name, property, with_property};
+	use crate::instance::placement::BlockPlacementRule;
+	use crate::network::login::GameProfile;
+	use crate::network::{ConnectionHandle, ConnectionId, Outbound};
+	use crate::player::PlayerSpawn;
+	use sandstone::protocol::game::player::inventory::slotdata::SlotData;
+	use sandstone::protocol::game::world::block_states::{DIRT, STONE};
+	use sandstone::protocol::packets::{ChunkBatchReceivedPacket, PlayerActionPacket, SetCreativeModeSlotPacket, SetHeldItemServerPacket};
+	use tokio::sync::mpsc;
+
+	/// Add a second player at the same place as the first.
+	fn add_player(ctx: &mut GameContext, instance: InstanceId) -> mpsc::UnboundedReceiver<Outbound> {
+		let (tx, rx) = mpsc::unbounded_channel();
+		let profile = GameProfile {
+			name: "Other".into(),
+			uuid: uuid::Uuid::from_u128(2),
+			properties: vec![],
+		};
+		let spawn = PlayerSpawn {
+			instance,
+			position: Vec3::new(0.5, -60.0, 0.5),
+			yaw: 0.0,
+			pitch: 0.0,
+			game_mode: GameMode::Creative,
+			previous_game_mode: None,
+			permission_level: 0,
+		};
+		join::place_new_player(ctx, ConnectionHandle::new(ConnectionId(1), tx), profile, spawn).unwrap();
+		rx
+	}
+
+	fn dig(ctx: &mut GameContext, player: PlayerId, status: PlayerActionStatus, pos: BlockPos, sequence: i32) {
+		ctx.handle_packet(player, Packet::PlayerAction(PlayerActionPacket::new(status, pos.to_position(), BlockFace::Top, VarInt(sequence))));
+	}
+
+	fn hold(ctx: &mut GameContext, player: PlayerId, item: &str) {
+		let item = SlotData {
+			item_count: VarInt(1),
+			item_id: Some(VarInt(item_by_name(item).unwrap())),
+			components_to_add: vec![],
+			components_to_remove: vec![],
+		};
+		ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(38, item)));
+		ctx.handle_packet(player, Packet::SetHeldItemServer(SetHeldItemServerPacket::new(2)));
+	}
+
+	fn click(ctx: &mut GameContext, player: PlayerId, against: BlockPos, face: BlockFace, sequence: i32) {
+		ctx.handle_packet(
+			player,
+			Packet::UseItemOn(UseItemOnPacket::new(UseItemHand::MainHand, against.to_position(), face, 0.5, 1.0, 0.5, false, false, VarInt(sequence))),
+		);
+	}
+
+	fn block_updates(sent: &[Packet]) -> Vec<(BlockPos, i32)> {
+		sent.iter()
+			.filter_map(|p| match p {
+				Packet::BlockUpdate(p) => Some((BlockPos::from_position(&p.location), p.block_id.0)),
+				_ => None,
+			})
+			.collect()
+	}
+
+	fn ack(sent: &[Packet]) -> Option<i32> {
+		sent.iter().find_map(|p| match p {
+			Packet::AcknowledgeBlockChange(p) => Some(p.sequence_id.0),
+			_ => None,
+		})
+	}
+
+	#[test]
+	fn moving_to_a_new_chunk_moves_the_view_at_the_client_speed() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		walk(&mut ctx, player, 16.5, 0.5);
+		ctx.send_chunks();
+
+		let sent = packets(&mut rx);
+		assert!(matches!(sent[0], Packet::SetCenterChunk(_)));
+		assert_eq!(count(&sent, |p| matches!(p, Packet::UnloadChunk(_))), 3);
+		assert_eq!(count(&sent, |p| matches!(p, Packet::ChunkDataUpdateLight(_))), 0, "the join batch has no answer yet");
+		assert_eq!(ctx.players.get(player).unwrap().chunks.pending_count(), 3);
+
+		ctx.handle_packet(player, Packet::ChunkBatchReceived(ChunkBatchReceivedPacket::new(2.0)));
+		ctx.send_chunks();
+		let sent = packets(&mut rx);
+		assert!(matches!(sent[0], Packet::ChunkBatchStart(_)));
+		assert_eq!(count(&sent, |p| matches!(p, Packet::ChunkDataUpdateLight(_))), 2, "the client asked for 2 chunks each tick");
+		assert!(matches!(sent.last(), Some(Packet::ChunkBatchFinished(p)) if p.size.0 == 2));
+
+		// After the first answer, up to 10 batches can wait for an answer.
+		ctx.send_chunks();
+		let sent = packets(&mut rx);
+		assert_eq!(count(&sent, |p| matches!(p, Packet::ChunkDataUpdateLight(_))), 1);
+		assert_eq!(ctx.players.get(player).unwrap().chunks.pending_count(), 0);
+	}
+
+	#[test]
+	fn unused_chunks_unload_and_changed_chunks_stay() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		assert_eq!(ctx.instances.get(a).unwrap().loaded_chunk_count(), 9);
+		ctx.instances.get_mut(a).unwrap().set_block(BlockPos::new(-16, -60, 0), STONE);
+		walk(&mut ctx, player, 40.5, 0.5);
+		ctx.send_chunks();
+		ctx.unload_unused_chunks();
+		let instance = ctx.instances.get(a).unwrap();
+		// The client keeps the 3 chunks at x = 1, which are in the old view and the new view.
+		assert_eq!(instance.loaded_chunk_count(), 4, "the other old chunks unload, and the new chunks are not loaded yet");
+		assert!(instance.is_chunk_loaded(ChunkPos::new(-1, 0)), "the changed chunk stays");
+	}
+
+	#[test]
+	fn creative_break_changes_the_block_for_all_viewers() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		let mut other_rx = add_player(&mut ctx, a);
+		ready(&mut ctx, player, &mut rx);
+		packets(&mut other_rx);
+
+		let pos = BlockPos::new(0, -61, 0);
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 5);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(AIR));
+		ctx.sync_blocks();
+
+		let sent = packets(&mut rx);
+		assert_eq!(block_updates(&sent), [(pos, AIR)]);
+		assert_eq!(ack(&sent), Some(5));
+		let update = sent.iter().position(|p| matches!(p, Packet::BlockUpdate(_)));
+		let acknowledge = sent.iter().position(|p| matches!(p, Packet::AcknowledgeBlockChange(_)));
+		assert!(update < acknowledge, "the update comes before the acknowledgement");
+		let sent = packets(&mut other_rx);
+		assert_eq!(block_updates(&sent), [(pos, AIR)]);
+		assert_eq!(ack(&sent), None);
+	}
+
+	#[test]
+	fn cancelled_break_sends_the_block_again() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		let mut other_rx = add_player(&mut ctx, a);
+		ready(&mut ctx, player, &mut rx);
+		packets(&mut other_rx);
+		ctx.events.on(|_, e: &mut BlockBreak| e.cancel());
+
+		let pos = BlockPos::new(0, -61, 0);
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 7);
+		ctx.sync_blocks();
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(STONE));
+		let sent = packets(&mut rx);
+		assert_eq!(block_updates(&sent), [(pos, STONE)]);
+		assert_eq!(ack(&sent), Some(7));
+		assert!(packets(&mut other_rx).is_empty());
+	}
+
+	#[test]
+	fn survival_breaks_at_the_end_of_the_dig_and_checks_the_reach() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.players.get_mut(player).unwrap().set_game_mode(GameMode::Survival);
+		let pos = BlockPos::new(1, -61, 0);
+		dig(&mut ctx, player, PlayerActionStatus::StartedDigging, pos, 1);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(STONE));
+		dig(&mut ctx, player, PlayerActionStatus::FinishedDigging, pos, 2);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(pos), Some(AIR));
+
+		let far = BlockPos::new(7, -61, 0);
+		dig(&mut ctx, player, PlayerActionStatus::FinishedDigging, far, 3);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(far), Some(STONE), "too far");
+		ctx.sync_blocks();
+		assert_eq!(ack(&packets(&mut rx)), Some(3));
+	}
+
+	#[test]
+	fn place_uses_the_item_in_the_hand() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		let against = BlockPos::new(2, -61, 0);
+		let target = BlockPos::new(2, -60, 0);
+
+		click(&mut ctx, player, against, BlockFace::Top, 1);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(target), Some(AIR), "the hand is empty");
+
+		hold(&mut ctx, player, "minecraft:stone");
+		click(&mut ctx, player, against, BlockFace::Top, 2);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(target), Some(STONE));
+		ctx.sync_blocks();
+		let sent = packets(&mut rx);
+		assert!(block_updates(&sent).contains(&(target, STONE)));
+		assert_eq!(ack(&sent), Some(2));
+
+		// The target block is not air now.
+		hold(&mut ctx, player, "minecraft:dirt");
+		click(&mut ctx, player, BlockPos::new(1, -60, 0), BlockFace::East, 3);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(target), Some(STONE));
+
+		// A block cannot go in the player.
+		click(&mut ctx, player, BlockPos::new(0, -61, 0), BlockFace::Top, 4);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(BlockPos::new(0, -60, 0)), Some(AIR));
+	}
+
+	#[test]
+	fn place_listener_changes_or_cancels_the_block() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.events.on(|_, e: &mut BlockPlace| {
+			if e.position.x == 3 {
+				e.cancel();
+			} else {
+				e.block = DIRT;
+			}
+		});
+		hold(&mut ctx, player, "minecraft:stone");
+		click(&mut ctx, player, BlockPos::new(2, -61, 0), BlockFace::Top, 1);
+		click(&mut ctx, player, BlockPos::new(3, -61, 0), BlockFace::Top, 2);
+		let instance = ctx.instances.get(a).unwrap();
+		assert_eq!(instance.get_block(BlockPos::new(2, -60, 0)), Some(DIRT));
+		assert_eq!(instance.get_block(BlockPos::new(3, -60, 0)), Some(AIR));
+		let sent = packets(&mut rx);
+		assert!(block_updates(&sent).contains(&(BlockPos::new(3, -60, 0), AIR)), "the cancelled block is sent again");
+	}
+
+	/// A log gets the axis of the clicked face.
+	struct LogRule;
+
+	impl BlockPlacementRule for LogRule {
+		fn block_place(&self, state: &PlacementState) -> Option<i32> {
+			let axis = match state.face {
+				BlockFace::Top | BlockFace::Bottom => "y",
+				BlockFace::North | BlockFace::South => "z",
+				BlockFace::West | BlockFace::East => "x",
+			};
+			with_property(state.block, "axis", axis)
+		}
+	}
+
+	/// Glass changes to dirt when a neighbor changes.
+	struct GlassRule;
+
+	impl BlockPlacementRule for GlassRule {
+		fn block_update(&self, _state: &UpdateState) -> i32 {
+			DIRT
+		}
+	}
+
+	#[test]
+	fn placement_rules_change_the_new_block_and_its_neighbors() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		assert!(ctx.placement_rules.register("oak_log", LogRule));
+		assert!(ctx.placement_rules.register("minecraft:glass", GlassRule));
+		assert!(!ctx.placement_rules.register("not_a_block", GlassRule));
+		let glass = BlockPos::new(2, -60, 1);
+		ctx.instances.get_mut(a).unwrap().set_block(glass, default_state("glass").unwrap());
+
+		hold(&mut ctx, player, "oak_log");
+		click(&mut ctx, player, BlockPos::new(1, -60, 0), BlockFace::East, 1);
+		let instance = ctx.instances.get(a).unwrap();
+		let log = instance.get_block(BlockPos::new(2, -60, 0)).unwrap();
+		assert_eq!(property(log, "axis"), Some("x"));
+		assert_eq!(instance.get_block(glass), Some(DIRT));
+	}
+}

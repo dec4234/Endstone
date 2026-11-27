@@ -139,15 +139,21 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
 | `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
 | `endstone/src/network/login.rs` | LOGIN and CONFIGURATION: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
-| `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext` (`events`, `scheduler`, `resources`), the command queue (`transfer`), packet dispatch, `PlayerMove`, keep-alive. |
+| `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext` (`events`, `scheduler`, `resources`, `placement_rules`), the command queue (`transfer`), packet dispatch, `PlayerMove`, keep-alive. |
+| `endstone/src/game/block.rs` | Block break (`BlockBreak`) and place (`BlockPlace`) by players, reach checks, block change acknowledgements, `update_neighbors`. The end-of-tick passes: block sync, chunk view and chunk send, chunk unload. |
 | `endstone/src/game/join.rs` | Puts a new player in its instance. `transfer`: Respawn for a new dimension type, or chunks, teleport and unload for the same type. |
-| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `Vec3`, `Location`. |
+| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `Vec3`, `Location`, `Hand`. The held slot and the hotbar items (creative mode only until milestone 6). |
 | `endstone/src/player/gamemode.rs` | `GameMode`. |
-| `endstone/src/instance/mod.rs` | `Instance`, `InstanceId`, `Instances` (`SlotMap`), `SpawnPoint`, `ChunkView`, chunk send and unload. |
+| `endstone/src/instance/mod.rs` | `Instance`, `InstanceId`, `Instances` (`SlotMap`), `SpawnPoint`. Loaded chunks, `load_chunk`, `get_block`, `set_block`, block change packets, unload of unused chunks. |
+| `endstone/src/instance/chunk.rs` | `ChunkPos`, `Chunk` and `Section` (the block model), changed-block tracking, chunk packet data, full sky light. |
+| `endstone/src/instance/block.rs` | `BlockPos`, faces, block state lookup (name, properties, `with_property`), item names and `block_for_item`. |
+| `endstone/src/instance/view.rs` | `ChunkView` and `ChunkTracker`: the chunks of each client, and the vanilla chunk send speed (Chunk Batch Received). |
+| `endstone/src/instance/loader.rs` | `ChunkLoader` trait (load and save). |
+| `endstone/src/instance/placement.rs` | `BlockPlacementRule` trait and `PlacementRules` (`ctx.placement_rules`). |
 | `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
-| `endstone/src/instance/generator.rs` | `ChunkGenerator` trait, `FlatGenerator`. |
+| `endstone/src/instance/generator.rs` | `ChunkGenerator` trait (fills a `Chunk`), `FlatGenerator`, `VoidGenerator`. |
 | `endstone/src/event/mod.rs` | `Event`, `Cancellable`, `EventBus` (`ctx.events`), `Priority`, `Filter`, `ListenerBuilder`, `GameContext::fire`. |
-| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `InstanceTick`, `ServerTick`, `AsyncComplete<T>`. |
+| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `AsyncComplete<T>`. |
 | `endstone/src/command/mod.rs` | `Commands` (`ctx.commands`): the command tree, `literal`/`argument` builder, permissions, parse, suggestions, the Commands packet for each player, `execute_command`, `set_permission_level`. |
 | `endstone/src/command/argument.rs` | `ArgumentType` (bool, integer, float, word, quoted, greedy, player, position, enum): read, client parser, default suggestions. |
 | `endstone/src/command/builtin.rs` | The engine commands: `/list`, `/kick`, `/stop`. |
@@ -160,6 +166,7 @@ Game loop (one thread now; one thread for each instance later)
 | `examples/vanilla.rs` | The old default binary: `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
 | `examples/two_instances.rs` | Milestone 1 and 3 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. `/go` uses an enum argument with server suggestions. |
 | `examples/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
+| `examples/blocks.rs` | Milestone 4 test: a protected square (cancelled break and place), a log placement rule, `/chunks`. |
 | `examples/status_ping.rs` | Pings a server and prints the status. |
 
 ## Done work
@@ -195,6 +202,20 @@ Game loop (one thread now; one thread for each instance later)
   Click actions and hover text (text, item, entity) use the sandstone fields; tested with a
   real client (hover tooltip, click puts the command in the chat input). Open: the chat test with
   two real clients (unit tests cover two players).
+
+- **Milestone 4: Chunks and blocks.** Done 2026-11-27. Chunks in each instance (`Chunk`,
+  `get_block`, `set_block`), a `ChunkLoader` trait, generators that fill a `Chunk`. A sync pass
+  at the end of the tick sends Block Update or Update Section Blocks to the players that have the
+  chunk, then the block change acknowledgements. Each player has a chunk view that moves with
+  the player, with the vanilla send speed (Chunk Batch Received). Chunks that no player uses
+  unload every 20 ticks, but a changed chunk stays loaded until milestone 4.5 saves it.
+  `BlockBreak` and `BlockPlace` (cancelable, with reach checks). `BlockPlacementRule` and
+  `ctx.placement_rules`, with neighbor updates. Tested with a real 26.3 client (`blocks`
+  example): flights of 425 blocks east and diagonal into negative X and Z with no gaps (441 of
+  441 chunks), old chunks unload on the server, cancelled break and place leave no ghost block,
+  the log rule sets the axis, and the changes are still there after the client unloads and
+  gets the chunks again. Open: survival instant break (needs block hardness), no-collision
+  blocks in a player (needs collision shapes), vanilla rules in `endstone-vanilla`.
 
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
@@ -251,7 +272,7 @@ and a test checks the priority order.
 Done when: two clients can chat, tab-completion works for a plugin command with arguments, and
 `/list` works from the game and from the console.
 
-## Milestone 4: Chunks and blocks
+## Milestone 4: Chunks and blocks (done; see "Done work")
 
 1. Add a `ChunkLoader` trait (load and save) and keep `ChunkGenerator` for new chunks. An
    instance has one loader and one generator.
@@ -268,6 +289,41 @@ Done when: two clients can chat, tab-completion works for a plugin command with 
 
 Done when: a player can fly far in any direction with no gaps, and a cancelled block break does
 not leave a ghost block.
+
+## Milestone 4.5: World, chunk and player saving
+
+Milestone 4 adds `ChunkLoader::save`, but nothing calls it yet. The player data save (see "Done
+work") is in `endstone-vanilla` only. This milestone makes saving a full system. Minigame
+instances often must not save, so saving is optional for each instance.
+
+1. Add a save flag for each chunk. `set_block` sets it. (This flag is not the section dirty flag
+   for the sync pass. The sync pass clears its flag each tick; the save flag stays set until
+   a save.)
+2. Add `SavePolicy` to `Instance`: `Never` (default for minigames), `OnUnload`, or `Autosave`
+   (with an interval in ticks). When a chunk with the save flag unloads, give it to the loader
+   before you remove it.
+3. Do the save work off the game thread. The game loop makes a copy of each changed chunk and
+   sends the copies to `ctx.scheduler.spawn_async`. A chunk that is in a save must not load
+   again from the old file (keep a list of pending saves and read from it first).
+4. Add `instance.save()` and `ctx.save_all()`. At shutdown, call `ctx.save_all()` and wait for
+   all pending saves to complete before the process stops. Fire `InstanceSave` (before and after)
+   so that plugins can save their own data with it.
+5. Add a `PlayerStore` trait in the core (load at pre-join, save at leave, autosave and stop).
+   Move the current vanilla player data code behind this trait. Save the position, rotation,
+   instance, game mode and attachments that a plugin marks as saved. Milestone 6 adds the
+   inventory to the same save.
+6. In `endstone-vanilla`: all Anvil work. Anvil region read and write (`.mca`,
+   `region/r.X.Z.mca`) as a `ChunkLoader`, a `level.dat` with spawn, time and seed, and
+   `session.lock`. Put NBT and region code in sandstone if possible. Also add
+   `MemoryChunkLoader` in the core for unit tests.
+7. Write each file to a temporary file, then rename it, so that a crash does not leave a
+   broken file. Log a save error and keep the chunk flag set, so that the next save tries
+   again.
+
+Done when: a player breaks and places blocks in a vanilla (Anvil) world, goes far away so that the
+chunks unload, then stops the server. After a restart, all block changes, the player position
+and the game mode are the same. An autosave does not make a tick longer than 50 ms. An instance
+with `SavePolicy::Never` writes no files.
 
 ## Milestone 5: Entities and visibility
 
@@ -301,8 +357,8 @@ to an instance with no inventory desync.
 2. Add instance templates: load a map once, then make many instances from it with copy on
    write. Add `instance.reset()` to go back to the template.
 3. Add schematic read and paste (Sponge schematic format).
-4. Add Anvil read and write in `endstone-vanilla`. Put NBT and region code in sandstone if
-   possible.
+
+Note: Anvil read and write is in milestone 4.5.
 
 Done when: a server makes 50 instances from one template in less than one second, and a reset
 removes all block changes.
@@ -377,7 +433,11 @@ Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when pos
 - `LoginSuccessPacket` has a `session_id` field that is not in the protocol.
 - `mojang_api` types (such as `HasJoinedResponse`) are not re-exported from sandstone.
 - `receive_packet` is not cancel safe (Endstone uses `try_receive_packet` to avoid this).
-- sNBT and Anvil format are not available yet (milestone 7).
+- sNBT and Anvil format are not available yet (milestone 4.5).
+- Item names: added `ITEMS` to `block_state_table.rs` (the `block_states` data collector writes
+  it from `registries.json`). This is a local sandstone change, not on GitHub yet.
+- No block hardness and no collision shapes. The core needs them for survival instant break and
+  for the "block in a player" check.
 - Done in sandstone `56ae14d`: the command graph has senders, requirements, handlers, suggestion
   providers and argument types. `command/mod.rs` now uses the sandstone graph for the parse, the
   suggestions and the Commands packet. The `CommandSource` trait (local sandstone change, not on

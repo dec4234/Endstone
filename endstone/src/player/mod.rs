@@ -3,6 +3,7 @@
 pub mod gamemode;
 
 use crate::attachment::{Attachments, impl_attachments};
+use crate::instance::view::ChunkTracker;
 use crate::instance::{ChunkView, InstanceId};
 use crate::network::login::{GameProfile, ProfileProperty};
 use crate::network::{ConnectionHandle, ConnectionId};
@@ -43,6 +44,13 @@ impl Vec3 {
 	pub fn is_finite(&self) -> bool {
 		self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
 	}
+}
+
+/// One of the two hands of a player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hand {
+	Main,
+	Off,
 }
 
 /// A position and a look direction.
@@ -87,9 +95,16 @@ pub struct Player {
 	/// change it.
 	permission_level: u8,
 
-	/// The chunks that the client has. `None` if the client has no chunks (before join, and after
-	/// a Respawn packet).
-	pub(crate) chunk_view: Option<ChunkView>,
+	/// The chunks that the client has and the chunks that wait to be sent.
+	pub(crate) chunks: ChunkTracker,
+	/// The selected hotbar slot (0 to 8).
+	held_slot: u8,
+	/// The item IDs in the hotbar slots and in the off hand. Only creative mode changes them now.
+	/// TODO(plan milestone 6): the full inventory.
+	hotbar: [Option<i32>; 9],
+	off_hand: Option<i32>,
+	/// The highest block change sequence that the server must acknowledge at the end of the tick.
+	pub(crate) block_ack: Option<i32>,
 	/// The ID of the last Synchronize Player Position that the client did not confirm. Vanilla
 	/// ignores movement packets until the client confirms the teleport.
 	pub pending_teleport: Option<i32>,
@@ -117,7 +132,11 @@ impl Player {
 			game_mode: spawn.game_mode,
 			previous_game_mode: spawn.previous_game_mode,
 			permission_level: spawn.permission_level.min(4),
-			chunk_view: None,
+			chunks: ChunkTracker::new(),
+			held_slot: 0,
+			hotbar: [None; 9],
+			off_hand: None,
+			block_ack: None,
 			pending_teleport: None,
 			next_teleport_id: 1,
 			keep_alive: KeepAliveState::new(),
@@ -157,6 +176,52 @@ impl Player {
 			pitch,
 			TeleportFlags::default(),
 		)));
+	}
+
+	/// The chunks around the player that the client has or will get. `None` before join and
+	/// while the client makes a new level.
+	pub fn chunk_view(&self) -> Option<ChunkView> {
+		self.chunks.view()
+	}
+
+	/// The position of the eyes.
+	pub fn eye_position(&self) -> Vec3 {
+		Vec3::new(self.position.x, self.position.y + 1.62, self.position.z)
+	}
+
+	/// The selected hotbar slot (0 to 8).
+	pub fn held_slot(&self) -> u8 {
+		self.held_slot
+	}
+
+	/// The item ID in a hand, if the server knows it. In this version the server knows only the
+	/// items that a creative mode client puts in the hotbar and the off hand.
+	pub fn item_in_hand(&self, hand: Hand) -> Option<i32> {
+		match hand {
+			Hand::Main => self.hotbar[self.held_slot as usize],
+			Hand::Off => self.off_hand,
+		}
+	}
+
+	pub(crate) fn set_held_slot(&mut self, slot: u8) {
+		if slot < 9 {
+			self.held_slot = slot;
+		}
+	}
+
+	/// Set an item in a slot of the player inventory window (36 to 44 is the hotbar, 45 is the
+	/// off hand). Other slots are ignored for now.
+	pub(crate) fn set_inventory_slot(&mut self, slot: i16, item: Option<i32>) {
+		match slot {
+			36..=44 => self.hotbar[(slot - 36) as usize] = item,
+			45 => self.off_hand = item,
+			_ => {}
+		}
+	}
+
+	/// Acknowledge a block change sequence at the end of the tick.
+	pub(crate) fn ack_block_change(&mut self, sequence: i32) {
+		self.block_ack = Some(self.block_ack.map_or(sequence, |s| s.max(sequence)));
 	}
 
 	/// Change the game mode and tell the client.

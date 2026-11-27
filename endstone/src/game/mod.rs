@@ -1,14 +1,17 @@
 //! The game loop. It owns all game state and runs at a fixed tick rate.
 
+mod block;
 pub(crate) mod join;
 
 use crate::attachment::Attachments;
 use crate::command::{CommandSender, Commands};
 use crate::config::ServerConfig;
 use crate::event::{Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
+use crate::instance::placement::PlacementRules;
 use crate::instance::{InstanceId, Instances};
 use crate::network::connection::SharedState;
 use crate::network::{ConnectionHandle, Inbound};
+use crate::player::gamemode::GameMode;
 use crate::player::{Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
 use crate::scheduler::Scheduler;
@@ -27,6 +30,8 @@ const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_COORDINATE: f64 = 3.0e7;
 /// The vanilla limit for the length of a chat message or a command, in characters.
 const MAX_CHAT_LENGTH: usize = 256;
+/// The number of ticks between two checks for chunks that no player uses.
+const CHUNK_UNLOAD_INTERVAL: u64 = 20;
 
 /// An action that changes the structure of the game state. Handlers queue it with a
 /// `GameContext` method, and the game loop applies it after the handler returns.
@@ -52,6 +57,8 @@ pub struct GameContext {
 	pub commands: Commands,
 	/// Plugin data that is not on one player or one instance (one value for each type).
 	pub resources: Attachments,
+	/// The placement rules of blocks (walls, fences, stairs). The core has none.
+	pub placement_rules: PlacementRules,
 	pub tick: u64,
 	queue: Vec<GameCommand>,
 	pub(crate) stop_requested: bool,
@@ -71,6 +78,7 @@ impl GameContext {
 				commands
 			},
 			resources: Attachments::new(),
+			placement_rules: PlacementRules::new(),
 			tick: 0,
 			queue: Vec::new(),
 			stop_requested: false,
@@ -170,6 +178,21 @@ impl GameContext {
 					self.send_suggestions(id, p.transaction_id, &p.text);
 				}
 			}
+			Packet::PlayerAction(p) => self.handle_player_action(id, p.status, p.location, p.sequence_id.0),
+			Packet::UseItemOn(p) => self.handle_use_item_on(id, p),
+			Packet::ChunkBatchReceived(p) => player.chunks.batch_received(p.rate),
+			Packet::SetHeldItemServer(p) => {
+				if let Ok(slot) = u8::try_from(p.slot) {
+					player.set_held_slot(slot);
+				}
+			}
+			// Like vanilla, only a creative mode client can set the items of its inventory.
+			Packet::SetCreativeModeSlot(p) => {
+				if player.game_mode == GameMode::Creative {
+					let item = p.clicked_item.item_id.filter(|_| p.clicked_item.item_count.0 > 0).map(|id| id.0);
+					player.set_inventory_slot(p.slot, item);
+				}
+			}
 			Packet::AcknowledgeMessage(_) | Packet::PlayerSession(_) => {}
 			Packet::ClientTickEnd(_) => {}
 			other => debug!("Unhandled packet from {}: {other:?}", player.name),
@@ -209,9 +232,8 @@ impl GameContext {
 
 	/// Apply a movement packet. Like vanilla, ignore movement until the client confirms the last
 	/// teleport, and kick the player for values that are not valid. Fire `PlayerMove` when the
-	/// position or the look direction is in the packet.
-	///
-	/// TODO(plan milestone 4): chunk loading when the player moves to a new chunk.
+	/// position or the look direction is in the packet. The chunk view moves at the end of the
+	/// tick.
 	fn handle_move(&mut self, id: PlayerId, position: Option<Vec3>, rotation: Option<(f32, f32)>, on_ground: bool) {
 		let Some(player) = self.players.get_mut(id) else { return };
 		if player.pending_teleport.is_some() {
@@ -401,6 +423,7 @@ impl Game {
 	}
 
 	/// One tick: keep-alive, the scheduler, `ServerTick`, then `InstanceTick` for each instance.
+	/// At the end: the command queue, the commands, the block changes and the chunks.
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
 		self.keep_alive();
@@ -422,6 +445,11 @@ impl Game {
 		}
 		ctx.apply_commands();
 		ctx.sync_commands();
+		ctx.sync_blocks();
+		ctx.send_chunks();
+		if tick.is_multiple_of(CHUNK_UNLOAD_INTERVAL) {
+			ctx.unload_unused_chunks();
+		}
 	}
 
 	fn keep_alive(&mut self) {
@@ -458,7 +486,6 @@ mod tests {
 	use crate::network::ConnectionId;
 	use crate::network::Outbound;
 	use crate::network::login::GameProfile;
-	use crate::player::gamemode::GameMode;
 	use sandstone::protocol::game::world::block_states::STONE;
 	use sandstone::protocol::packets::packet_parts::PlayerPositionFlags;
 	use sandstone::protocol::packets::{ConfirmTeleportPacket, SetPlayerPositionPacket, SetPlayerRotationPacket};
@@ -469,7 +496,7 @@ mod tests {
 	}
 
 	/// A context with one player in a new instance, and the receiver of the packets of the player.
-	fn setup(view_distance: i32) -> (GameContext, PlayerId, [InstanceId; 3], mpsc::UnboundedReceiver<Outbound>) {
+	pub(crate) fn setup(view_distance: i32) -> (GameContext, PlayerId, [InstanceId; 3], mpsc::UnboundedReceiver<Outbound>) {
 		let mut ctx = GameContext::new(ServerConfig {
 			view_distance,
 			..Default::default()
@@ -498,7 +525,7 @@ mod tests {
 		(ctx, player, [a, b, end], rx)
 	}
 
-	fn packets(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Vec<Packet> {
+	pub(crate) fn packets(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Vec<Packet> {
 		std::iter::from_fn(|| rx.try_recv().ok())
 			.filter_map(|o| match o {
 				Outbound::Packet(p) => Some(p),
@@ -507,7 +534,7 @@ mod tests {
 			.collect()
 	}
 
-	fn count(packets: &[Packet], f: impl Fn(&Packet) -> bool) -> usize {
+	pub(crate) fn count(packets: &[Packet], f: impl Fn(&Packet) -> bool) -> usize {
 		packets.iter().filter(|p| f(p)).count()
 	}
 
@@ -543,7 +570,7 @@ mod tests {
 		let p = ctx.players.get(player).unwrap();
 		assert_eq!(p.instance(), b);
 		assert_eq!(p.position, Vec3::new(100.0, -60.0, 100.0));
-		assert_eq!(p.chunk_view.unwrap().center_x, 6);
+		assert_eq!(p.chunk_view().unwrap().center_x, 6);
 	}
 
 	#[test]
@@ -593,14 +620,14 @@ mod tests {
 	}
 
 	/// Confirm the teleport of the join, so that the server accepts movement.
-	fn ready(ctx: &mut GameContext, player: PlayerId, rx: &mut mpsc::UnboundedReceiver<Outbound>) {
+	pub(crate) fn ready(ctx: &mut GameContext, player: PlayerId, rx: &mut mpsc::UnboundedReceiver<Outbound>) {
 		let id = ctx.players.get(player).unwrap().pending_teleport.unwrap();
 		ctx.handle_packet(player, Packet::ConfirmTeleport(ConfirmTeleportPacket::new(VarInt(id), 0.0, 0.0, 0.0, 0.0, 0.0)));
 		assert_eq!(ctx.players.get(player).unwrap().pending_teleport, None);
 		packets(rx);
 	}
 
-	fn walk(ctx: &mut GameContext, player: PlayerId, x: f64, z: f64) {
+	pub(crate) fn walk(ctx: &mut GameContext, player: PlayerId, x: f64, z: f64) {
 		ctx.handle_packet(player, Packet::SetPlayerPosition(SetPlayerPositionPacket::new(x, -60.0, z, PlayerPositionFlags::default())));
 	}
 
