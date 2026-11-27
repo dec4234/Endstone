@@ -1,7 +1,7 @@
 //! Plugins that come with Endstone. They use only the public plugin API, so they are also examples.
 
+use crate::event::{PlayerJoin, PlayerLeave, Priority};
 use crate::game::GameContext;
-use crate::player::{Player, PlayerId};
 use crate::plugin::Plugin;
 use log::info;
 
@@ -13,9 +13,10 @@ impl Plugin for LoggingPlugin {
 		"logging"
 	}
 
-	fn on_player_join(&mut self, ctx: &mut GameContext, player: PlayerId) {
-		if let Some(p) = ctx.players.get(player) {
-			let dimension = ctx.instances.get(p.instance()).map_or("?", |i| i.dimension_key.as_str());
+	fn on_enable(&mut self, ctx: &mut GameContext) {
+		ctx.events.listen::<PlayerJoin>().priority(Priority::MONITOR).handle(|ctx, e| {
+			let Some(p) = ctx.players.get(e.player) else { return };
+			let dimension = ctx.instances.get(e.instance).map_or("?", |i| i.dimension_key.as_str());
 			info!(
 				"Player {} ({}) joined on connection {} in {} ({} online)",
 				p.name,
@@ -24,10 +25,10 @@ impl Plugin for LoggingPlugin {
 				dimension,
 				ctx.players.len()
 			);
-		}
-	}
-
-	fn on_player_leave(&mut self, ctx: &mut GameContext, player: &Player) {
-		info!("Player {} ({}) left connection {} ({} online)", player.name, player.uuid, player.connection.id, ctx.players.len());
+		});
+		ctx.events.listen::<PlayerLeave>().priority(Priority::MONITOR).handle(|ctx, e| {
+			let p = &e.player;
+			info!("Player {} ({}) left connection {} ({} online)", p.name, p.uuid, p.connection.id, ctx.players.len());
+		});
 	}
 }

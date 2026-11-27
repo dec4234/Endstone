@@ -43,6 +43,24 @@ impl Vec3 {
 	}
 }
 
+/// A position and a look direction.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Location {
+	pub position: Vec3,
+	pub yaw: f32,
+	pub pitch: f32,
+}
+
+impl Location {
+	pub const fn new(position: Vec3, yaw: f32, pitch: f32) -> Self {
+		Self {
+			position,
+			yaw,
+			pitch,
+		}
+	}
+}
+
 pub struct Player {
 	pub id: PlayerId,
 	pub connection: ConnectionHandle,
@@ -105,6 +123,11 @@ impl Player {
 		self.instance
 	}
 
+	/// The position and the look direction.
+	pub fn location(&self) -> Location {
+		Location::new(self.position, self.yaw, self.pitch)
+	}
+
 	/// Move the player in the current instance. The client must confirm it.
 	///
 	/// This does not send chunks. To move far, or to another instance, use
@@ -143,7 +166,7 @@ impl Player {
 	}
 }
 
-/// Where a new player appears. Plugins set it in `Plugin::on_player_pre_join`.
+/// Where a new player appears. Listeners set it in the `PlayerPreJoin` event.
 #[derive(Debug, Clone)]
 pub struct PlayerSpawn {
 	pub instance: InstanceId,
@@ -152,42 +175,6 @@ pub struct PlayerSpawn {
 	pub pitch: f32,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
-}
-
-/// A player that finished login and is not in an instance yet. A plugin must select the
-/// instance, or the server kicks the player. This is the same as the Minestom
-/// `AsyncPlayerConfigurationEvent`.
-///
-/// TODO(plan milestone 2): change this into the `PlayerPreJoin` event.
-#[derive(Debug)]
-pub struct PlayerPreJoin {
-	pub profile: GameProfile,
-	/// The instance for the player. There is no default.
-	pub instance: Option<InstanceId>,
-	/// The position of the feet. `None` gives the spawn point of the instance.
-	pub position: Option<Vec3>,
-	/// The look direction (yaw, pitch). `None` gives the yaw of the spawn point and pitch 0.
-	pub rotation: Option<(f32, f32)>,
-	pub game_mode: GameMode,
-	pub previous_game_mode: Option<GameMode>,
-}
-
-impl PlayerPreJoin {
-	pub(crate) fn new(profile: GameProfile, game_mode: GameMode) -> Self {
-		Self {
-			profile,
-			instance: None,
-			position: None,
-			rotation: None,
-			game_mode,
-			previous_game_mode: None,
-		}
-	}
-
-	/// Put the player in `instance`, at its spawn point.
-	pub fn set_instance(&mut self, instance: InstanceId) {
-		self.instance = Some(instance);
-	}
 }
 
 /// All online players.

@@ -24,5 +24,9 @@ name = "two_instances"
 path = "two_instances.rs"
 
 [[example]]
+name = "spawn_protection"
+path = "spawn_protection.rs"
+
+[[example]]
 name = "status_ping"
 path = "status_ping.rs"

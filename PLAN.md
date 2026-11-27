@@ -52,6 +52,7 @@ different way. The table gives each problem and the solution.
 | Problem that an ECS solves | Endstone solution |
 |---|---|
 | Plugins add their own data to players and entities. | `Attachments`: a type map (`TypeId` to `Box<dyn Any + Send>`) on each player, entity and instance. API: `player.attach(MyData { .. })`, `player.get::<MyData>()`, `player.get_mut::<MyData>()`. |
+| Global data (ECS resources). | `ctx.resources`: one `Attachments` on `GameContext`. Listeners are closures that cannot borrow their plugin, so shared plugin state goes here (example: `VanillaLevel`). |
 | Many entity types share some behavior and not other behavior. | One `Entity` struct with the common fields (ID, UUID, type, position, velocity, metadata, viewers, attachments). Behavior is optional: `Box<dyn EntityBehavior>` with `tick()` and event methods. |
 | The borrow checker stops a handler that changes two objects at once. | Handlers get IDs (generational keys from `slotmap`), not references. `GameContext` gives `get_disjoint_mut` for two or more IDs. Actions that change the structure (spawn, despawn, move to another instance) go into a command queue. The game loop applies the queue after the handler returns. |
 | Change detection for network sync (`Changed<T>`). | Fields are private, and setters mark the field dirty. A sync pass at the end of each tick sends only the changed data to the viewers. |
@@ -82,9 +83,10 @@ connection.rs: handshake -> status OR login + configuration -> play_loop
    v                                |
 game/mod.rs: Game loop at config.tps (20). It owns all game state (GameContext).
    |-- game/join.rs: load player data, send Login (play), spawn point, position, chunks
-   |-- plugin/ (PluginManager): on_enable, on_disable, on_tick, on_player_join, on_player_leave, on_packet
-   |-- world/ (Worlds): one World for each dimension (overworld, the_nether, the_end by default)
-   '-- storage/ (LevelStorage): vanilla folder layout, player data files
+   |-- event/ (EventBus, ctx.events): typed events, priorities, cancel, player and instance filters
+   |-- scheduler.rs (ctx.scheduler): run_later, run_every, spawn_async
+   |-- plugin/ (PluginManager): on_enable (adds listeners and tasks), on_disable
+   '-- instance/ (Instances): many instances, each with a dimension type and a generator
 ```
 
 ### Target architecture
@@ -137,18 +139,22 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
 | `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
 | `endstone/src/network/login.rs` | LOGIN and CONFIGURATION: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
-| `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext`, the command queue (`transfer`), packet dispatch, movement, keep-alive. |
+| `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext` (`events`, `scheduler`, `resources`), the command queue (`transfer`), packet dispatch, `PlayerMove`, keep-alive. |
 | `endstone/src/game/join.rs` | Puts a new player in its instance. `transfer`: Respawn for a new dimension type, or chunks, teleport and unload for the same type. |
-| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `PlayerPreJoin` (the join hook), `Vec3`. |
+| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `Vec3`, `Location`. |
 | `endstone/src/player/gamemode.rs` | `GameMode`. |
 | `endstone/src/instance/mod.rs` | `Instance`, `InstanceId`, `Instances` (`SlotMap`), `SpawnPoint`, `ChunkView`, chunk send and unload. |
 | `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
 | `endstone/src/instance/generator.rs` | `ChunkGenerator` trait, `FlatGenerator`. |
-| `endstone/src/plugin/` | `Plugin` trait (with `on_player_pre_join`), `PluginManager`, `LoggingPlugin`. |
-| `endstone-vanilla/src/lib.rs` | `VanillaPlugin`: the three vanilla dimensions as instances, player data load at pre-join, save at leave, autosave and stop. |
+| `endstone/src/event/mod.rs` | `Event`, `Cancellable`, `EventBus` (`ctx.events`), `Priority`, `Filter`, `ListenerBuilder`, `GameContext::fire`. |
+| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PacketIn`, `InstanceTick`, `ServerTick`, `AsyncComplete<T>`. |
+| `endstone/src/scheduler.rs` | `Scheduler` (`ctx.scheduler`): `run_later`, `run_every`, `cancel`, `spawn_async`, `spawn_async_then`. |
+| `endstone/src/plugin/` | `Plugin` trait (`on_enable`, `on_disable`), `PluginManager`, `LoggingPlugin`. |
+| `endstone-vanilla/src/lib.rs` | `VanillaPlugin` and the `VanillaLevel` resource: the three vanilla dimensions as instances, player data load at pre-join, save at leave, autosave (scheduler) and stop. |
 | `endstone-vanilla/src/storage/` | `LevelStorage` (vanilla 26.x folders), gzip NBT files, `PlayerData`. |
 | `examples/vanilla.rs` | The old default binary: `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
 | `examples/two_instances.rs` | Milestone 1 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. |
+| `examples/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
 | `examples/status_ping.rs` | Pings a server and prints the status. |
 
 ## Done work
@@ -167,6 +173,12 @@ Game loop (one thread now; one thread for each instance later)
   `Player` and `Instance`. A command queue with `ctx.transfer`. The `on_player_pre_join` hook
   selects the first instance; the core has no default world. Tested with a real 26.3 client:
   `/go a`, `/go b`, `/go end` and back, with no client errors.
+- **Milestone 2: Events and scheduler.** Done 2026-11-26. `EventBus` in `ctx.events` with
+  priorities, cancel, player and instance filters, and add or remove during an event. Player
+  listeners are removed at leave. The old `Plugin` event methods are removed. Scheduler with
+  `run_later`, `run_every`, cancel and `spawn_async`. Tests check the priority order, cancel,
+  filters, `PlayerMove` cancel and the scheduler. Tested with a real 26.3 client: the
+  `spawn_protection` example stops the player at 16 blocks, and the player can walk back.
 
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
@@ -186,7 +198,11 @@ Game loop (one thread now; one thread for each instance later)
 Done when: the `two_instances` example has two flat instances, and a command moves a player
 between them with no client errors.
 
-## Milestone 2: Events and scheduler
+## Milestone 2: Events and scheduler (done)
+
+Note: the bus is a field of `GameContext` (`ctx.events`), so `on_enable(ctx)` registers handlers
+with `ctx.events`, and there is no separate `bus` argument. This lets a listener add listeners
+while the game runs (for example, a player filter at join).
 
 1. Add an `EventBus` with typed events (`impl Event for PlayerJoin`). A handler has a priority.
    A cancelable event has `cancel()` and `is_cancelled()`. A later handler can see that an

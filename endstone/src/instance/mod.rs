@@ -3,7 +3,7 @@
 //! instances can use the same dimension type (for example, 50 copies of one arena).
 //!
 //! The core has no default instance. A plugin adds instances (`ctx.instances.add`) and selects
-//! the instance of each new player in `Plugin::on_player_pre_join`.
+//! the instance of each new player in a `PlayerPreJoin` listener.
 
 pub mod dimension;
 pub mod generator;

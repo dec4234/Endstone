@@ -2,12 +2,15 @@
 
 mod join;
 
+use crate::attachment::Attachments;
 use crate::config::ServerConfig;
+use crate::event::{Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
 use crate::instance::{InstanceId, Instances};
 use crate::network::connection::SharedState;
 use crate::network::{ConnectionHandle, Inbound};
-use crate::player::{PlayerId, PlayerPreJoin, PlayerSpawn, Players, Vec3};
-use crate::plugin::{EventResult, PluginManager};
+use crate::player::{Location, PlayerId, PlayerSpawn, Players, Vec3};
+use crate::plugin::PluginManager;
+use crate::scheduler::Scheduler;
 use log::{debug, error, warn};
 use sandstone::protocol::packets::{ClientboundKeepAlivePacket, DisconnectPlayPacket, Packet};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
@@ -38,16 +41,24 @@ pub struct GameContext {
 	pub config: ServerConfig,
 	pub players: Players,
 	pub instances: Instances,
+	/// The listeners. Add listeners with `ctx.events.on` and fire events with `ctx.fire`.
+	pub events: EventBus,
+	pub scheduler: Scheduler,
+	/// Plugin data that is not on one player or one instance (one value for each type).
+	pub resources: Attachments,
 	pub tick: u64,
 	commands: Vec<GameCommand>,
 }
 
 impl GameContext {
-	fn new(config: ServerConfig) -> Self {
+	pub(crate) fn new(config: ServerConfig) -> Self {
 		Self {
 			config,
 			players: Players::default(),
 			instances: Instances::new(),
+			events: EventBus::new(),
+			scheduler: Scheduler::new(),
+			resources: Attachments::new(),
 			tick: 0,
 			commands: Vec::new(),
 		}
@@ -91,6 +102,84 @@ impl GameContext {
 			}
 		}
 	}
+
+	/// Fire `PacketIn`, then do the default handling of a PLAY packet. Add new packet handlers
+	/// here.
+	fn handle_packet(&mut self, id: PlayerId, packet: Packet) {
+		let Some(instance) = self.players.get(id).map(|p| p.instance()) else { return };
+		let mut event = PacketIn::new(id, instance, packet);
+		self.fire(&mut event);
+		if event.is_cancelled() {
+			return;
+		}
+
+		let Some(player) = self.players.get_mut(id) else { return };
+		match event.packet {
+			Packet::ServerboundKeepAlive(p) => {
+				if matches!(player.keep_alive.pending, Some((pending, _)) if pending == p.keep_alive_id) {
+					player.keep_alive.pending = None;
+				}
+			}
+			Packet::ConfirmTeleport(p) => {
+				if player.pending_teleport == Some(p.teleport_id.0) {
+					player.pending_teleport = None;
+				}
+			}
+			Packet::SetPlayerPosition(p) => self.handle_move(id, Some(Vec3::new(p.x, p.y, p.z)), None, p.flags.on_ground()),
+			Packet::SetPlayerPositionRotation(p) => self.handle_move(id, Some(Vec3::new(p.x, p.y, p.z)), Some((p.yaw, p.pitch)), p.flags.on_ground()),
+			Packet::SetPlayerRotation(p) => self.handle_move(id, None, Some((p.yaw, p.pitch)), p.flags.on_ground()),
+			Packet::SetPlayerMovementFlags(p) => self.handle_move(id, None, None, p.flags.on_ground()),
+			Packet::ChatMessage(p) => {
+				// TODO(plan milestone 3): broadcast the message if no listener cancels it.
+				self.fire(&mut PlayerChat::new(id, instance, p.message));
+			}
+			Packet::ClientTickEnd(_) => {}
+			other => debug!("Unhandled packet from {}: {other:?}", player.name),
+		}
+	}
+
+	/// Apply a movement packet. Like vanilla, ignore movement until the client confirms the last
+	/// teleport, and kick the player for values that are not valid. Fire `PlayerMove` when the
+	/// position or the look direction is in the packet.
+	///
+	/// TODO(plan milestone 4): chunk loading when the player moves to a new chunk.
+	fn handle_move(&mut self, id: PlayerId, position: Option<Vec3>, rotation: Option<(f32, f32)>, on_ground: bool) {
+		let Some(player) = self.players.get_mut(id) else { return };
+		if player.pending_teleport.is_some() {
+			return;
+		}
+		if position.is_some_and(|pos| !pos.is_finite() || pos.x.abs() > MAX_COORDINATE || pos.z.abs() > MAX_COORDINATE) || rotation.is_some_and(|(yaw, pitch)| !yaw.is_finite() || !pitch.is_finite()) {
+			player.kick("Invalid move player packet received");
+			return;
+		}
+		if position.is_none() && rotation.is_none() {
+			player.on_ground = on_ground;
+			return;
+		}
+
+		let from = player.location();
+		let (yaw, pitch) = rotation.map_or((from.yaw, from.pitch), |(yaw, pitch)| (yaw % 360.0, pitch.clamp(-90.0, 90.0)));
+		let to = Location::new(position.unwrap_or(from.position), yaw, pitch);
+		let mut event = PlayerMove::new(id, player.instance(), from, to, on_ground);
+		self.fire(&mut event);
+
+		let Some(player) = self.players.get_mut(id) else { return };
+		if player.pending_teleport.is_some() || player.location() != from {
+			// A listener moved the player.
+			return;
+		}
+		if event.is_cancelled() {
+			player.teleport(from.position, from.yaw, from.pitch);
+		} else if event.to != to {
+			let to = event.to;
+			player.teleport(to.position, to.yaw, to.pitch);
+		} else {
+			player.position = to.position;
+			player.yaw = to.yaw;
+			player.pitch = to.pitch;
+			player.on_ground = on_ground;
+		}
+	}
 }
 
 pub struct Game {
@@ -116,6 +205,9 @@ impl Game {
 		if self.ctx.instances.is_empty() {
 			warn!("No plugin added an instance, so players cannot join");
 		}
+		if !self.ctx.events.has_listeners::<PlayerPreJoin>() {
+			warn!("No plugin listens for PlayerPreJoin, so players cannot join");
+		}
 
 		let mut interval = tokio::time::interval(Duration::from_secs(1) / self.ctx.config.tps.max(1));
 		interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -139,7 +231,6 @@ impl Game {
 			}
 
 			self.tick();
-			self.ctx.apply_commands();
 		}
 
 		self.stop();
@@ -168,7 +259,10 @@ impl Game {
 				let Some(player_id) = self.ctx.players.by_connection(id) else { return };
 				if let Some(player) = self.ctx.players.remove(player_id) {
 					self.update_player_count();
-					self.plugins.player_leave(&mut self.ctx, &player);
+					self.ctx.fire(&mut PlayerLeave {
+						player,
+					});
+					self.ctx.events.remove_player(player_id);
 				}
 			}
 			Inbound::Packet {
@@ -176,10 +270,7 @@ impl Game {
 				packet,
 			} => {
 				let Some(player) = self.ctx.players.by_connection(id) else { return };
-				if self.plugins.packet(&mut self.ctx, player, &packet) == EventResult::Cancel {
-					return;
-				}
-				self.handle_packet(player, packet);
+				self.ctx.handle_packet(player, packet);
 			}
 		}
 	}
@@ -187,7 +278,7 @@ impl Game {
 	fn join(&mut self, handle: ConnectionHandle, profile: crate::network::login::GameProfile) {
 		let name = profile.name.clone();
 		let mut pre_join = PlayerPreJoin::new(profile, self.ctx.config.default_gamemode);
-		self.plugins.player_pre_join(&mut self.ctx, &mut pre_join);
+		self.ctx.fire(&mut pre_join);
 
 		let Some(instance) = pre_join.instance.and_then(|id| self.ctx.instances.get(id).map(|i| (id, i))) else {
 			warn!("No plugin selected a valid instance for player {name}, so the player is kicked");
@@ -209,7 +300,10 @@ impl Game {
 		match join::place_new_player(&mut self.ctx, handle.clone(), pre_join.profile, spawn) {
 			Ok(player) => {
 				self.update_player_count();
-				self.plugins.player_join(&mut self.ctx, player);
+				self.ctx.fire(&mut PlayerJoin {
+					player,
+					instance: instance_id,
+				});
 			}
 			Err(e) => {
 				error!("Cannot place player {name} ({}) in the world: {e}", handle.id);
@@ -218,33 +312,27 @@ impl Game {
 		}
 	}
 
-	/// The default handling for PLAY packets. Add new packet handlers here.
-	fn handle_packet(&mut self, id: PlayerId, packet: Packet) {
-		let Some(player) = self.ctx.players.get_mut(id) else { return };
-		match packet {
-			Packet::ServerboundKeepAlive(p) => {
-				if matches!(player.keep_alive.pending, Some((pending, _)) if pending == p.keep_alive_id) {
-					player.keep_alive.pending = None;
-				}
-			}
-			Packet::ConfirmTeleport(p) => {
-				if player.pending_teleport == Some(p.teleport_id.0) {
-					player.pending_teleport = None;
-				}
-			}
-			Packet::SetPlayerPosition(p) => handle_move(player, Some(Vec3::new(p.x, p.y, p.z)), None, p.flags.on_ground()),
-			Packet::SetPlayerPositionRotation(p) => handle_move(player, Some(Vec3::new(p.x, p.y, p.z)), Some((p.yaw, p.pitch)), p.flags.on_ground()),
-			Packet::SetPlayerRotation(p) => handle_move(player, None, Some((p.yaw, p.pitch)), p.flags.on_ground()),
-			Packet::SetPlayerMovementFlags(p) => handle_move(player, None, None, p.flags.on_ground()),
-			Packet::ClientTickEnd(_) => {}
-			other => debug!("Unhandled packet from {}: {other:?}", player.name),
-		}
-	}
-
+	/// One tick: keep-alive, the scheduler, `ServerTick`, then `InstanceTick` for each instance.
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
 		self.keep_alive();
-		self.plugins.tick(&mut self.ctx);
+
+		let ctx = &mut self.ctx;
+		ctx.run_scheduler();
+		let tick = ctx.tick;
+		ctx.fire(&mut ServerTick {
+			tick,
+		});
+		if ctx.events.has_listeners::<InstanceTick>() {
+			let instances: Vec<InstanceId> = ctx.instances.iter().map(|(id, _)| id).collect();
+			for instance in instances {
+				ctx.fire(&mut InstanceTick {
+					instance,
+					tick,
+				});
+			}
+		}
+		ctx.apply_commands();
 	}
 
 	fn keep_alive(&mut self) {
@@ -271,35 +359,10 @@ impl Game {
 	}
 }
 
-/// Apply a movement packet. Like vanilla, ignore movement until the client confirms the last
-/// teleport, and kick the player for values that are not valid.
-///
-/// TODO(plan milestone 4): chunk loading when the player moves to a new chunk.
-fn handle_move(player: &mut crate::player::Player, position: Option<Vec3>, rotation: Option<(f32, f32)>, on_ground: bool) {
-	if player.pending_teleport.is_some() {
-		return;
-	}
-	if let Some(pos) = position {
-		if !pos.is_finite() || pos.x.abs() > MAX_COORDINATE || pos.z.abs() > MAX_COORDINATE {
-			player.kick("Invalid move player packet received");
-			return;
-		}
-		player.position = pos;
-	}
-	if let Some((yaw, pitch)) = rotation {
-		if !yaw.is_finite() || !pitch.is_finite() {
-			player.kick("Invalid move player packet received");
-			return;
-		}
-		player.yaw = yaw % 360.0;
-		player.pitch = pitch.clamp(-90.0, 90.0);
-	}
-	player.on_ground = on_ground;
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::event::{Cancellable, Priority};
 	use crate::instance::Instance;
 	use crate::instance::dimension::DimensionType;
 	use crate::instance::generator::{FlatGenerator, FlatLayer};
@@ -308,6 +371,9 @@ mod tests {
 	use crate::network::login::GameProfile;
 	use crate::player::gamemode::GameMode;
 	use sandstone::protocol::game::world::block_states::STONE;
+	use sandstone::protocol::packets::packet_parts::PlayerPositionFlags;
+	use sandstone::protocol::packets::{ConfirmTeleportPacket, SetPlayerPositionPacket, SetPlayerRotationPacket};
+	use sandstone::protocol_types::datatypes::var_types::VarInt;
 
 	fn flat(dimension_type: DimensionType) -> Instance {
 		Instance::new(dimension_type, FlatGenerator::new(&dimension_type, &[FlatLayer::new(STONE, 4)], "minecraft:plains"))
@@ -434,5 +500,105 @@ mod tests {
 		ctx.transfer(player, a, Vec3::default());
 		ctx.apply_commands();
 		assert!(packets(&mut rx).is_empty());
+	}
+
+	/// Confirm the teleport of the join, so that the server accepts movement.
+	fn ready(ctx: &mut GameContext, player: PlayerId, rx: &mut mpsc::UnboundedReceiver<Outbound>) {
+		let id = ctx.players.get(player).unwrap().pending_teleport.unwrap();
+		ctx.handle_packet(player, Packet::ConfirmTeleport(ConfirmTeleportPacket::new(VarInt(id), 0.0, 0.0, 0.0, 0.0, 0.0)));
+		assert_eq!(ctx.players.get(player).unwrap().pending_teleport, None);
+		packets(rx);
+	}
+
+	fn walk(ctx: &mut GameContext, player: PlayerId, x: f64, z: f64) {
+		ctx.handle_packet(player, Packet::SetPlayerPosition(SetPlayerPositionPacket::new(x, -60.0, z, PlayerPositionFlags::default())));
+	}
+
+	#[test]
+	fn move_updates_the_player() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.events.on(|_, e: &mut PlayerMove| {
+			assert!(e.position_changed());
+			assert_eq!(e.from.position, Vec3::new(0.5, -60.0, 0.5));
+		});
+
+		walk(&mut ctx, player, 3.0, 4.0);
+		assert_eq!(ctx.players.get(player).unwrap().position, Vec3::new(3.0, -60.0, 4.0));
+		assert!(packets(&mut rx).is_empty());
+	}
+
+	#[test]
+	fn cancelled_move_puts_the_player_back() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.events.on(|_, e: &mut PlayerMove| {
+			if e.to.position.x > 10.0 {
+				e.cancel();
+			}
+		});
+
+		walk(&mut ctx, player, 20.0, 0.5);
+		let p = ctx.players.get(player).unwrap();
+		assert_eq!(p.position, Vec3::new(0.5, -60.0, 0.5));
+		let sent = packets(&mut rx);
+		assert!(matches!(&sent[..], [Packet::SyncPlayerPosition(p)] if p.x == 0.5 && p.z == 0.5));
+
+		// The server ignores movement until the client confirms the teleport.
+		walk(&mut ctx, player, 5.0, 0.5);
+		assert_eq!(ctx.players.get(player).unwrap().position.x, 0.5);
+		ready(&mut ctx, player, &mut rx);
+		walk(&mut ctx, player, 5.0, 0.5);
+		assert_eq!(ctx.players.get(player).unwrap().position.x, 5.0);
+	}
+
+	#[test]
+	fn changed_move_target_teleports() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.events.on(|_, e: &mut PlayerMove| e.to.position.y = 100.0);
+
+		walk(&mut ctx, player, 2.0, 2.0);
+		assert_eq!(ctx.players.get(player).unwrap().position, Vec3::new(2.0, 100.0, 2.0));
+		let sent = packets(&mut rx);
+		assert!(matches!(&sent[..], [Packet::SyncPlayerPosition(p)] if p.y == 100.0));
+	}
+
+	#[test]
+	fn rotation_only_move_keeps_the_position() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.events.on(|_, e: &mut PlayerMove| assert!(!e.position_changed()));
+
+		ctx.handle_packet(player, Packet::SetPlayerRotation(SetPlayerRotationPacket::new(400.0, 120.0, PlayerPositionFlags::default())));
+		let p = ctx.players.get(player).unwrap();
+		assert_eq!((p.yaw, p.pitch), (40.0, 90.0));
+		assert_eq!(p.position, Vec3::new(0.5, -60.0, 0.5));
+	}
+
+	#[test]
+	fn cancelled_packet_is_not_handled() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		ctx.events.listen::<PacketIn>().priority(Priority::LOW).instance(a).handle(|_, e| {
+			if matches!(e.packet, Packet::SetPlayerPosition(_)) {
+				e.cancel();
+			}
+		});
+		ctx.events.on(|_, _: &mut PlayerMove| panic!("the packet was cancelled"));
+
+		walk(&mut ctx, player, 3.0, 3.0);
+		assert_eq!(ctx.players.get(player).unwrap().position.x, 0.5);
+	}
+
+	#[test]
+	fn player_filter_gets_only_its_player() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		let other = PlayerId::default();
+		ctx.events.listen::<PlayerMove>().player(other).handle(|_, e| e.cancel());
+
+		walk(&mut ctx, player, 3.0, 3.0);
+		assert_eq!(ctx.players.get(player).unwrap().position.x, 3.0);
 	}
 }
