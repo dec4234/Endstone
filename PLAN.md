@@ -37,6 +37,7 @@ Files:
 | `src/server.rs` | `Server` and `ServerBuilder`. Accept loop and Ctrl+C. |
 | `src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
 | `src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
+| `src/network/login.rs` | Login and configuration: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
 | `src/game/mod.rs` | `Game` tick loop, `GameContext`, packet dispatch, keep-alive. |
 | `src/game/player.rs` | `Player` state. |
 | `src/plugin.rs` | `Plugin` trait, `EventResult`, example `LoggingPlugin`. |
@@ -55,7 +56,7 @@ client can join a superflat world, and the client stays connected (keep-alive wo
 
 Done when: CI passes and the status test passes.
 
-## Step 2: Player identity and login control
+## Step 2: Player identity and login control (done)
 
 The sandstone `DefaultServerLoginHandler` does not return the player's name or UUID, and it
 sends a random UUID in Login Success.
@@ -164,8 +165,13 @@ large project. Do them one at a time.
 
 Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when possible:
 
-- `ServerLoginHandler::handle_login` does not return the player profile (step 2).
-- Login Success uses a random UUID (step 2).
+- `ServerLoginHandler::handle_login` does not return the player profile, and it has no hook to
+  refuse a player before Login Success. Endstone has its own copy in `src/network/login.rs`. An
+  upstream fix (for example, split `handle_login` into login, configuration and play-entry parts)
+  would remove the copy.
+- Login Success in `DefaultServerLoginHandler` uses a random UUID.
+- `LoginSuccessPacket` has a `session_id` field that is not in the protocol.
+- `mojang_api` types (such as `HasJoinedResponse`) are not re-exported from sandstone.
 - `receive_packet` is not cancel safe (Endstone uses `try_receive_packet` to avoid this).
 - sNBT and Anvil format are not available yet (step 5).
 - `CraftConnection` cannot split into read and write halves. A split would let reads and writes

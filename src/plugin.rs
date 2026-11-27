@@ -1,6 +1,7 @@
 //! The plugin API. A plugin gets game events and can change the game through `GameContext`.
 
 use crate::game::GameContext;
+use crate::game::player::Player;
 use crate::network::ConnectionId;
 use log::info;
 use sandstone::protocol::packets::Packet;
@@ -23,7 +24,8 @@ pub trait Plugin: Send {
 
 	fn on_player_join(&mut self, _ctx: &mut GameContext, _player: ConnectionId) {}
 
-	fn on_player_leave(&mut self, _ctx: &mut GameContext, _player: ConnectionId) {}
+	/// The player is already removed from `ctx.players`, so it is given here.
+	fn on_player_leave(&mut self, _ctx: &mut GameContext, _id: ConnectionId, _player: &Player) {}
 
 	/// Called for every PLAY packet before the game handles it.
 	fn on_packet(&mut self, _ctx: &mut GameContext, _player: ConnectionId, _packet: &Packet) -> EventResult {
@@ -40,10 +42,12 @@ impl Plugin for LoggingPlugin {
 	}
 
 	fn on_player_join(&mut self, ctx: &mut GameContext, player: ConnectionId) {
-		info!("Player {player} joined ({} online)", ctx.players.len());
+		if let Some(p) = ctx.players.get(&player) {
+			info!("Player {} ({}) joined on connection {player} ({} online)", p.name, p.uuid, ctx.players.len());
+		}
 	}
 
-	fn on_player_leave(&mut self, ctx: &mut GameContext, player: ConnectionId) {
-		info!("Player {player} left ({} online)", ctx.players.len());
+	fn on_player_leave(&mut self, ctx: &mut GameContext, id: ConnectionId, player: &Player) {
+		info!("Player {} ({}) left connection {id} ({} online)", player.name, player.uuid, ctx.players.len());
 	}
 }

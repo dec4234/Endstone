@@ -69,20 +69,20 @@ impl Game {
 
 	fn handle_inbound(&mut self, msg: Inbound) {
 		match msg {
-			Inbound::Joined { handle } => {
+			Inbound::Joined { handle, profile } => {
 				let id = handle.id;
 				send_spawn_chunks(&handle, self.ctx.world.as_ref(), self.ctx.config.view_distance);
-				self.ctx.players.insert(id, Player::new(handle));
+				self.ctx.players.insert(id, Player::new(handle, profile));
 				self.update_player_count();
 				for plugin in &mut self.plugins {
 					plugin.on_player_join(&mut self.ctx, id);
 				}
 			}
 			Inbound::Left { id } => {
-				if self.ctx.players.remove(&id).is_some() {
+				if let Some(player) = self.ctx.players.remove(&id) {
 					self.update_player_count();
 					for plugin in &mut self.plugins {
-						plugin.on_player_leave(&mut self.ctx, id);
+						plugin.on_player_leave(&mut self.ctx, id, &player);
 					}
 				}
 			}
@@ -125,8 +125,8 @@ impl Game {
 			let ka = &mut player.keep_alive;
 			if let Some((_, sent)) = ka.pending {
 				if now - sent > KEEP_ALIVE_TIMEOUT {
-					warn!("Player {id} timed out");
-					player.connection.disconnect();
+					warn!("Player {} ({id}) timed out", player.name);
+					player.kick("Timed out");
 				}
 			} else if now - ka.last_sent >= KEEP_ALIVE_INTERVAL {
 				let ka_id = ka.next_id;

@@ -7,7 +7,6 @@ use crate::network::connection::{SharedState, handle_connection};
 use crate::plugin::Plugin;
 use log::{info, warn};
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -42,7 +41,7 @@ impl Server {
 		let listener = TcpListener::bind(&self.config.bind_address).await?;
 		info!("Endstone listening on {}", self.config.bind_address);
 
-		let shared = Arc::new(SharedState { config: self.config.clone(), online_players: AtomicUsize::new(0) });
+		let shared = Arc::new(SharedState::new(self.config.clone()));
 		let (game_tx, game_rx) = mpsc::unbounded_channel();
 
 		let game = Game::new(self.config, shared.clone(), self.plugins);

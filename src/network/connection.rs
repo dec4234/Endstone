@@ -1,27 +1,38 @@
 //! The task for one client connection: handshake, status or login, then the PLAY packet loop.
 
 use crate::config::ServerConfig;
+use crate::network::login::{LoginResult, login};
 use crate::network::{ConnectionHandle, ConnectionId, Inbound, Outbound};
 use log::{debug, info};
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_handler_impl::{DefaultServerHandshakeHandler, DefaultServerPingHandler, DefaultServerStatusHandler};
-use sandstone::network::server::server_handler_trait::{ServerHandshakeHandler, ServerLoginHandler, ServerStatusHandler};
-use sandstone::network::server::server_login_impl::DefaultServerLoginHandler;
+use sandstone::network::server::server_handler_trait::{ServerHandshakeHandler, ServerStatusHandler};
 use sandstone::protocol::packets::StatusResponsePacket;
 use sandstone::protocol::packets::packet_definer::{PacketDirection, PacketState};
 use sandstone::protocol::packets::packet_parts::status::StatusResponseSpec;
 use sandstone::protocol_types::protocol_verison::ProtocolVerison;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 /// Data that all connection tasks share.
 pub struct SharedState {
 	pub config: ServerConfig,
 	/// The number of players in the PLAY state. The server list shows this number.
 	pub online_players: AtomicUsize,
+	/// The UUIDs of all players that passed the login checks and are still connected. The login
+	/// uses it to refuse duplicate logins and to enforce `max_players`.
+	pub sessions: Mutex<HashSet<Uuid>>,
+}
+
+impl SharedState {
+	pub fn new(config: ServerConfig) -> Self {
+		Self { config, online_players: AtomicUsize::new(0), sessions: Mutex::new(HashSet::new()) }
+	}
 }
 
 pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<SharedState>, game_tx: mpsc::UnboundedSender<Inbound>) -> Result<(), NetworkError> {
@@ -39,21 +50,18 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 		};
 	}
 
-	// TODO(plan step 2): replace with an Endstone login handler that returns the player's name,
-	// UUID and skin, and that checks max_players, bans and the whitelist.
-	let login = DefaultServerLoginHandler {
-		should_authenticate_with_mojang: shared.config.online_mode,
-		compression_threshold: shared.config.compression_threshold,
-		server_brand: "endstone".to_string(),
-		max_players: shared.config.max_players,
-		view_distance: shared.config.view_distance,
-		simulation_distance: shared.config.simulation_distance,
+	// The guard keeps the player's session until this function returns.
+	let (profile, _guard) = match login(&mut conn, id, &shared).await? {
+		LoginResult::Accepted { profile, guard } => (profile, guard),
+		LoginResult::Refused => {
+			conn.close().await;
+			return Ok(());
+		}
 	};
-	login.handle_login(&mut conn).await?;
-	info!("Connection {id} ({}) joined", conn.socket_addr);
+	info!("Connection {id} ({}) logged in as {} ({})", conn.socket_addr, profile.name, profile.uuid);
 
 	let (out_tx, out_rx) = mpsc::unbounded_channel();
-	if game_tx.send(Inbound::Joined { handle: ConnectionHandle::new(id, out_tx) }).is_err() {
+	if game_tx.send(Inbound::Joined { handle: ConnectionHandle::new(id, out_tx), profile }).is_err() {
 		conn.close().await;
 		return Ok(());
 	}

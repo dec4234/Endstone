@@ -2,7 +2,9 @@
 //! only through channels. The game loop never touches a socket.
 
 pub mod connection;
+pub mod login;
 
+use crate::network::login::GameProfile;
 use sandstone::protocol::packets::Packet;
 use std::fmt::{Display, Formatter};
 use tokio::sync::mpsc;
@@ -29,7 +31,7 @@ pub enum Outbound {
 #[derive(Debug)]
 pub enum Inbound {
 	/// A client finished login and is now in the PLAY state.
-	Joined { handle: ConnectionHandle },
+	Joined { handle: ConnectionHandle, profile: GameProfile },
 	/// A client sent a packet in the PLAY state.
 	Packet { id: ConnectionId, packet: Packet },
 	/// The connection closed.

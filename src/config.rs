@@ -22,6 +22,13 @@ pub struct ServerConfig {
 	pub tps: u32,
 	/// One of: error, warn, info, debug, trace.
 	pub log_level: String,
+	/// If true, only the players in `whitelist` can join.
+	pub whitelist_enabled: bool,
+	/// Player names or UUIDs that can join when `whitelist_enabled` is true.
+	pub whitelist: Vec<String>,
+	/// Player names or UUIDs that cannot join.
+	/// TODO(plan step 8): move bans and the whitelist to data files that commands can change.
+	pub banned_players: Vec<String>,
 }
 
 impl Default for ServerConfig {
@@ -36,6 +43,9 @@ impl Default for ServerConfig {
 			simulation_distance: 10,
 			tps: 20,
 			log_level: "info".to_string(),
+			whitelist_enabled: false,
+			whitelist: Vec::new(),
+			banned_players: Vec::new(),
 		}
 	}
 }
@@ -51,6 +61,11 @@ impl ServerConfig {
 			std::fs::write(path, toml::to_string_pretty(&config)?)?;
 			Ok(config)
 		}
+	}
+
+	/// True if `entries` has the player's name (case is ignored) or UUID.
+	pub fn list_contains(entries: &[String], name: &str, uuid: &uuid::Uuid) -> bool {
+		entries.iter().any(|e| e.eq_ignore_ascii_case(name) || uuid::Uuid::parse_str(e).is_ok_and(|u| u == *uuid))
 	}
 
 	pub fn log_level(&self) -> LevelFilter {
