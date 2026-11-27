@@ -55,11 +55,12 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 	}
 
 	// The guard keeps the player's session until this function returns.
-	let (profile, _guard) = match login(&mut conn, id, &shared).await? {
+	let (profile, _guard, client_information) = match login(&mut conn, id, &shared).await? {
 		LoginResult::Accepted {
 			profile,
 			guard,
-		} => (profile, guard),
+			client_information,
+		} => (profile, guard, client_information),
 		LoginResult::Refused => {
 			conn.close().await;
 			return Ok(());
@@ -77,6 +78,12 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 	{
 		conn.close().await;
 		return Ok(());
+	}
+	if let Some(packet) = client_information {
+		let _ = game_tx.send(Inbound::Packet {
+			id,
+			packet: *packet,
+		});
 	}
 
 	let result = play_loop(&mut conn, id, &game_tx, out_rx).await;

@@ -136,18 +136,22 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/lib.rs` | The core library and its public re-exports. |
 | `endstone/src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. |
 | `endstone/src/server.rs` | `Server` and `ServerBuilder` (plugins). Accept loop, the console reader (stdin thread), Ctrl+C, `/stop` and graceful shutdown. |
-| `endstone/src/attachment.rs` | `Attachments` (type map) and the `attach`/`get`/`get_mut`/`detach` methods on `Player` and `Instance`. |
+| `endstone/src/attachment.rs` | `Attachments` (type map) and the `attach`/`get`/`get_mut`/`detach` methods on `Player`, `Instance` and `Entity`. |
+| `endstone/src/entity/mod.rs` | `Entity`, `EntityId`, `EntityRef` (a player or an entity), `EntityType` (the generated registry), `Entities` (`ctx.entities`), `EntityBehavior`, `Equipment`, `Animation`, `SpatialGrid`, and `Tracked` (the sync state that players and entities share). |
+| `endstone/src/entity/meta.rs` | `Metadata` (values and changed indexes), `EntityFlag`, `Pose`, the base metadata indexes. |
+| `endstone/src/entity/track.rs` | The packets of the sync pass: Spawn Entity with metadata and equipment, movement deltas (1/4096 block, no drift), Entity Position Sync, head rotation, velocity, animations, swings. |
 | `endstone/src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
 | `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
 | `endstone/src/network/login.rs` | LOGIN and CONFIGURATION: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
 | `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext` (`events`, `scheduler`, `resources`, `placement_rules`, `saved_attachments`), the command queue (`transfer`), packet dispatch, `PlayerMove`, keep-alive. Player data load before `PlayerPreJoin` and save at leave. The shutdown: disable plugins, `save_all`, kick, wait for the saves. |
 | `endstone/src/game/save.rs` | `ctx.save_instance`, `ctx.save_players`, `ctx.save_all`, `ctx.set_player_store`, the autosave, `InstanceSave`/`InstanceSaved`. Copies on the game thread, writes on `spawn_blocking` (one job at a time for each instance), pending copies for loads during a save. |
 | `endstone/src/game/block.rs` | Block break (`BlockBreak`) and place (`BlockPlace`) by players, reach checks, block change acknowledgements, `update_neighbors`. The end-of-tick passes: block sync, chunk view and chunk send, chunk unload. |
+| `endstone/src/game/entity.rs` | `spawn_entity`, `remove_entity`, `transfer_entity`, `mount`, `dismount`, the protocol entity ID allocator, the behavior ticks, Player Info (join, leave, game mode, latency, list name), the entity packets from clients (Interact, Attack, Punch, Player Command, Player Input, Client Information), and the end-of-tick sync pass (visibility, spawn, remove, updates, `EntityEnterView`/`EntityLeaveView`). The milestone 5 benchmark test. |
 | `endstone/src/game/join.rs` | Puts a new player in its instance. `transfer`: Respawn for a new dimension type, or chunks, teleport and unload for the same type. |
-| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `Vec3`, `Location`, `Hand`. The held slot and the hotbar items (creative mode only until milestone 6). |
+| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `Vec3`, `Location`, `Hand`. The held slot and the hotbar items (creative mode only until milestone 6). The entity state of the player: metadata (sneak, sprint, skin parts), hand equipment, the visible and hidden players and entities, latency, list name. |
 | `endstone/src/player/gamemode.rs` | `GameMode`. |
 | `endstone/src/player/store.rs` | `PlayerStore` trait, `SavedPlayer`, `SavedAttachment` and `SavedAttachments` (the attachment types that the store saves). |
-| `endstone/src/instance/mod.rs` | `Instance`, `InstanceId`, `Instances` (`SlotMap`, `by_name`), `SpawnPoint`, `SavePolicy`. Loaded chunks, `load_chunk` (pending saves first, then the loader, then the generator), `get_block`, `set_block`, block change packets, unload of unused chunks into a save batch. |
+| `endstone/src/instance/mod.rs` | `Instance` (with its `entity_grid`), `InstanceId`, `Instances` (`SlotMap`, `by_name`), `SpawnPoint`, `SavePolicy`. Loaded chunks, `load_chunk` (pending saves first, then the loader, then the generator), `get_block`, `set_block`, block change packets, unload of unused chunks into a save batch. |
 | `endstone/src/instance/chunk.rs` | `ChunkPos`, `Chunk` and `Section` (the block model), changed-block tracking, the save flag, chunk packet data (to and from), full sky light. |
 | `endstone/src/instance/block.rs` | `BlockPos`, faces, block state lookup (name, properties, `with_property`), item names and `block_for_item`. |
 | `endstone/src/instance/view.rs` | `ChunkView` and `ChunkTracker`: the chunks of each client, and the vanilla chunk send speed (Chunk Batch Received). |
@@ -156,7 +160,7 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
 | `endstone/src/instance/generator.rs` | `ChunkGenerator` trait (fills a `Chunk`), `FlatGenerator`, `VoidGenerator`. |
 | `endstone/src/event/mod.rs` | `Event`, `Cancellable`, `EventBus` (`ctx.events`), `Priority`, `Filter`, `ListenerBuilder`, `GameContext::fire`. |
-| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `InstanceSave`, `InstanceSaved`, `AsyncComplete<T>`. |
+| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `InstanceSave`, `InstanceSaved`, `AsyncComplete<T>`, `EntityEnterView`, `EntityLeaveView`, `PlayerInteractEntity`, `PlayerAttackEntity`, `PlayerSwing`, `PlayerToggleSneak`, `PlayerToggleSprint`. |
 | `endstone/src/command/mod.rs` | `Commands` (`ctx.commands`): the command tree, `literal`/`argument` builder, permissions, parse, suggestions, the Commands packet for each player, `execute_command`, `set_permission_level`. |
 | `endstone/src/command/argument.rs` | `ArgumentType` (bool, integer, float, word, quoted, greedy, player, position, enum): read, client parser, default suggestions. |
 | `endstone/src/command/builtin.rs` | The engine commands: `/list`, `/kick`, `/stop`. |
@@ -173,6 +177,8 @@ Game loop (one thread now; one thread for each instance later)
 | `examples/two_instances.rs` | Milestone 1 and 3 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. `/go` uses an enum argument with server suggestions. |
 | `examples/spawn_protection.rs` | Milestone 2 test: cancels moves out of a 16-block area. Also a MONITOR listener, a player-filtered chat listener and `run_later`. |
 | `examples/blocks.rs` | Milestone 4 test: a protected square (cancelled break and place), a log placement rule, `/chunks`. |
+| `examples/entities.rs` | Milestone 5 test: a zombie with a behavior (walks in a circle, glows on right-click, critical hit particles on hit), a named armor stand, a chicken on a pig, `/spawn <type>`, `/ride`, `/dismount` (and sneak), `/hide`, `/show`, `/entities`. |
+| `examples/walker_bot.rs` | A headless offline test client (sandstone): joins, walks in a circle, sneaks and punches, and logs the players that it sees and their movement packets. |
 | `examples/status_ping.rs` | Pings a server and prints the status. |
 
 ## Done work
@@ -239,6 +245,38 @@ Game loop (one thread now; one thread for each instance later)
   autosave of 1024 changed chunks takes less than 50 ms of the tick. Open: a `Never` instance keeps
   its changed chunks in memory (they do not unload); light and heightmaps are not saved (vanilla
   calculates them); block entities are not in the Endstone block model.
+
+- **Milestone 5: Entities and visibility.** Done 2026-11-27. One `Entity` struct with private
+  fields and setters, `EntityBehavior` (tick, interact, attack), `Attachments` on entities. All
+  entities are in one `ctx.entities` `SlotMap` (not one map for each instance, as "Design without
+  ECS" said), so an `EntityId` stays the same when an entity moves to another instance; each
+  instance has a `SpatialGrid` with one bucket for each chunk (players and entities). One protocol
+  entity ID allocator for players and entities (IDs are never used again). An `EntityRef` is a
+  player or an entity, so visibility, passengers and events treat both the same. The sync pass
+  at the end of the tick: each player sees the targets in the same instance whose chunk the client
+  has and that are at most `min(target view distance, server view distance)` chunks away, and that
+  it did not `hide`. New targets get Spawn Entity, metadata and equipment in a bundle, then the
+  passengers; old targets get Remove Entities; the others get only their changes (movement deltas
+  in 1/4096 block with no drift, Entity Position Sync for far moves and teleports, head rotation,
+  velocity, metadata, equipment, animations, swings, passengers). `EntityEnterView` and
+  `EntityLeaveView`. Player Info Update at join (all players to the new player, the new player to
+  all), game mode, latency (from keep-alive) and list name changes, Player Info Remove and
+  Remove Entities at once at leave. Sneak (Player Input), sprint (Player Command), swing (Punch),
+  skin parts (Client Information, also the one from CONFIGURATION), hand items as equipment.
+  `PlayerInteractEntity`, `PlayerAttackEntity` (cancelable; reach checked), `mount`/`dismount`.
+  Benchmark (unit test `benchmark_1000_entities_20_viewers`): 1000 entities that move and turn
+  each tick, 20 viewers, 40 000 packets each tick. Release build: average 9.5 ms, slowest 17 ms of
+  game thread time for each tick, so 20 TPS holds. A debug build needs about 50 ms. The main cost
+  is the copy of each `Packet` (600 bytes) into the channels; if it becomes a problem, make the
+  large packet variants smaller in sandstone or send shared packets (`Arc`), before any ECS.
+  Tested with a real 26.3 client and the `walker_bot` client (`entities` example): each sees the
+  other join, move, turn, sneak, sprint and swing; the bot left and the client removed it and its
+  player list entry; the real client saw the zombie walk with its helmet and sword, the armor
+  stand name, the chicken on the pig, rode the pig with `/ride`, `/hide` and `/show` worked, and a
+  right-click and a hit on a villager gave the events. No warnings in the client log. Open: the
+  core does not move passengers with their vehicle and has no vehicle controls; entities are not
+  saved; no physics or collision for entities; the entity equipment uses item IDs only (milestone
+  6).
 
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
@@ -348,7 +386,7 @@ chunks unload, then stops the server. After a restart, all block changes, the pl
 and the game mode are the same. An autosave does not make a tick longer than 50 ms. An instance
 with `SavePolicy::Never` writes no files.
 
-## Milestone 5: Entities and visibility
+## Milestone 5: Entities and visibility (done; see "Done work")
 
 1. Add the `Entity` struct, the entity ID allocator, `EntityBehavior`, the spatial grid and
    dirty-flag sync, as in "Design without ECS".
@@ -470,6 +508,14 @@ Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when pos
 - `CraftConnection` cannot split into read and write halves. A split would let reads and writes
   run in separate tasks.
 - A data generator from the vanilla data reports (see "Version update process").
+- Done locally (not on GitHub yet): `ENTITY_TYPES` in `block_state_table.rs` (the data collector
+  writes it from `registries.json`), and the missing `action` field of `PlayerCommandPacket`
+  (the client sends entity ID, action, jump boost).
+- `EntityMetadataValue` type IDs: the wiki (26.3) gives Humanoid Arm the type ID 42, but sandstone
+  has 38, so some types between them are missing. Endstone does not send the types after 33.
+- `Packet` is 600 bytes, so each queued packet is a large copy (see the milestone 5 benchmark).
+- The `TeleportEntity` packet is "Entity Position Sync" (`entity_position_sync`, 0x23) on the wiki.
+  The name is confusing.
 
 To use a local sandstone copy while you change it, add this to `Cargo.toml`:
 

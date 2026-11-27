@@ -1,12 +1,14 @@
 //! The game loop. It owns all game state and runs at a fixed tick rate.
 
 mod block;
+pub(crate) mod entity;
 pub(crate) mod join;
 mod save;
 
 use crate::attachment::Attachments;
 use crate::command::{CommandSender, Commands};
 use crate::config::ServerConfig;
+use crate::entity::Entities;
 use crate::event::{Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
 use crate::instance::placement::PlacementRules;
 use crate::instance::{InstanceId, Instances};
@@ -14,7 +16,7 @@ use crate::network::connection::SharedState;
 use crate::network::{ConnectionHandle, Inbound};
 use crate::player::gamemode::GameMode;
 use crate::player::store::SavedAttachments;
-use crate::player::{Location, PlayerId, PlayerSpawn, Players, Vec3};
+use crate::player::{Hand, Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
 use crate::scheduler::Scheduler;
 use crate::text::Text;
@@ -52,6 +54,8 @@ pub struct GameContext {
 	pub config: ServerConfig,
 	pub players: Players,
 	pub instances: Instances,
+	/// All entities (not players). Add one with `ctx.spawn_entity`.
+	pub entities: Entities,
 	/// The listeners. Add listeners with `ctx.events.on` and fire events with `ctx.fire`.
 	pub events: EventBus,
 	pub scheduler: Scheduler,
@@ -65,6 +69,8 @@ pub struct GameContext {
 	pub saved_attachments: SavedAttachments,
 	pub tick: u64,
 	queue: Vec<GameCommand>,
+	/// The last protocol entity ID.
+	next_network_id: i32,
 	saves: save::Saves,
 	pub(crate) stop_requested: bool,
 }
@@ -75,6 +81,7 @@ impl GameContext {
 			config,
 			players: Players::default(),
 			instances: Instances::new(),
+			entities: Entities::default(),
 			events: EventBus::new(),
 			scheduler: Scheduler::new(),
 			commands: {
@@ -87,6 +94,7 @@ impl GameContext {
 			saved_attachments: SavedAttachments::new(),
 			tick: 0,
 			queue: Vec::new(),
+			next_network_id: 0,
 			saves: save::Saves::default(),
 			stop_requested: false,
 		}
@@ -150,8 +158,11 @@ impl GameContext {
 		let Some(player) = self.players.get_mut(id) else { return };
 		match event.packet {
 			Packet::ServerboundKeepAlive(p) => {
-				if matches!(player.keep_alive.pending, Some((pending, _)) if pending == p.keep_alive_id) {
+				if let Some((pending, sent)) = player.keep_alive.pending
+					&& pending == p.keep_alive_id
+				{
 					player.keep_alive.pending = None;
+					player.set_latency(sent.elapsed().as_millis().min(i32::MAX as u128) as i32);
 				}
 			}
 			Packet::ConfirmTeleport(p) => {
@@ -199,6 +210,18 @@ impl GameContext {
 					let item = p.clicked_item.item_id.filter(|_| p.clicked_item.item_count.0 > 0).map(|id| id.0);
 					player.set_inventory_slot(p.slot, item);
 				}
+			}
+			Packet::Interact(p) => {
+				let offset = Vec3::new(p.target_offset.x, p.target_offset.y, p.target_offset.z);
+				self.handle_interact(id, instance, p.entity_id.0, p.hand, offset, p.sneak_key_pressed);
+			}
+			Packet::Attack(p) => self.handle_attack(id, instance, p.entity_id.0),
+			Packet::Punch(_) => self.handle_swing(id, instance, Hand::Main),
+			Packet::PlayerCommand(p) => self.handle_player_command(id, instance, p.action),
+			Packet::PlayerInput(p) => self.handle_player_input(id, instance, p.flags),
+			Packet::ClientInformationPlay(p) => {
+				let parts = (0..8).filter(|i| p.displayed_skin_parts.flags.get_bit(*i)).fold(0u8, |acc, i| acc | (1 << i));
+				player.metadata_mut().set(crate::entity::meta::index::SKIN_PARTS, crate::entity::meta::MetadataValue::Byte(parts));
 			}
 			Packet::AcknowledgeMessage(_) | Packet::PlayerSession(_) => {}
 			Packet::ClientTickEnd(_) => {}
@@ -364,8 +387,9 @@ impl Game {
 				id,
 			} => {
 				let Some(player_id) = self.ctx.players.by_connection(id) else { return };
-				if let Some(player) = self.ctx.players.remove(player_id) {
+				if let Some(mut player) = self.ctx.players.remove(player_id) {
 					self.update_player_count();
+					self.ctx.player_left_entities(&mut player);
 					let mut leave = PlayerLeave {
 						player,
 					};
@@ -451,8 +475,9 @@ impl Game {
 		}
 	}
 
-	/// One tick: keep-alive, the scheduler, `ServerTick`, then `InstanceTick` for each instance.
-	/// At the end: the command queue, the commands, the block changes and the chunks.
+	/// One tick: keep-alive, the scheduler, `ServerTick`, `InstanceTick` for each instance, then
+	/// the entity behaviors. At the end: the command queue, the commands, the block changes, the
+	/// chunks and the entities (the sync pass needs the chunks that the clients have).
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
 		self.keep_alive();
@@ -472,10 +497,12 @@ impl Game {
 				});
 			}
 		}
+		ctx.tick_entities();
 		ctx.apply_commands();
 		ctx.sync_commands();
 		ctx.sync_blocks();
 		ctx.send_chunks();
+		ctx.sync_entities();
 		if tick.is_multiple_of(CHUNK_UNLOAD_INTERVAL) {
 			ctx.unload_unused_chunks();
 		}

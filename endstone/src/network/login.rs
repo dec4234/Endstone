@@ -20,7 +20,8 @@ use sandstone::protocol::game::info::registry::vanilla_registries::{VANILLA_TAGS
 use sandstone::protocol::packets::packet_definer::PacketState;
 use sandstone::protocol::packets::packet_parts::{ProtocolPropertyElement, ResourcePackEntry, Tag};
 use sandstone::protocol::packets::{
-	ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, FinishConfigurationPacket, LoginDisconnectPacket, LoginSuccessPacket, Packet, SetCompressionPacket, UpdateTagsPacket,
+	ClientInformationPlayPacket, ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, FinishConfigurationPacket, LoginDisconnectPacket, LoginSuccessPacket, Packet, SetCompressionPacket,
+	UpdateTagsPacket,
 };
 use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use sandstone::protocol::serialization::{McSerialize, McSerializer};
@@ -115,7 +116,12 @@ impl Drop for SessionGuard {
 /// The result of a login.
 pub enum LoginResult {
 	/// The player is in the PLAY state. Keep the guard until the connection closes.
-	Accepted { profile: GameProfile, guard: SessionGuard },
+	/// `client_information` is the Client Information of the CONFIGURATION state, as a PLAY packet.
+	Accepted {
+		profile: GameProfile,
+		guard: SessionGuard,
+		client_information: Option<Box<Packet>>,
+	},
 	/// The server sent a Login Disconnect packet. The log has the reason.
 	Refused,
 }
@@ -217,16 +223,19 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected login acknowledged packet, got {other:?}"))),
 	}
 
-	configure(conn).await?;
+	let client_information = configure(conn).await?;
 
 	Ok(LoginResult::Accepted {
 		profile,
 		guard,
+		client_information,
 	})
 }
 
-/// The CONFIGURATION state: brand, known packs, registries, tags.
-async fn configure(conn: &mut CraftConnection) -> Result<(), NetworkError> {
+/// The CONFIGURATION state: brand, known packs, registries, tags. Returns the Client Information
+/// of the client (skin parts, main hand) as the PLAY packet, so that the game loop can handle it
+/// like a later change.
+async fn configure(conn: &mut CraftConnection) -> Result<Option<Box<Packet>>, NetworkError> {
 	let mut serializer = McSerializer::new();
 	"endstone".to_string().mc_serialize(&mut serializer)?;
 	conn.send_packet(Packet::ClientboundPluginMessage(ClientboundPluginMessagePacket {
@@ -243,10 +252,24 @@ async fn configure(conn: &mut CraftConnection) -> Result<(), NetworkError> {
 	conn.send_packet(Packet::ClientboundKnownPacks(ClientboundKnownPacksPacket::new(PrefixedArray::new(vec![core_pack.clone()]))))
 		.await?;
 
+	let mut client_information = None;
 	let client_has_core_pack = loop {
 		match conn.receive_packet().await? {
 			// Optional packets that can come before the known packs.
-			Packet::ServerboundPluginMessage(..) | Packet::ClientInformation(..) => {}
+			Packet::ServerboundPluginMessage(..) => {}
+			Packet::ClientInformation(p) => {
+				client_information = Some(Box::new(Packet::ClientInformationPlay(ClientInformationPlayPacket::new(
+					p.locale,
+					p.view_distance,
+					p.chat_mode,
+					p.chat_colors,
+					p.displayed_skin_parts,
+					p.main_hand,
+					p.enable_text_filtering,
+					p.allow_server_listing,
+					p.particle_status,
+				))))
+			}
 			Packet::ServerboundKnownPacks(packet) => break packet.entries.slice().contains(&core_pack),
 			other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected serverbound known packs packet, got {other:?}"))),
 		}
@@ -314,7 +337,7 @@ async fn configure(conn: &mut CraftConnection) -> Result<(), NetworkError> {
 		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected acknowledge finish configuration packet, got {other:?}"))),
 	}
 	conn.change_state(PacketState::PLAY);
-	Ok(())
+	Ok(client_information)
 }
 
 #[cfg(test)]

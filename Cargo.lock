@@ -453,6 +453,7 @@ dependencies = [
  "sandstone",
  "simple_logger",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

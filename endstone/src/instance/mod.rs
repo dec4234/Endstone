@@ -18,6 +18,7 @@ pub mod placement;
 pub mod view;
 
 use crate::attachment::{Attachments, impl_attachments};
+use crate::entity::SpatialGrid;
 use crate::instance::block::{BlockPos, is_valid_state};
 use crate::instance::chunk::{Chunk, ChunkPos, full_light};
 use crate::instance::dimension::{DimensionKey, DimensionType};
@@ -115,6 +116,8 @@ pub struct Instance {
 	save_lock: Arc<tokio::sync::Mutex<()>>,
 	/// The light of every chunk. TODO(plan milestone 9): light for each chunk.
 	light: LightData,
+	/// The players and entities in this instance, by chunk. See `entity_grid()`.
+	pub(crate) entity_grid: SpatialGrid,
 	attachments: Attachments,
 }
 
@@ -144,6 +147,7 @@ impl Instance {
 			next_save: 0,
 			save_lock: Arc::new(tokio::sync::Mutex::new(())),
 			light: full_light(&dimension_type),
+			entity_grid: SpatialGrid::default(),
 			attachments: Attachments::new(),
 		}
 	}
@@ -209,6 +213,12 @@ impl Instance {
 	pub fn with_spawn(mut self, spawn: SpawnPoint) -> Self {
 		self.spawn = spawn;
 		self
+	}
+
+	/// The players and entities of this instance, by chunk, for queries near a position. It is
+	/// up to date at the end of each tick; a spawn adds the entity at once.
+	pub fn entity_grid(&self) -> &SpatialGrid {
+		&self.entity_grid
 	}
 
 	/// A loaded chunk.

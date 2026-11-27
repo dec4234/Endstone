@@ -4,6 +4,8 @@ pub mod gamemode;
 pub mod store;
 
 use crate::attachment::{Attachments, impl_attachments};
+use crate::entity::meta::{EntityFlag, MetadataValue, Pose, index};
+use crate::entity::{Animation, EntityRef, Equipment, EquipmentSlot, PLAYER_VIEW_DISTANCE, Tracked};
 use crate::instance::view::ChunkTracker;
 use crate::instance::{ChunkView, InstanceId};
 use crate::network::login::{GameProfile, ProfileProperty};
@@ -16,7 +18,7 @@ use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
 use sandstone::protocol::packets::{DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SyncPlayerPositionPacket, SystemChatMessagePacket};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -75,12 +77,10 @@ impl Location {
 pub struct Player {
 	pub id: PlayerId,
 	pub connection: ConnectionHandle,
-	pub entity_id: i32,
 	pub name: String,
 	/// The Mojang UUID in online mode, or the offline UUID in offline mode.
 	pub uuid: Uuid,
 	/// Profile properties from login. The `textures` property holds the skin.
-	#[allow(dead_code)] // TODO(plan milestone 5): send in Player Info Update.
 	pub properties: Vec<ProfileProperty>,
 
 	/// The instance that the player is in. Use `GameContext::transfer` to change it.
@@ -111,6 +111,18 @@ pub struct Player {
 	pub pending_teleport: Option<i32>,
 	next_teleport_id: i32,
 	pub keep_alive: KeepAliveState,
+	/// The time of the last keep-alive answer, in milliseconds.
+	latency: i32,
+	/// The name in the player list. `None` shows the player name.
+	list_name: Option<Text>,
+	/// The Player Info Update actions that changed (game mode, latency, display name).
+	pub(crate) info_changes: u8,
+	/// The state that the viewers of this player get.
+	pub(crate) tracked: Tracked,
+	/// The players and entities that the client has, with their protocol entity IDs.
+	pub(crate) visible: HashMap<EntityRef, i32>,
+	/// The players and entities that this player must not see.
+	hidden: HashSet<EntityRef>,
 	attachments: Attachments,
 }
 
@@ -118,10 +130,13 @@ impl_attachments!(Player);
 
 impl Player {
 	pub(crate) fn new(id: PlayerId, connection: ConnectionHandle, entity_id: i32, profile: GameProfile, spawn: &PlayerSpawn) -> Self {
+		let mut tracked = Tracked::new(PLAYER_VIEW_DISTANCE);
+		tracked.network_id = entity_id;
+		// Vanilla clients show all skin parts by default. Client Information changes it.
+		tracked.metadata.set(index::SKIN_PARTS, MetadataValue::Byte(0x7F));
 		Self {
 			id,
 			connection,
-			entity_id,
 			name: profile.name,
 			uuid: profile.uuid,
 			properties: profile.properties,
@@ -141,8 +156,124 @@ impl Player {
 			pending_teleport: None,
 			next_teleport_id: 1,
 			keep_alive: KeepAliveState::new(),
+			latency: 0,
+			list_name: None,
+			info_changes: 0,
+			tracked,
+			visible: HashMap::new(),
+			hidden: HashSet::new(),
 			attachments: Attachments::new(),
 		}
+	}
+
+	/// The entity ID of the protocol. Other players see this player with this ID.
+	pub fn entity_id(&self) -> i32 {
+		self.tracked.network_id
+	}
+
+	/// The metadata that other players see (flags, pose, skin parts).
+	pub fn metadata(&self) -> &crate::entity::meta::Metadata {
+		&self.tracked.metadata
+	}
+
+	/// Change the metadata. The player and the viewers get the changed values at the end of the
+	/// tick.
+	pub fn metadata_mut(&mut self) -> &mut crate::entity::meta::Metadata {
+		&mut self.tracked.metadata
+	}
+
+	pub fn is_sneaking(&self) -> bool {
+		self.tracked.metadata.has_flag(EntityFlag::SNEAKING)
+	}
+
+	pub fn is_sprinting(&self) -> bool {
+		self.tracked.metadata.has_flag(EntityFlag::SPRINTING)
+	}
+
+	pub(crate) fn set_sneaking(&mut self, sneaking: bool) {
+		let metadata = &mut self.tracked.metadata;
+		metadata.set_flag(EntityFlag::SNEAKING, sneaking);
+		metadata.set_pose(if sneaking {
+			Pose::Sneaking
+		} else {
+			Pose::Standing
+		});
+	}
+
+	pub(crate) fn set_sprinting(&mut self, sprinting: bool) {
+		self.tracked.metadata.set_flag(EntityFlag::SPRINTING, sprinting);
+	}
+
+	/// The items that other players see on this player.
+	pub fn equipment(&self) -> &Equipment {
+		&self.tracked.equipment
+	}
+
+	/// Swing an arm for the other players that see this player.
+	pub fn swing(&mut self, hand: Hand) {
+		self.tracked.swings.push(hand);
+	}
+
+	/// Play an animation for the other players that see this player.
+	pub fn play_animation(&mut self, animation: Animation) {
+		self.tracked.animations.push(animation);
+	}
+
+	/// The players and entities that ride this player. Use `GameContext::mount` to change them.
+	pub fn passengers(&self) -> &[EntityRef] {
+		&self.tracked.passengers
+	}
+
+	/// The entity or player that this player rides.
+	pub fn vehicle(&self) -> Option<EntityRef> {
+		self.tracked.vehicle
+	}
+
+	/// The players and entities that the client has now.
+	pub fn visible(&self) -> impl Iterator<Item = EntityRef> + '_ {
+		self.visible.keys().copied()
+	}
+
+	pub fn can_see(&self, target: impl Into<EntityRef>) -> bool {
+		self.visible.contains_key(&target.into())
+	}
+
+	/// Do not show a player or an entity to this player, also when it is near. The change
+	/// happens at the end of the tick.
+	pub fn hide(&mut self, target: impl Into<EntityRef>) {
+		self.hidden.insert(target.into());
+	}
+
+	/// Undo `hide`.
+	pub fn show(&mut self, target: impl Into<EntityRef>) {
+		self.hidden.remove(&target.into());
+	}
+
+	pub fn is_hidden(&self, target: impl Into<EntityRef>) -> bool {
+		self.hidden.contains(&target.into())
+	}
+
+	/// The time of the last keep-alive answer, in milliseconds.
+	pub fn latency(&self) -> i32 {
+		self.latency
+	}
+
+	pub(crate) fn set_latency(&mut self, ms: i32) {
+		if ms != self.latency {
+			self.latency = ms;
+			self.info_changes |= crate::game::entity::INFO_LATENCY;
+		}
+	}
+
+	/// The name in the player list. `None` shows the player name.
+	pub fn list_name(&self) -> Option<&Text> {
+		self.list_name.as_ref()
+	}
+
+	/// Set the name in the player list of all players.
+	pub fn set_list_name(&mut self, name: Option<Text>) {
+		self.list_name = name;
+		self.info_changes |= crate::game::entity::INFO_DISPLAY_NAME;
 	}
 
 	pub fn instance(&self) -> InstanceId {
@@ -207,7 +338,15 @@ impl Player {
 	pub(crate) fn set_held_slot(&mut self, slot: u8) {
 		if slot < 9 {
 			self.held_slot = slot;
+			self.update_hand_equipment();
 		}
+	}
+
+	/// Copy the items in the hands to the equipment that other players see.
+	fn update_hand_equipment(&mut self) {
+		let (main, off) = (self.item_in_hand(Hand::Main), self.item_in_hand(Hand::Off));
+		self.tracked.equipment.set(EquipmentSlot::MainHand, main);
+		self.tracked.equipment.set(EquipmentSlot::OffHand, off);
 	}
 
 	/// Set an item in a slot of the player inventory window (36 to 44 is the hotbar, 45 is the
@@ -216,8 +355,9 @@ impl Player {
 		match slot {
 			36..=44 => self.hotbar[(slot - 36) as usize] = item,
 			45 => self.off_hand = item,
-			_ => {}
+			_ => return,
 		}
+		self.update_hand_equipment();
 	}
 
 	/// Acknowledge a block change sequence at the end of the tick.
@@ -232,6 +372,7 @@ impl Player {
 		}
 		self.previous_game_mode = Some(self.game_mode);
 		self.game_mode = mode;
+		self.info_changes |= crate::game::entity::INFO_GAME_MODE;
 		self.connection.send(Packet::GameEvent(GameEventPacket::new(GameEventType::ChangeGameMode, mode.id() as f32)));
 	}
 
@@ -271,7 +412,7 @@ impl Player {
 			3 => EntityStatusEnum::Player27,
 			_ => EntityStatusEnum::Player28,
 		};
-		self.connection.send(Packet::EntityEvent(EntityEventPacket::new(self.entity_id, status)));
+		self.connection.send(Packet::EntityEvent(EntityEventPacket::new(self.entity_id(), status)));
 	}
 }
 

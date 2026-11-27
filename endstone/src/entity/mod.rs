@@ -1,0 +1,694 @@
+//! Entities: all objects in an instance that are not blocks and not players (mobs, items, armor
+//! stands, display entities and others).
+//!
+//! There is one `Entity` struct for all entity types. It has the common fields: the IDs, the
+//! type, the position, the velocity, the metadata, the equipment, the passengers and plugin data
+//! (attachments). Behavior is optional: give an entity a `Box<dyn EntityBehavior>` to make it
+//! do something each tick or when a player clicks it.
+//!
+//! Spawn an entity with `GameContext::spawn_entity` and remove it with
+//! `GameContext::remove_entity`. Change it with the setters. At the end of each tick, the sync
+//! pass sends the changes to the players that see the entity (its viewers).
+//!
+//! Players are not in `ctx.entities`, but they are entities for the client. An `EntityRef`
+//! points to a player or to an entity, so the visibility, the passengers and the events use one
+//! type for both.
+
+pub mod meta;
+pub(crate) mod track;
+
+use crate::attachment::{Attachments, impl_attachments};
+use crate::game::GameContext;
+use crate::instance::InstanceId;
+use crate::instance::chunk::ChunkPos;
+use crate::player::{Hand, PlayerId, Vec3};
+use meta::Metadata;
+use sandstone::protocol::game::player::inventory::slotdata::SlotData;
+use sandstone::protocol::game::world::block_state_table::ENTITY_TYPES;
+use sandstone::protocol::packets::packet_parts::{EquipmentEntry, EquipmentList};
+use sandstone::protocol_types::datatypes::game_types::EquipmentSlot as ProtocolSlot;
+use sandstone::protocol_types::datatypes::var_types::VarInt;
+use slotmap::{SlotMap, new_key_type};
+use std::collections::HashMap;
+use std::fmt::{Debug, Formatter};
+use std::sync::LazyLock;
+use uuid::Uuid;
+
+new_key_type! {
+	/// The ID of an entity. It is a generational key: after the entity is removed, the ID gives
+	/// `None`.
+	pub struct EntityId;
+}
+
+/// A player or an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntityRef {
+	Player(PlayerId),
+	Entity(EntityId),
+}
+
+impl From<PlayerId> for EntityRef {
+	fn from(id: PlayerId) -> Self {
+		EntityRef::Player(id)
+	}
+}
+
+impl From<EntityId> for EntityRef {
+	fn from(id: EntityId) -> Self {
+		EntityRef::Entity(id)
+	}
+}
+
+/// An entity type of the `minecraft:entity_type` registry.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EntityType(i32);
+
+static PLAYER_TYPE: LazyLock<EntityType> = LazyLock::new(|| EntityType::from_name("minecraft:player").expect("the registry has the player"));
+
+impl EntityType {
+	/// The type with this name, for example `"minecraft:zombie"` or `"zombie"`.
+	pub fn from_name(name: &str) -> Option<Self> {
+		let name = name.strip_prefix("minecraft:").unwrap_or(name);
+		ENTITY_TYPES.iter().position(|n| n.strip_prefix("minecraft:") == Some(name)).map(|i| Self(i as i32))
+	}
+
+	/// The type with this protocol ID.
+	pub fn from_id(id: i32) -> Option<Self> {
+		usize::try_from(id).ok().filter(|i| *i < ENTITY_TYPES.len()).map(|_| Self(id))
+	}
+
+	pub fn player() -> Self {
+		*PLAYER_TYPE
+	}
+
+	/// The protocol ID.
+	pub fn id(self) -> i32 {
+		self.0
+	}
+
+	/// The name with the namespace, for example `"minecraft:zombie"`.
+	pub fn name(self) -> &'static str {
+		ENTITY_TYPES[self.0 as usize]
+	}
+
+	/// All type names, in protocol ID order.
+	pub fn names() -> &'static [&'static str] {
+		ENTITY_TYPES
+	}
+}
+
+impl Debug for EntityType {
+	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+		write!(f, "EntityType({})", self.name())
+	}
+}
+
+/// An equipment slot of an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EquipmentSlot {
+	MainHand,
+	OffHand,
+	Feet,
+	Legs,
+	Chest,
+	Head,
+	/// Horse armor, wolf armor and other body armor.
+	Body,
+	Saddle,
+}
+
+impl EquipmentSlot {
+	pub const ALL: [EquipmentSlot; 8] = [
+		EquipmentSlot::MainHand,
+		EquipmentSlot::OffHand,
+		EquipmentSlot::Feet,
+		EquipmentSlot::Legs,
+		EquipmentSlot::Chest,
+		EquipmentSlot::Head,
+		EquipmentSlot::Body,
+		EquipmentSlot::Saddle,
+	];
+
+	fn index(self) -> usize {
+		self as usize
+	}
+
+	fn to_protocol(self) -> ProtocolSlot {
+		match self {
+			EquipmentSlot::MainHand => ProtocolSlot::MainHand,
+			EquipmentSlot::OffHand => ProtocolSlot::OffHand,
+			EquipmentSlot::Feet => ProtocolSlot::Boots,
+			EquipmentSlot::Legs => ProtocolSlot::Leggigns,
+			EquipmentSlot::Chest => ProtocolSlot::Chestplate,
+			EquipmentSlot::Head => ProtocolSlot::Helmet,
+			EquipmentSlot::Body => ProtocolSlot::Body,
+			EquipmentSlot::Saddle => ProtocolSlot::Saddle,
+		}
+	}
+}
+
+impl From<Hand> for EquipmentSlot {
+	fn from(hand: Hand) -> Self {
+		match hand {
+			Hand::Main => EquipmentSlot::MainHand,
+			Hand::Off => EquipmentSlot::OffHand,
+		}
+	}
+}
+
+/// The items that other players see on an entity. An item is an item ID (see
+/// `instance::block::item_by_name`). TODO(plan milestone 6): item stacks with components.
+#[derive(Debug, Clone, Default)]
+pub struct Equipment {
+	items: [Option<i32>; 8],
+	/// One bit for each slot that changed since the last sync.
+	dirty: u8,
+}
+
+impl Equipment {
+	pub fn get(&self, slot: EquipmentSlot) -> Option<i32> {
+		self.items[slot.index()]
+	}
+
+	pub fn set(&mut self, slot: EquipmentSlot, item: Option<i32>) {
+		if self.items[slot.index()] != item {
+			self.items[slot.index()] = item;
+			self.dirty |= 1 << slot.index();
+		}
+	}
+
+	fn list(&self, slots: impl Iterator<Item = EquipmentSlot>) -> Option<EquipmentList> {
+		let entries: Vec<EquipmentEntry> = slots
+			.map(|slot| EquipmentEntry {
+				slot: slot.to_protocol(),
+				item: slot_data(self.items[slot.index()]),
+			})
+			.collect();
+		(!entries.is_empty()).then_some(EquipmentList {
+			entries,
+		})
+	}
+
+	/// All items that are set, for a new viewer.
+	pub(crate) fn full(&self) -> Option<EquipmentList> {
+		self.list(EquipmentSlot::ALL.into_iter().filter(|s| self.items[s.index()].is_some()))
+	}
+
+	/// The slots that changed since the last call (also slots that are now empty).
+	pub(crate) fn take_changes(&mut self) -> Option<EquipmentList> {
+		let dirty = std::mem::take(&mut self.dirty);
+		self.list(EquipmentSlot::ALL.into_iter().filter(|s| dirty & (1 << s.index()) != 0))
+	}
+}
+
+fn slot_data(item: Option<i32>) -> SlotData {
+	SlotData {
+		item_count: VarInt(item.is_some() as i32),
+		item_id: item.map(VarInt),
+		components_to_add: vec![],
+		components_to_remove: vec![],
+	}
+}
+
+/// A one-time animation that the viewers of an entity see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Animation {
+	/// A player leaves a bed.
+	LeaveBed = 0,
+	/// The particles of a critical hit.
+	CriticalHit = 1,
+	/// The particles of an enchanted (magic) critical hit.
+	MagicCriticalHit = 2,
+}
+
+/// The vanilla time of an arm swing, in ticks.
+pub const SWING_DURATION: i32 = 6;
+
+/// The last state that the viewers got (position, look direction).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SentState {
+	/// The position in steps of 1/4096 block, the same as the movement packets.
+	pub pos: [i64; 3],
+	pub yaw: u8,
+	pub pitch: u8,
+	pub head_yaw: u8,
+	pub on_ground: bool,
+}
+
+/// The state that the sync pass needs, the same for players and entities.
+#[derive(Debug)]
+pub(crate) struct Tracked {
+	/// The entity ID of the protocol. 0 means "not spawned yet".
+	pub network_id: i32,
+	pub metadata: Metadata,
+	pub equipment: Equipment,
+	pub passengers: Vec<EntityRef>,
+	pub passengers_dirty: bool,
+	pub vehicle: Option<EntityRef>,
+	pub animations: Vec<Animation>,
+	pub swings: Vec<Hand>,
+	/// A velocity to send at the end of the tick.
+	pub velocity: Option<Vec3>,
+	/// Send the full position (Entity Position Sync) at the end of the tick, not a delta.
+	pub force_sync: bool,
+	pub sent: Option<SentState>,
+	/// The instance and the chunk of the spatial grid that holds this entity.
+	pub grid: Option<(InstanceId, ChunkPos)>,
+	/// The distance in chunks at which players can see this entity. The server view distance
+	/// limits it.
+	pub view_distance: i32,
+}
+
+impl Tracked {
+	pub(crate) fn new(view_distance: i32) -> Self {
+		Self {
+			network_id: 0,
+			metadata: Metadata::new(),
+			equipment: Equipment::default(),
+			passengers: Vec::new(),
+			passengers_dirty: false,
+			vehicle: None,
+			animations: Vec::new(),
+			swings: Vec::new(),
+			velocity: None,
+			force_sync: false,
+			sent: None,
+			grid: None,
+			view_distance,
+		}
+	}
+}
+
+/// The default view distance of entities, in chunks (vanilla mobs use 8).
+pub const DEFAULT_VIEW_DISTANCE: i32 = 8;
+/// The view distance of players, in chunks (vanilla uses 32). The server view distance limits
+/// it.
+pub const PLAYER_VIEW_DISTANCE: i32 = 32;
+
+/// What an entity does. All methods are optional.
+///
+/// The game loop takes the behavior out of the entity while a method runs, so the method can
+/// change the entity through `ctx.entities.get_mut(entity)`. If the method removes the entity,
+/// the behavior is dropped.
+pub trait EntityBehavior: Send + 'static {
+	/// Runs once each tick, after `InstanceTick`.
+	fn tick(&mut self, _ctx: &mut GameContext, _entity: EntityId) {}
+
+	/// A player right-clicked the entity, and no listener cancelled `PlayerInteractEntity`.
+	fn interact(&mut self, _ctx: &mut GameContext, _entity: EntityId, _player: PlayerId, _hand: Hand) {}
+
+	/// A player left-clicked (attacked) the entity, and no listener cancelled
+	/// `PlayerAttackEntity`.
+	fn attack(&mut self, _ctx: &mut GameContext, _entity: EntityId, _player: PlayerId) {}
+}
+
+pub struct Entity {
+	id: EntityId,
+	uuid: Uuid,
+	entity_type: EntityType,
+	pub(crate) instance: InstanceId,
+	position: Vec3,
+	yaw: f32,
+	pitch: f32,
+	head_yaw: f32,
+	velocity: Vec3,
+	on_ground: bool,
+	data: i32,
+	pub(crate) tracked: Tracked,
+	pub(crate) behavior: Option<Box<dyn EntityBehavior>>,
+	attachments: Attachments,
+}
+
+impl_attachments!(Entity);
+
+impl Debug for Entity {
+	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("Entity")
+			.field("id", &self.id)
+			.field("network_id", &self.tracked.network_id)
+			.field("type", &self.entity_type)
+			.field("instance", &self.instance)
+			.field("position", &self.position)
+			.finish_non_exhaustive()
+	}
+}
+
+impl Entity {
+	/// A new entity. It is not in the game until `GameContext::spawn_entity`.
+	pub fn new(entity_type: EntityType, position: Vec3) -> Self {
+		Self {
+			id: EntityId::default(),
+			uuid: Uuid::new_v4(),
+			entity_type,
+			instance: InstanceId::default(),
+			position,
+			yaw: 0.0,
+			pitch: 0.0,
+			head_yaw: 0.0,
+			velocity: Vec3::default(),
+			on_ground: false,
+			data: 0,
+			tracked: Tracked::new(DEFAULT_VIEW_DISTANCE),
+			behavior: None,
+			attachments: Attachments::new(),
+		}
+	}
+
+	pub fn with_behavior(mut self, behavior: impl EntityBehavior) -> Self {
+		self.behavior = Some(Box::new(behavior));
+		self
+	}
+
+	/// The look direction. The head looks the same way.
+	pub fn with_rotation(mut self, yaw: f32, pitch: f32) -> Self {
+		self.yaw = yaw;
+		self.pitch = pitch;
+		self.head_yaw = yaw;
+		self
+	}
+
+	pub fn with_uuid(mut self, uuid: Uuid) -> Self {
+		self.uuid = uuid;
+		self
+	}
+
+	/// The "data" value of Spawn Entity. Some types use it (for example, the block state of a
+	/// falling block). See <https://minecraft.wiki/w/Java_Edition_protocol/Object_data>.
+	pub fn with_data(mut self, data: i32) -> Self {
+		self.data = data;
+		self
+	}
+
+	/// See `set_view_distance`.
+	pub fn with_view_distance(mut self, chunks: i32) -> Self {
+		self.tracked.view_distance = chunks.max(0);
+		self
+	}
+
+	pub fn id(&self) -> EntityId {
+		self.id
+	}
+
+	/// The entity ID of the protocol (the ID that packets use).
+	pub fn network_id(&self) -> i32 {
+		self.tracked.network_id
+	}
+
+	pub fn uuid(&self) -> Uuid {
+		self.uuid
+	}
+
+	pub fn entity_type(&self) -> EntityType {
+		self.entity_type
+	}
+
+	pub fn instance(&self) -> InstanceId {
+		self.instance
+	}
+
+	pub fn position(&self) -> Vec3 {
+		self.position
+	}
+
+	pub fn yaw(&self) -> f32 {
+		self.yaw
+	}
+
+	pub fn pitch(&self) -> f32 {
+		self.pitch
+	}
+
+	pub fn head_yaw(&self) -> f32 {
+		self.head_yaw
+	}
+
+	pub fn velocity(&self) -> Vec3 {
+		self.velocity
+	}
+
+	pub fn on_ground(&self) -> bool {
+		self.on_ground
+	}
+
+	/// Move the entity. The viewers see a smooth move. For a move of more than 8 blocks, the
+	/// sync pass sends the full position.
+	pub fn set_position(&mut self, position: Vec3) {
+		if position.is_finite() {
+			self.position = position;
+		}
+	}
+
+	/// Move the entity and set the look direction. The viewers get the full position, with no
+	/// smooth move.
+	pub fn teleport(&mut self, position: Vec3, yaw: f32, pitch: f32) {
+		if position.is_finite() {
+			self.position = position;
+			self.set_rotation(yaw, pitch);
+			self.head_yaw = yaw;
+			self.tracked.force_sync = true;
+		}
+	}
+
+	/// The look direction of the body. The head does not change (see `set_head_yaw`).
+	pub fn set_rotation(&mut self, yaw: f32, pitch: f32) {
+		if yaw.is_finite() && pitch.is_finite() {
+			self.yaw = yaw;
+			self.pitch = pitch.clamp(-90.0, 90.0);
+		}
+	}
+
+	pub fn set_head_yaw(&mut self, yaw: f32) {
+		if yaw.is_finite() {
+			self.head_yaw = yaw;
+		}
+	}
+
+	pub fn set_on_ground(&mut self, on_ground: bool) {
+		self.on_ground = on_ground;
+	}
+
+	/// Set the velocity in blocks for each tick, and send it to the viewers. The server does no
+	/// physics: the client moves the entity for some types (for example, items and arrows), and
+	/// the server position does not change.
+	pub fn set_velocity(&mut self, velocity: Vec3) {
+		if velocity.is_finite() {
+			self.velocity = velocity;
+			self.tracked.velocity = Some(velocity);
+		}
+	}
+
+	pub fn metadata(&self) -> &Metadata {
+		&self.tracked.metadata
+	}
+
+	/// Change the metadata. The viewers get the changed values at the end of the tick.
+	pub fn metadata_mut(&mut self) -> &mut Metadata {
+		&mut self.tracked.metadata
+	}
+
+	pub fn equipment(&self) -> &Equipment {
+		&self.tracked.equipment
+	}
+
+	pub fn set_equipment(&mut self, slot: EquipmentSlot, item: Option<i32>) {
+		self.tracked.equipment.set(slot, item);
+	}
+
+	/// Play an animation for the viewers.
+	pub fn play_animation(&mut self, animation: Animation) {
+		self.tracked.animations.push(animation);
+	}
+
+	/// Swing an arm for the viewers.
+	pub fn swing(&mut self, hand: Hand) {
+		self.tracked.swings.push(hand);
+	}
+
+	/// The entities that ride this entity. Use `GameContext::mount` to change them.
+	pub fn passengers(&self) -> &[EntityRef] {
+		&self.tracked.passengers
+	}
+
+	/// The entity that this entity rides.
+	pub fn vehicle(&self) -> Option<EntityRef> {
+		self.tracked.vehicle
+	}
+
+	/// The distance in chunks at which players can see this entity. The server view distance
+	/// limits it.
+	pub fn view_distance(&self) -> i32 {
+		self.tracked.view_distance
+	}
+
+	pub fn set_view_distance(&mut self, chunks: i32) {
+		self.tracked.view_distance = chunks.max(0);
+	}
+
+	/// The "data" value of Spawn Entity (see `with_data`).
+	pub fn spawn_data(&self) -> i32 {
+		self.data
+	}
+
+	pub fn has_behavior(&self) -> bool {
+		self.behavior.is_some()
+	}
+}
+
+/// All entities of the server, in all instances.
+#[derive(Default)]
+pub struct Entities {
+	map: SlotMap<EntityId, Entity>,
+	by_network_id: HashMap<i32, EntityId>,
+}
+
+impl Entities {
+	pub fn get(&self, id: EntityId) -> Option<&Entity> {
+		self.map.get(id)
+	}
+
+	pub fn get_mut(&mut self, id: EntityId) -> Option<&mut Entity> {
+		self.map.get_mut(id)
+	}
+
+	/// Mutable references to two or more different entities at the same time. Returns `None` if
+	/// an entity does not exist or if an ID is in the list two times.
+	pub fn get_disjoint_mut<const N: usize>(&mut self, ids: [EntityId; N]) -> Option<[&mut Entity; N]> {
+		self.map.get_disjoint_mut(ids)
+	}
+
+	/// The entity with this protocol entity ID.
+	pub fn by_network_id(&self, network_id: i32) -> Option<EntityId> {
+		self.by_network_id.get(&network_id).copied()
+	}
+
+	pub fn contains(&self, id: EntityId) -> bool {
+		self.map.contains_key(id)
+	}
+
+	pub fn iter(&self) -> impl Iterator<Item = (EntityId, &Entity)> {
+		self.map.iter()
+	}
+
+	pub fn iter_mut(&mut self) -> impl Iterator<Item = (EntityId, &mut Entity)> {
+		self.map.iter_mut()
+	}
+
+	/// The entities in one instance.
+	pub fn in_instance(&self, instance: InstanceId) -> impl Iterator<Item = (EntityId, &Entity)> {
+		self.map.iter().filter(move |(_, e)| e.instance == instance)
+	}
+
+	pub fn len(&self) -> usize {
+		self.map.len()
+	}
+
+	pub fn is_empty(&self) -> bool {
+		self.map.is_empty()
+	}
+
+	pub(crate) fn insert(&mut self, mut entity: Entity, instance: InstanceId, network_id: i32) -> EntityId {
+		entity.instance = instance;
+		entity.tracked.network_id = network_id;
+		let id = self.map.insert_with_key(|id| {
+			entity.id = id;
+			entity
+		});
+		self.by_network_id.insert(network_id, id);
+		id
+	}
+
+	pub(crate) fn remove(&mut self, id: EntityId) -> Option<Entity> {
+		let entity = self.map.remove(id)?;
+		self.by_network_id.remove(&entity.tracked.network_id);
+		Some(entity)
+	}
+
+	pub(crate) fn ids(&self) -> Vec<EntityId> {
+		self.map.keys().collect()
+	}
+}
+
+/// The players and entities of one instance, in buckets of one chunk, for queries near a
+/// position. The sync pass updates it at the end of each tick, and a spawn adds the entity at
+/// once.
+#[derive(Debug, Default)]
+pub struct SpatialGrid {
+	cells: HashMap<ChunkPos, Vec<EntityRef>>,
+}
+
+impl SpatialGrid {
+	/// The players and entities in a chunk.
+	pub fn in_chunk(&self, pos: ChunkPos) -> &[EntityRef] {
+		self.cells.get(&pos).map_or(&[], |v| v.as_slice())
+	}
+
+	/// The players and entities in the chunks at most `radius` chunks from `center`.
+	pub fn near(&self, center: ChunkPos, radius: i32) -> impl Iterator<Item = EntityRef> + '_ {
+		(-radius..=radius).flat_map(move |dx| (-radius..=radius).flat_map(move |dz| self.in_chunk(ChunkPos::new(center.x + dx, center.z + dz)).iter().copied()))
+	}
+
+	pub(crate) fn insert(&mut self, pos: ChunkPos, entity: EntityRef) {
+		self.cells.entry(pos).or_default().push(entity);
+	}
+
+	pub(crate) fn remove(&mut self, pos: ChunkPos, entity: EntityRef) {
+		if let Some(cell) = self.cells.get_mut(&pos) {
+			if let Some(i) = cell.iter().position(|e| *e == entity) {
+				cell.swap_remove(i);
+			}
+			if cell.is_empty() {
+				self.cells.remove(&pos);
+			}
+		}
+	}
+
+	pub fn len(&self) -> usize {
+		self.cells.values().map(Vec::len).sum()
+	}
+
+	pub fn is_empty(&self) -> bool {
+		self.cells.is_empty()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn entity_types_by_name() {
+		let zombie = EntityType::from_name("zombie").unwrap();
+		assert_eq!(EntityType::from_name("minecraft:zombie"), Some(zombie));
+		assert_eq!(zombie.name(), "minecraft:zombie");
+		assert_eq!(EntityType::player().name(), "minecraft:player");
+		assert_eq!(EntityType::from_name("minecraft:nothing"), None);
+		assert_eq!(EntityType::from_id(-1), None);
+	}
+
+	#[test]
+	fn equipment_changes() {
+		let mut e = Equipment::default();
+		assert!(e.full().is_none());
+		e.set(EquipmentSlot::Head, Some(5));
+		e.set(EquipmentSlot::MainHand, Some(7));
+		let changes = e.take_changes().unwrap();
+		assert_eq!(changes.entries.len(), 2);
+		assert!(e.take_changes().is_none());
+		e.set(EquipmentSlot::Head, None);
+		let changes = e.take_changes().unwrap();
+		assert_eq!(changes.entries[0].item.item_count.0, 0, "an empty slot is a change too");
+		assert_eq!(e.full().unwrap().entries.len(), 1);
+	}
+
+	#[test]
+	fn grid_buckets() {
+		let mut grid = SpatialGrid::default();
+		let a = EntityRef::Entity(EntityId::default());
+		grid.insert(ChunkPos::new(0, 0), a);
+		grid.insert(ChunkPos::new(3, 0), a);
+		assert_eq!(grid.near(ChunkPos::new(1, 0), 1).count(), 1);
+		assert_eq!(grid.near(ChunkPos::new(1, 0), 2).count(), 2);
+		grid.remove(ChunkPos::new(0, 0), a);
+		assert_eq!(grid.len(), 1);
+	}
+}

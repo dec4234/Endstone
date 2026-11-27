@@ -20,11 +20,8 @@ use sandstone::protocol_types::datatypes::var_types::VarInt;
 
 /// Make the player, add it to `ctx.players` and send all join packets.
 pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, profile: GameProfile, spawn: PlayerSpawn) -> Result<PlayerId, SerializingErr> {
+	let entity_id = ctx.allocate_network_id();
 	let instance = ctx.instances.get(spawn.instance).expect("the caller checks the instance");
-
-	// The client treats entity ID 0 as "not assigned" and crashes, so start at 1.
-	// TODO(plan milestone 5): use an entity ID allocator.
-	let entity_id = handle.id.0 as i32 + 1;
 	let mut player = Player::new(PlayerId::default(), handle.clone(), entity_id, profile, &spawn);
 
 	send_login(ctx, &player, instance)?;
@@ -38,6 +35,7 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 		player.id = id;
 		player
 	});
+	ctx.send_player_info_join(id);
 	// The requirements of the commands can read the player, so send them after the insert.
 	ctx.players.get(id).expect("just added").send_permission_level();
 	ctx.update_commands(id);
@@ -48,7 +46,7 @@ fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result
 	let config = &ctx.config;
 	let dimension_names = ctx.instances.dimension_keys().into_iter().map(|k| k.identifier()).collect::<Result<Vec<_>, _>>()?;
 	player.connection.send(Packet::LoginInfo(LoginInfoPacket::new(
-		player.entity_id,
+		player.entity_id(),
 		false,
 		PrefixedArray::new(dimension_names),
 		config.max_players.into(),
@@ -135,6 +133,9 @@ fn send_view(view_distance: i32, player: &mut Player, instance: &mut Instance, a
 /// the position, then it unloads the old chunks that are not in the new view. The player is never
 /// in a chunk that the client does not have, so the player does not fall.
 pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: InstanceId, position: Vec3, rotation: Option<(f32, f32)>) {
+	if ctx.instances.contains(instance_id) && position.is_finite() {
+		ctx.unmount_all(player_id.into());
+	}
 	let GameContext {
 		config,
 		players,
@@ -172,8 +173,9 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 			warn!("Cannot move {} to instance {instance_id:?}: {e}", player.name);
 			return;
 		}
-		// The client removes all chunks when it makes the new level.
+		// The client removes all chunks and entities when it makes the new level.
 		player.chunks.reset();
+		GameContext::forget_visible(player);
 		player.instance = instance_id;
 		player.teleport(position, yaw, pitch);
 		send_view(config.view_distance, player, target, true);

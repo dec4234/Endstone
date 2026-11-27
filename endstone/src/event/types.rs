@@ -1,5 +1,6 @@
 //! The events that the core fires.
 
+use crate::entity::EntityRef;
 use crate::event::{Event, cancellable};
 use crate::instance::InstanceId;
 use crate::instance::block::BlockPos;
@@ -422,6 +423,197 @@ pub struct InstanceSaved {
 }
 
 impl Event for InstanceSaved {
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// A player or an entity came into the view of a player: the client got its spawn packets at the
+/// end of the tick.
+#[derive(Debug, Clone, Copy)]
+pub struct EntityEnterView {
+	pub viewer: PlayerId,
+	pub target: EntityRef,
+	pub instance: InstanceId,
+}
+
+impl Event for EntityEnterView {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.viewer)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// A player or an entity went out of the view of a player (it moved away, it was removed, it
+/// left or it was hidden). The client removed it at the end of the tick. The player filter
+/// gets the viewer.
+#[derive(Debug, Clone, Copy)]
+pub struct EntityLeaveView {
+	pub viewer: PlayerId,
+	pub target: EntityRef,
+	pub instance: InstanceId,
+}
+
+impl Event for EntityLeaveView {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.viewer)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// A player right-clicked a player or an entity. If no listener cancels the event, the
+/// `EntityBehavior::interact` of the entity runs.
+#[derive(Debug, Clone)]
+pub struct PlayerInteractEntity {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub target: EntityRef,
+	pub hand: Hand,
+	/// The point that the player clicked, relative to the position of the target.
+	pub offset: Vec3,
+	/// The sneak key was down.
+	pub sneaking: bool,
+	cancelled: bool,
+}
+
+impl PlayerInteractEntity {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, target: EntityRef, hand: Hand, offset: Vec3, sneaking: bool) -> Self {
+		Self {
+			player,
+			instance,
+			target,
+			hand,
+			offset,
+			sneaking,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerInteractEntity {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerInteractEntity);
+
+/// A player left-clicked (attacked) a player or an entity. The core does no damage. If no
+/// listener cancels the event, the `EntityBehavior::attack` of the entity runs.
+#[derive(Debug, Clone)]
+pub struct PlayerAttackEntity {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub target: EntityRef,
+	cancelled: bool,
+}
+
+impl PlayerAttackEntity {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, target: EntityRef) -> Self {
+		Self {
+			player,
+			instance,
+			target,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerAttackEntity {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerAttackEntity);
+
+/// A player swung an arm (the client sent Punch). If no listener cancels the event, the other
+/// players see the swing.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerSwing {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub hand: Hand,
+	cancelled: bool,
+}
+
+impl PlayerSwing {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, hand: Hand) -> Self {
+		Self {
+			player,
+			instance,
+			hand,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerSwing {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerSwing);
+
+/// A player pressed or released the sneak key. The metadata (flag and pose) already changed.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerToggleSneak {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub sneaking: bool,
+}
+
+impl Event for PlayerToggleSneak {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// A player started or stopped sprinting. The metadata flag already changed.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerToggleSprint {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub sprinting: bool,
+}
+
+impl Event for PlayerToggleSprint {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
 	fn instance(&self) -> Option<InstanceId> {
 		Some(self.instance)
 	}

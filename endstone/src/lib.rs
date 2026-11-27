@@ -7,6 +7,7 @@
 pub mod attachment;
 pub mod command;
 pub mod config;
+pub mod entity;
 pub mod event;
 pub mod game;
 pub mod instance;
@@ -20,6 +21,7 @@ pub mod text;
 pub use attachment::Attachments;
 pub use command::{CommandContext, CommandError, CommandResult, CommandSender};
 pub use config::ServerConfig;
+pub use entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType};
 pub use event::{Cancellable, Event, EventBus, Priority};
 pub use game::GameContext;
 pub use instance::block::BlockPos;
