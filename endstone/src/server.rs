@@ -5,7 +5,6 @@ use crate::game::Game;
 use crate::network::ConnectionId;
 use crate::network::connection::{SharedState, handle_connection};
 use crate::plugin::{Plugin, PluginManager};
-use crate::world::{World, Worlds};
 use log::{info, warn};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +17,6 @@ const CONNECTION_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct ServerBuilder {
 	config: ServerConfig,
-	worlds: Worlds,
 	plugins: PluginManager,
 }
 
@@ -29,23 +27,9 @@ impl ServerBuilder {
 		self
 	}
 
-	/// Add a world, or replace the world with the same key. The server starts with the overworld,
-	/// the nether and the end.
-	pub fn world(mut self, world: World) -> Self {
-		self.worlds.add(world);
-		self
-	}
-
-	/// Replace all worlds.
-	pub fn worlds(mut self, worlds: Worlds) -> Self {
-		self.worlds = worlds;
-		self
-	}
-
 	pub fn build(self) -> Server {
 		Server {
 			config: self.config,
-			worlds: self.worlds,
 			plugins: self.plugins,
 		}
 	}
@@ -53,7 +37,6 @@ impl ServerBuilder {
 
 pub struct Server {
 	config: ServerConfig,
-	worlds: Worlds,
 	plugins: PluginManager,
 }
 
@@ -61,7 +44,6 @@ impl Server {
 	pub fn builder(config: ServerConfig) -> ServerBuilder {
 		ServerBuilder {
 			config,
-			worlds: Worlds::vanilla(),
 			plugins: PluginManager::new(),
 		}
 	}
@@ -74,7 +56,7 @@ impl Server {
 		let (game_tx, game_rx) = mpsc::unbounded_channel();
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
-		let game = Game::new(self.config, shared.clone(), self.worlds, self.plugins);
+		let game = Game::new(self.config, shared.clone(), self.plugins);
 		let mut game_task = tokio::spawn(game.run(game_rx, shutdown_rx));
 
 		let mut connections = JoinSet::new();
@@ -108,7 +90,7 @@ impl Server {
 			}
 		}
 
-		// The game loop saves, kicks the players and disables the plugins.
+		// The game loop disables the plugins (they save) and kicks the players.
 		drop(listener);
 		let _ = shutdown_tx.send(());
 		game_task.await?;

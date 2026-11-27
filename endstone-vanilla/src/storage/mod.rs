@@ -2,14 +2,14 @@
 //!
 //! ```text
 //! <level_name>/
-//!   dimensions/<namespace>/<path>/   one folder for each dimension (region files, plan step 5)
+//!   dimensions/<namespace>/<path>/   one folder for each dimension (region files, plan milestone 7)
 //!   players/data/<uuid>.dat          player data (gzip NBT)
 //! ```
 
 pub mod player_data;
 
 use crate::storage::player_data::PlayerDataStorage;
-use crate::world::dimension::DimensionKey;
+use endstone::instance::dimension::DimensionKey;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;

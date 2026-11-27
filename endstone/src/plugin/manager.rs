@@ -1,8 +1,7 @@
 //! Holds the plugins and sends each event to them in order.
 
 use crate::game::GameContext;
-use crate::game::player::Player;
-use crate::network::ConnectionId;
+use crate::player::{Player, PlayerId, PlayerPreJoin};
 use crate::plugin::{EventResult, Plugin};
 use log::info;
 use sandstone::protocol::packets::Packet;
@@ -47,20 +46,26 @@ impl PluginManager {
 		}
 	}
 
-	pub fn player_join(&mut self, ctx: &mut GameContext, id: ConnectionId) {
+	pub fn player_pre_join(&mut self, ctx: &mut GameContext, join: &mut PlayerPreJoin) {
+		for plugin in &mut self.plugins {
+			plugin.on_player_pre_join(ctx, join);
+		}
+	}
+
+	pub fn player_join(&mut self, ctx: &mut GameContext, id: PlayerId) {
 		for plugin in &mut self.plugins {
 			plugin.on_player_join(ctx, id);
 		}
 	}
 
-	pub fn player_leave(&mut self, ctx: &mut GameContext, id: ConnectionId, player: &Player) {
+	pub fn player_leave(&mut self, ctx: &mut GameContext, player: &Player) {
 		for plugin in &mut self.plugins {
-			plugin.on_player_leave(ctx, id, player);
+			plugin.on_player_leave(ctx, player);
 		}
 	}
 
 	/// Returns `Cancel` as soon as one plugin cancels the packet.
-	pub fn packet(&mut self, ctx: &mut GameContext, id: ConnectionId, packet: &Packet) -> EventResult {
+	pub fn packet(&mut self, ctx: &mut GameContext, id: PlayerId, packet: &Packet) -> EventResult {
 		for plugin in &mut self.plugins {
 			if plugin.on_packet(ctx, id, packet) == EventResult::Cancel {
 				return EventResult::Cancel;

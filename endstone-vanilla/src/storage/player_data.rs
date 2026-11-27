@@ -1,10 +1,10 @@
 //! Player data files: `players/data/<uuid>.dat`. The tag names are the same as vanilla, so a
 //! vanilla server can read the position, the dimension and the game mode, and the reverse.
 
-use crate::game::gamemode::GameMode;
-use crate::game::player::Vec3;
 use crate::storage::{read_nbt_file, write_nbt_file};
-use crate::world::dimension::DimensionKey;
+use endstone::Vec3;
+use endstone::instance::dimension::DimensionKey;
+use endstone::player::gamemode::GameMode;
 use sandstone::protocol::game::world::anvil::DATA_VERSION;
 use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use std::path::PathBuf;

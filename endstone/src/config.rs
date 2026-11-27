@@ -1,6 +1,6 @@
 //! Server configuration, read from a TOML file.
 
-use crate::game::gamemode::GameMode;
+use crate::player::gamemode::GameMode;
 use log::LevelFilter;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -19,7 +19,7 @@ pub struct ServerConfig {
 	pub compression_threshold: Option<i32>,
 	pub view_distance: i32,
 	pub simulation_distance: i32,
-	/// The save folder (vanilla: `level-name`).
+	/// The save folder (vanilla: `level-name`). Only `endstone-vanilla` uses it.
 	pub level_name: String,
 	/// The game mode of new players (vanilla: `gamemode`).
 	pub default_gamemode: GameMode,
@@ -32,7 +32,7 @@ pub struct ServerConfig {
 	/// Player names or UUIDs that can join when `whitelist_enabled` is true.
 	pub whitelist: Vec<String>,
 	/// Player names or UUIDs that cannot join.
-	/// TODO(plan step 8): move bans and the whitelist to data files that commands can change.
+	/// TODO(plan milestone 8): move bans and the whitelist to data files that commands can change.
 	pub banned_players: Vec<String>,
 }
 

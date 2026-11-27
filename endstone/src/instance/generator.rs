@@ -1,6 +1,6 @@
 //! Chunk generators. A generator makes the chunks of a world that are not on disk.
 
-use crate::world::dimension::DimensionType;
+use crate::instance::dimension::DimensionType;
 use sandstone::protocol::game::world::anvil::vanilla_biomes;
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::game::world::chunk::{ChunkByteData, ChunkData, ChunkSection, LightArray, LightData, PaletteFormatType, PalletedContainer};

@@ -1,0 +1,14 @@
+[package]
+name = "endstone-vanilla"
+description = "Optional vanilla parts for Endstone: vanilla folder layout, player data and the vanilla dimensions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+endstone.workspace = true
+sandstone.workspace = true
+log.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+flate2.workspace = true

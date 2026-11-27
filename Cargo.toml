@@ -1,10 +1,15 @@
-[package]
-name = "endstone"
+[workspace]
+resolver = "3"
+members = ["endstone", "endstone-vanilla", "examples"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "A Minecraft: Java Edition server framework built on sandstone"
+license = "MIT OR Apache-2.0"
 
-[dependencies]
+[workspace.dependencies]
+endstone = { path = "endstone" }
+endstone-vanilla = { path = "endstone-vanilla" }
 # Use the GitHub version of sandstone. Cargo.lock pins the commit; run `cargo update -p sandstone` to move it.
 sandstone = { git = "https://github.com/dec4234/sandstone" }
 tokio = { version = "1", features = ["full"] }
@@ -16,3 +21,4 @@ anyhow = "1"
 uuid = "1"
 md-5 = "0.11"
 flate2 = "1"
+slotmap = "1"

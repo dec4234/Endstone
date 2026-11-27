@@ -1,0 +1,28 @@
+[package]
+name = "endstone-examples"
+description = "Example servers made with Endstone"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+endstone.workspace = true
+endstone-vanilla.workspace = true
+sandstone.workspace = true
+tokio.workspace = true
+log.workspace = true
+simple_logger.workspace = true
+anyhow.workspace = true
+
+[[example]]
+name = "vanilla"
+path = "vanilla.rs"
+
+[[example]]
+name = "two_instances"
+path = "two_instances.rs"
+
+[[example]]
+name = "status_ping"
+path = "status_ping.rs"

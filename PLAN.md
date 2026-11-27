@@ -1,13 +1,77 @@
 # Endstone implementation plan
 
-Endstone is a Minecraft: Java Edition server framework. It uses
+Endstone is a framework for building custom Minecraft: Java Edition servers in Rust. It uses
 [sandstone](https://github.com/dec4234/sandstone) (from GitHub, not crates.io) for the protocol,
 packets, encryption and login.
 
-Do the steps in sequence. Each step has a "Done when" test. Do not start the next step until
-the test passes.
+Do the milestones in sequence. Each milestone has a "Done when" test. Do not start the next
+milestone until the test passes.
 
-## Architecture (step 0, done)
+## Objective
+
+Endstone is a **server engine, not a vanilla server**. It is the same type of project as
+[Minestom](https://github.com/Minestom/Minestom) (Java), [Valence](https://github.com/valence-rs/valence)
+and [ChunkEdge](https://github.com/ChunkEdge/ChunkEdge) (Rust). By default it does very little. A
+developer adds Endstone as a crate, writes the game logic, and gets a server for minigames,
+lobbies, creative hubs or other custom experiences.
+
+### Why this niche
+
+| Project | Type | Problem for this use |
+|---|---|---|
+| Pumpkin | Vanilla server replacement | GPL-3.0. It copies vanilla behavior. It is not a library. |
+| FerrumC | Vanilla-style server | Alpha. One old game version (1.21.8). |
+| Valence | Framework (Bevy ECS) | Stopped in 2024 on 1.20.1. Its lead left during a rewrite. |
+| ChunkEdge | Framework (Bevy ECS), fork of Valence | Active and on 26.3. It needs Bevy, so a user must write all logic as ECS systems. It has no cancelable events, no command API and no lighting yet. |
+
+Endstone targets the users that ChunkEdge does not serve well:
+
+1. **No ECS.** The API is plain Rust: structs, methods, typed events and handlers. A developer
+   who knows Minestom, Bukkit or normal Rust can use it with no new model to learn.
+2. **Cancelable typed events** with priorities, from the first version.
+3. **Library-first.** `endstone` is a crate that you put in your own `main.rs`. The default
+   binary is only an example.
+4. **Fast version updates.** Generated protocol data in sandstone, so an update takes days.
+5. **Minigame tools in the core:** instances, fast world templates, fast resets, proxy support.
+6. **Testing tools:** a headless client for automated tests of game logic.
+7. **MIT or Apache-2.0** so that closed-source networks can embed it.
+
+### What Endstone does not do
+
+- It does not copy vanilla by default. Vanilla mechanics are optional modules (milestone 11).
+- It supports one game version at a time: the newest stable version that sandstone supports
+  (now 26.3). Older and newer clients connect through ViaProxy and Velocity.
+- It does not load Bukkit, Spigot or Paper plugins.
+
+## Design without ECS
+
+Minestom is not an ECS, and it is the most used engine of this type. Thus an ECS is not
+necessary. An ECS does solve some real problems, so Endstone must solve those problems in a
+different way. The table gives each problem and the solution.
+
+| Problem that an ECS solves | Endstone solution |
+|---|---|
+| Plugins add their own data to players and entities. | `Attachments`: a type map (`TypeId` to `Box<dyn Any + Send>`) on each player, entity and instance. API: `player.attach(MyData { .. })`, `player.get::<MyData>()`, `player.get_mut::<MyData>()`. |
+| Many entity types share some behavior and not other behavior. | One `Entity` struct with the common fields (ID, UUID, type, position, velocity, metadata, viewers, attachments). Behavior is optional: `Box<dyn EntityBehavior>` with `tick()` and event methods. |
+| The borrow checker stops a handler that changes two objects at once. | Handlers get IDs (generational keys from `slotmap`), not references. `GameContext` gives `get_disjoint_mut` for two or more IDs. Actions that change the structure (spawn, despawn, move to another instance) go into a command queue. The game loop applies the queue after the handler returns. |
+| Change detection for network sync (`Changed<T>`). | Fields are private, and setters mark the field dirty. A sync pass at the end of each tick sends only the changed data to the viewers. |
+| A system acts on all entities with a property (physics, AI). | Each instance keeps its entities in a `SlotMap`. A system iterates over it. Minecraft servers have thousands of entities, not millions, so this speed is sufficient. |
+| Spatial queries (entities near a point). | Each instance has a grid index with one bucket for each chunk. It is updated when an entity moves to a new chunk. |
+| Parallel work. | Instances do not share state. Start with one game thread. Later, run each instance on its own thread (Minestom does this). |
+
+Rules:
+
+1. **The public API has no ECS types.** Plugins see `Player`, `Entity`, `Instance`, events and
+   IDs only. If one of the problems above becomes too hard, an ECS (for example `hecs`) can go
+   inside the core later, and the public API does not change.
+2. **Use IDs across ticks, not references.** `PlayerId`, `EntityId` and `InstanceId` are
+   generational keys. A removed object gives `None`, not a wrong object.
+3. **Measure before you change the design.** Milestone 5 has a benchmark (1000 moving
+   entities). If the design fails the benchmark, write down why before you add an ECS.
+
+## Architecture
+
+### Current architecture (done)
 
 ```
 TcpListener (server.rs)
@@ -23,163 +87,251 @@ game/mod.rs: Game loop at config.tps (20). It owns all game state (GameContext).
    '-- storage/ (LevelStorage): vanilla folder layout, player data files
 ```
 
-Rules for the architecture:
+### Target architecture
+
+```
+Network layer (no change): connection tasks only move packets, through channels.
+   |
+   v
+Game loop (one thread now; one thread for each instance later)
+   |-- Instances: SlotMap<InstanceId, Instance>
+   |     each Instance: dimension type, chunks, ChunkLoader, entities (SlotMap<EntityId, Entity>),
+   |     spatial grid, time, weather, world border, attachments
+   |-- Players: SlotMap<PlayerId, Player>. A player is in one instance. It has a connection,
+   |     a profile, an inventory and attachments.
+   |-- EventBus: typed events, priorities, cancel, filters (instance, player)
+   |-- Scheduler: run_later(ticks), run_every(ticks), async results back on the game loop
+   |-- Commands: Brigadier-style tree, used by players and the console
+   |-- Command queue: spawn, despawn, transfer. Applied after each handler.
+   '-- Sync pass: at the end of the tick, send the dirty data to the viewers
+```
+
+### Crate layout (target, milestone 1)
+
+| Crate | Purpose |
+|---|---|
+| `endstone` | The engine. No vanilla mechanics. No file format except what milestone 7 needs. |
+| `endstone-vanilla` | Optional: vanilla folder layout, player data, `level.dat`, Anvil read and write, vanilla mechanics. The current `storage/` and `Worlds::vanilla()` code moves here. |
+| `endstone-test` | Optional: headless test client and test helpers (milestone 10). |
+| `examples/` | Small servers: `lobby`, `parkour`, `spawn_protection`, `two_instances`. The current binary becomes an example. |
+
+### Architecture rules
 
 1. Only the game loop changes game state. Connection tasks only move packets.
 2. Connection tasks and the game loop talk only through channels.
 3. Do not call `CraftConnection::receive_packet` inside `select!`. It is not cancel safe.
    Use `readable()` and `try_receive_packet` (see `play_loop`).
+4. The core has no vanilla behavior. If a feature is "what vanilla does", it goes in
+   `endstone-vanilla` or in an example.
+5. Plugins do not build raw packets for normal work. A raw packet hook stays for advanced use.
 
-Files:
+## Current files
 
 | File | Purpose |
 |---|---|
-| `src/lib.rs` | The core library. Plugin crates and other binaries use it. |
-| `src/main.rs` | The default binary: loads config, starts logging, adds plugins, runs the server. |
-| `src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. |
-| `src/server.rs` | `Server` and `ServerBuilder` (worlds, plugins). Accept loop, Ctrl+C and graceful shutdown. |
-| `src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
-| `src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
-| `src/network/login.rs` | LOGIN and CONFIGURATION: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
-| `src/game/mod.rs` | `Game` tick loop, `GameContext`, packet dispatch, movement, keep-alive, autosave. |
-| `src/game/join.rs` | Puts a new player in the world (vanilla `placeNewPlayer`). |
-| `src/game/player.rs` | `Player` state: position, rotation, dimension, game mode, teleport. |
-| `src/game/gamemode.rs` | `GameMode`. |
-| `src/plugin/` | `Plugin` trait, `PluginManager`, built-in plugins. See `docs/plugins.md`. |
-| `src/world/mod.rs` | `World`, `Worlds`, `SpawnPoint`, chunk sending. |
-| `src/world/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
-| `src/world/generator.rs` | `ChunkGenerator` trait, `FlatGenerator`. |
-| `src/storage/` | `LevelStorage` (vanilla 26.x folders), gzip NBT files, `PlayerData`. |
+| `Cargo.toml` | The workspace: `endstone`, `endstone-vanilla`, `examples`. Shared dependency versions. |
+| `endstone/src/lib.rs` | The core library and its public re-exports. |
+| `endstone/src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. |
+| `endstone/src/server.rs` | `Server` and `ServerBuilder` (plugins). Accept loop, Ctrl+C and graceful shutdown. |
+| `endstone/src/attachment.rs` | `Attachments` (type map) and the `attach`/`get`/`get_mut`/`detach` methods on `Player` and `Instance`. |
+| `endstone/src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
+| `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop. |
+| `endstone/src/network/login.rs` | LOGIN and CONFIGURATION: `GameProfile`, offline UUID, ban, whitelist, full and duplicate checks. |
+| `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext`, the command queue (`transfer`), packet dispatch, movement, keep-alive. |
+| `endstone/src/game/join.rs` | Puts a new player in its instance. `transfer`: Respawn for a new dimension type, or chunks, teleport and unload for the same type. |
+| `endstone/src/player/mod.rs` | `Player`, `PlayerId`, `Players` (`SlotMap` and a `ConnectionId` map), `PlayerPreJoin` (the join hook), `Vec3`. |
+| `endstone/src/player/gamemode.rs` | `GameMode`. |
+| `endstone/src/instance/mod.rs` | `Instance`, `InstanceId`, `Instances` (`SlotMap`), `SpawnPoint`, `ChunkView`, chunk send and unload. |
+| `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
+| `endstone/src/instance/generator.rs` | `ChunkGenerator` trait, `FlatGenerator`. |
+| `endstone/src/plugin/` | `Plugin` trait (with `on_player_pre_join`), `PluginManager`, `LoggingPlugin`. |
+| `endstone-vanilla/src/lib.rs` | `VanillaPlugin`: the three vanilla dimensions as instances, player data load at pre-join, save at leave, autosave and stop. |
+| `endstone-vanilla/src/storage/` | `LevelStorage` (vanilla 26.x folders), gzip NBT files, `PlayerData`. |
+| `examples/vanilla.rs` | The old default binary: `VanillaPlugin` and `LoggingPlugin`. `cargo run --example vanilla`. |
+| `examples/two_instances.rs` | Milestone 1 test: `/go a`, `/go b` (same dimension type), `/go end` (other type), `/where`. |
+| `examples/status_ping.rs` | Pings a server and prints the status. |
 
-Save folder (`level_name`, default `world/`), the same layout as vanilla 26.x:
+## Done work
 
-```
-world/dimensions/<namespace>/<path>/   one folder for each dimension (region files: step 5)
-world/players/data/<uuid>.dat          player data: Pos, Rotation, Dimension, playerGameType, OnGround
-```
+- **Base (old step 0).** `cargo run` starts the server. The server list shows the MOTD and the
+  player count. A client can join a superflat world and stays connected (keep-alive works).
+- **Player identity and login control (old step 2).** Mojang UUID in online mode, offline UUID
+  (`OfflinePlayer:<name>`, UUID v3) in offline mode. Full, banned, not-whitelisted and
+  duplicate logins get a clear Login Disconnect message. `Player::kick(reason)` works.
+- **Worlds and player data (part of old step 5).** One `World` for each dimension. The three
+  vanilla dimensions are sent in Login (play). Player data is saved at leave, every 6000 ticks
+  and at shutdown, and is used again at join. Milestone 1 changes `World` into `Instance` and
+  moves the vanilla part to `endstone-vanilla`.
+- **Milestone 1: Core model.** Done 2026-11-26. Workspace with `endstone`, `endstone-vanilla` and
+  `examples`. `Instances` and `Players` are `SlotMap`s with generational IDs. `Attachments` on
+  `Player` and `Instance`. A command queue with `ctx.transfer`. The `on_player_pre_join` hook
+  selects the first instance; the core has no default world. Tested with a real 26.3 client:
+  `/go a`, `/go b`, `/go end` and back, with no client errors.
 
-Done when: `cargo run` starts the server, the server list shows the MOTD and player count, a
-client can join a superflat world, and the client stays connected (keep-alive works).
+## Milestone 1: Core model (instances, IDs, attachments) (done)
 
-## Step 1: Test tools and a clean base (not doing)
+1. Change the package into a Cargo workspace with `endstone` and `endstone-vanilla`. Move
+   `storage/`, `Worlds::vanilla()` and the vanilla join logic to `endstone-vanilla`.
+2. Replace `World` and `Worlds` with `Instance` and `Instances` (`SlotMap<InstanceId, Instance>`).
+   Many instances can use the same dimension type. A `DimensionKey` is a property of an
+   instance, not its ID.
+3. Change `players: HashMap<ConnectionId, Player>` to `SlotMap<PlayerId, Player>`, with a map
+   from `ConnectionId` to `PlayerId`.
+4. Add `Attachments` to `Player` and `Instance`.
+5. Add the command queue. Add `ctx.transfer(player, instance, position)`. It uses the Respawn
+   packet when the dimension type changes, and a teleport and chunk resend when it does not.
+6. Add a join hook: the developer selects the first instance and the spawn position for each
+   player (Minestom `AsyncPlayerConfigurationEvent`). There is no default world.
 
-1. Add `cargo fmt`, `cargo clippy` and `cargo test` to a CI workflow (GitHub Actions).
-2. Add a `rustfmt.toml` that matches sandstone (tabs).
-3. Add an integration test that starts the server on a random port and uses a sandstone client
-   (`CraftConnection::connect`) to do a status ping.
-4. Write a README with how to run and how to write a plugin.
+Done when: the `two_instances` example has two flat instances, and a command moves a player
+between them with no client errors.
 
-Done when: CI passes and the status test passes.
+## Milestone 2: Events and scheduler
 
-## Step 2: Player identity and login control (done)
+1. Add an `EventBus` with typed events (`impl Event for PlayerJoin`). A handler has a priority.
+   A cancelable event has `cancel()` and `is_cancelled()`. A later handler can see that an
+   earlier handler cancelled the event.
+2. Let handlers register for one instance or one player only (filters), like a Minestom
+   `EventNode`.
+3. First events: `PlayerPreJoin` (select the instance), `PlayerJoin`, `PlayerLeave`,
+   `PlayerMove` (cancelable), `PlayerChat` (cancelable), `PacketIn` (cancelable, raw),
+   `InstanceTick`, `ServerTick`.
+4. Change the `Plugin` trait: `on_enable(ctx, bus)` registers handlers. Keep the old methods
+   only while they are necessary, then remove them.
+5. Add a scheduler: `run_later(ticks, f)`, `run_every(ticks, f)`, cancel by task ID, and
+   `spawn_async(future)` that sends its result back to the game loop as an event.
 
-The sandstone `DefaultServerLoginHandler` does not return the player's name or UUID, and it
-sends a random UUID in Login Success.
+Done when: the `spawn_protection` example cancels moves out of an area with only the public API,
+and a test checks the priority order.
 
-1. Write an Endstone login handler (`src/network/login.rs`). Use the sandstone handler as the
-   model. Alternative: change sandstone so `handle_login` returns a `GameProfile`
-   (name, UUID, properties). The upstream change is better because other projects can use it.
-2. Use the Mojang UUID in online mode. Use the offline UUID (`OfflinePlayer:<name>`, UUID v3)
-   in offline mode.
-3. Add `name`, `uuid` and `properties` (skin) to `Player`. Send them in `Inbound::Joined`.
-4. Before login completes, refuse the player if the server is full, the player is banned, or the
-   player is not on the whitelist. Send a Login Disconnect packet with the reason.
-5. Refuse a second login with the same UUID (or kick the old session).
-6. Add `Player::kick(reason)` that sends `DisconnectPlay` and then `Outbound::Disconnect`.
+## Milestone 3: Chat and commands
 
-Done when: the log shows the correct name and UUID, and full, banned and duplicate logins get a
-clear message.
+1. Handle chat packets. Fire `PlayerChat`. The default handler broadcasts a
+   `SystemChatMessage`. Signed chat is not in scope for now.
+2. Add a command system (`command/`): a Brigadier-style tree with literals, typed arguments
+   (int, float, string, player, position, enum), suggestions, permissions and a handler.
+3. Send the Commands packet so that the client shows tab-completion and argument errors.
+4. Add a console reader (stdin) that uses the same command tree.
+5. Add only the commands that an engine needs: `/stop`, `/list`, `/kick`. Put `/tp` and
+   `/gamemode` in an example or in `endstone-vanilla`.
+6. Add a text API (components with color, style, click and hover) for messages.
 
-## Step 3: Chat and commands
+Done when: two clients can chat, tab-completion works for a plugin command with arguments, and
+`/list` works from the game and from the console.
 
-1. Handle chat packets. Broadcast the message as a `SystemChatMessage` to all players.
-   (Signed chat is not necessary for a first version.)
-2. Add a command system (`src/command/`): a registry of commands with names, arguments,
-   permissions and a handler. Let plugins register commands in `on_enable`.
-3. Send the command tree (Commands packet) so the client can tab-complete.
-4. Add a console command reader (stdin) that uses the same command system.
-5. Add built-in commands: `/help`, `/list`, `/kick`, `/stop`, `/tp`, `/gamemode`.
-6. Add join and leave messages.
+## Milestone 4: Chunks and blocks
 
-Done when: two clients can chat, and `/list` works from the game and from the console.
+1. Add a `ChunkLoader` trait (load and save) and keep `ChunkGenerator` for new chunks. An
+   instance has one loader and one generator.
+2. Store loaded chunks in the instance (`HashMap<ChunkPos, Chunk>`) with `get_block` and
+   `set_block`. `set_block` marks the section dirty. The sync pass sends Block Update or Section
+   Blocks Update to the viewers.
+3. Track the chunks that each player has loaded. When a player goes into a new chunk, send Set
+   Center Chunk, send new chunks and unload old chunks. Use Chunk Batch Received to control the
+   speed.
+4. Handle block break and block place. Fire `BlockBreak` and `BlockPlace` (cancelable). On
+   cancel, send the old block again so that the client does not desync.
+5. Add a `BlockPlacementRule` trait for blocks whose state depends on their neighbors (walls,
+   fences, stairs). The core has the trait only. The rules go in `endstone-vanilla`.
 
-## Step 4: Player movement and chunk streaming
+Done when: a player can fly far in any direction with no gaps, and a cancelled block break does
+not leave a ghost block.
 
-1. Add position, rotation, on-ground and gamemode to `Player`.
-2. Send Synchronize Player Position at spawn. Handle Confirm Teleportation.
-3. Handle the movement packets. Validate them (speed limit, no NaN values).
-4. Track the chunks each player has loaded. When a player goes into a new chunk, send
-   Set Center Chunk, send new chunks and unload old chunks.
-5. Use the client "chunks per tick" answer (Chunk Batch Received) to limit chunk sending speed.
-6. Support game mode changes (Game Event packet).
+## Milestone 5: Entities and visibility
 
-Done when: a player can fly far in any direction and the world keeps loading with no gaps.
-
-## Step 5: World model and storage
-
-Done: `World` and `Worlds` with one world for each dimension; the three vanilla dimensions are
-loaded by default and all are sent in Login (play). Player data (position, rotation, dimension,
-game mode) is saved at leave, every 6000 ticks and at shutdown, and is used again at join.
-
-1. Make `World` hold loaded chunks in memory (`HashMap<ChunkPos, Chunk>`), with
-   `get_block` and `set_block`.
-2. Make `ChunkProvider` (or a new `WorldGenerator` trait) generate chunks that are not loaded.
-3. Add Anvil (region file) read and write. Note: sandstone lists sNBT and Anvil as TODO. Put the
-   NBT and region code in sandstone if possible.
-4. Save chunks that changed, at an interval and at shutdown.
-5. Move a player between dimensions with the Respawn packet (`Player::change_dimension`).
-6. Save a `level.dat` with the world spawn point.
-
-Done when: a world from vanilla loads, and a block change stays after a restart.
-
-## Step 6: Entities and other players
-
-1. Add an entity ID allocator and an `Entity` model (position, velocity, type, metadata).
-   Think about an ECS (for example `bevy_ecs` or `hecs`) now, before entity code gets large.
+1. Add the `Entity` struct, the entity ID allocator, `EntityBehavior`, the spatial grid and
+   dirty-flag sync, as in "Design without ECS".
 2. Show players to each other: Player Info Update, Spawn Entity, movement, head rotation,
    Remove Entities.
-3. Track which players can see which entities (view distance).
-4. Send animations (arm swing) and equipment.
+3. Add a view distance for each entity, and `EntityEnterView` and `EntityLeaveView` events.
+4. Send metadata, equipment, animations and passengers.
+5. Add a benchmark: 1000 entities that move each tick in one instance, with 20 viewers.
 
-Done when: two clients can see each other move.
+Done when: two clients can see each other move, and the benchmark keeps 20 TPS. If it does not,
+write down the reason before you change the design.
 
-## Step 7: Blocks and inventory
+## Milestone 6: Inventories and menus
 
-1. Handle block break (Player Action) and block place (Use Item On). Send Block Update to all
-   players that can see the chunk.
-2. Add player inventory: slots, held item, creative inventory action, click container.
-3. Add item drops and item pickup.
-4. Add survival break timing and tool rules later.
+1. Add the player inventory: slots, held item, creative inventory action, click container.
+   Validate clicks on the server and resync on error.
+2. Add `Menu`: a custom inventory window with a handler for each click and an option to make
+   it read only. Minigame servers use menus for kits, shops and selectors.
+3. Add the item component API (name, lore, custom model data, enchantment glint, custom data).
+4. Fire `InventoryClick` and `ItemUse` (cancelable).
 
-Done when: a creative player can build and break blocks, and other players see the changes.
+Done when: an example shows a read-only selector menu, and a click on an item moves the player
+to an instance with no inventory desync.
 
-## Step 8: Server life cycle and operations
+## Milestone 7: World formats and templates
 
-1. Graceful shutdown: kick players with a message, save worlds, stop plugins (`on_disable`).
-2. Watch the tick time. Log a warning when a tick takes too long.
-3. Add a `/tps` command and simple metrics.
-4. Add config reload.
-5. Add operator and permission data files (ops, bans, whitelist).
+1. Make a fast single-file format for small maps (similar to Minestom Polar). It loads a full
+   map into memory in milliseconds.
+2. Add instance templates: load a map once, then make many instances from it with copy on
+   write. Add `instance.reset()` to go back to the template.
+3. Add schematic read and paste (Sponge schematic format).
+4. Add Anvil read and write in `endstone-vanilla`. Put NBT and region code in sandstone if
+   possible.
 
-Done when: Ctrl+C saves the world with no data loss.
+Done when: a server makes 50 instances from one template in less than one second, and a reset
+removes all block changes.
 
-## Step 9: Plugin API growth
+## Milestone 8: Network safety and proxy support
 
-1. Add more events: chat, command, block break, block place, move, damage. Each event that
-   changes state must be possible to cancel.
-2. Add a scheduler for plugins (run a task after N ticks, or every N ticks).
-3. Give plugins a safe API (`ctx.broadcast`, `ctx.player(id).send_message`) so they do not
-   build raw packets.
-4. Plugin model: see the investigation in `docs/plugins.md`. Recommended order: stable typed
-   Rust API, then a Lua host (`mlua`, Luau sandbox), then optional WASM.
+1. Add Velocity modern forwarding (and the legacy BungeeCord format) for servers behind a proxy.
+2. Add packet rate limits and packet size limits for each connection. Kick a client that sends
+   too much.
+3. Validate strings (UTF-8, length) and positions (no NaN, no very large values).
+4. Add the Transfer and Cookie API, so that a server can send a player to another server.
+5. Add a graceful shutdown: kick players with a message, save, call `on_disable`.
+6. Watch the tick time. Log a warning when a tick takes too long. Add simple metrics.
 
-Done when: an example plugin (spawn protection, for example) works with only the public API.
+Done when: the server works behind Velocity, and a test client that sends invalid or too many
+packets is kicked and does not affect other players.
 
-## Step 10: Game mechanics
+## Milestone 9: Lighting
 
-Add vanilla mechanics in order of value: gravity and collision, health and damage, hunger,
-day and night cycle, weather, mobs, redstone, world generation with terrain. Each one is a
-large project. Do them one at a time.
+1. Add an optional light engine (sky light and block light) that updates light when blocks
+   change.
+2. Let an instance turn off light calculation (full bright) for maps that do not need it.
+
+Done when: a torch placed in a dark room lights the room, and the client shows the correct
+light after a reload.
+
+## Milestone 10: Test tools
+
+1. Add `endstone-test` with a headless client made with sandstone: join, move, chat, click,
+   break and place blocks, and read the packets that it receives.
+2. Add a helper that starts a server on a random port inside `cargo test`.
+3. Write tests for the earlier milestones (events, commands, instances, menus).
+4. Add CI (fmt, clippy, test) when the tests are stable.
+
+Done when: `cargo test` joins two headless clients, and one client sees a block change that the
+other client makes.
+
+## Milestone 11: Optional vanilla modules
+
+Put each module in `endstone-vanilla`. Each module is a plugin that a developer can add or leave
+out. Order of value: gravity and collision, damage and death, item drops and pickup, block
+placement rules, survival break timing, hunger, day and night cycle, weather, mobs, redstone,
+terrain generation. Each one is a large project. Do them one at a time.
+
+## Milestone 12: Script plugins
+
+See the investigation in `docs/plugins.md`. Do this only after the Rust API is stable. Order:
+a Lua host (`mlua`, Luau sandbox), then optional WASM. Script hosts use the same events and
+actions as Rust plugins.
+
+## Version update process
+
+Endstone supports one game version at a time. To update quickly:
+
+1. Generate packet IDs, registries, block states and item data from the vanilla data reports
+   (`java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --all`). Keep the generator
+   in sandstone. Do not use a Fabric mod for data that the reports already give.
+2. Keep generated code out of hand-written code, so that an update is mostly "run the
+   generator".
+3. Write down each update in a short checklist (`docs/updating.md`), so that other people can
+   do it. Valence stopped because only one person knew how to do the update.
 
 ## Work that belongs in sandstone
 
@@ -193,9 +345,10 @@ Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when pos
 - `LoginSuccessPacket` has a `session_id` field that is not in the protocol.
 - `mojang_api` types (such as `HasJoinedResponse`) are not re-exported from sandstone.
 - `receive_packet` is not cancel safe (Endstone uses `try_receive_packet` to avoid this).
-- sNBT and Anvil format are not available yet (step 5).
+- sNBT and Anvil format are not available yet (milestone 7).
 - `CraftConnection` cannot split into read and write halves. A split would let reads and writes
   run in separate tasks.
+- A data generator from the vanilla data reports (see "Version update process").
 
 To use a local sandstone copy while you change it, add this to `Cargo.toml`:
 

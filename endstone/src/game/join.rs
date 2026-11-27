@@ -1,0 +1,166 @@
+//! Put a player who finished login into an instance, and move players between instances.
+//!
+//! The join order is the same as vanilla `PlayerList.placeNewPlayer`: Login (play), the spawn
+//! point, the position, then the chunks.
+
+use crate::game::GameContext;
+use crate::instance::{ChunkView, Instance, InstanceId, send_chunks, unload_chunks};
+use crate::network::ConnectionHandle;
+use crate::network::login::GameProfile;
+use crate::player::gamemode::GameMode;
+use crate::player::{Player, PlayerId, PlayerSpawn, Vec3};
+use log::warn;
+use sandstone::protocol::game::player::RespawnKeptData;
+use sandstone::protocol::packets::{LoginInfoPacket, Packet, RespawnPacket, SetDefaultSpawnPositionPacket};
+use sandstone::protocol::serialization::serializer_error::SerializingErr;
+use sandstone::protocol::serialization::serializer_types::PrefixedArray;
+use sandstone::protocol_types::datatypes::game_types::Position;
+use sandstone::protocol_types::datatypes::var_types::VarInt;
+
+/// Make the player, add it to `ctx.players` and send all join packets.
+pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, profile: GameProfile, spawn: PlayerSpawn) -> Result<PlayerId, SerializingErr> {
+	let instance = ctx.instances.get(spawn.instance).expect("the caller checks the instance");
+
+	// The client treats entity ID 0 as "not assigned" and crashes, so start at 1.
+	// TODO(plan milestone 5): use an entity ID allocator.
+	let entity_id = handle.id.0 as i32 + 1;
+	let mut player = Player::new(PlayerId::default(), handle.clone(), entity_id, profile, &spawn);
+
+	send_login(ctx, &player, instance)?;
+	send_spawn_point(&player, instance)?;
+	let (position, yaw, pitch) = (player.position, player.yaw, player.pitch);
+	player.teleport(position, yaw, pitch);
+	send_view(ctx.config.view_distance, &mut player, instance, position, true);
+
+	Ok(ctx.players.insert_with(handle.id, |id| {
+		player.id = id;
+		player
+	}))
+}
+
+fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result<(), SerializingErr> {
+	let config = &ctx.config;
+	let dimension_names = ctx.instances.dimension_keys().into_iter().map(|k| k.identifier()).collect::<Result<Vec<_>, _>>()?;
+	player.connection.send(Packet::LoginInfo(LoginInfoPacket::new(
+		player.entity_id,
+		false,
+		PrefixedArray::new(dimension_names),
+		config.max_players.into(),
+		config.view_distance.into(),
+		config.simulation_distance.into(),
+		false,
+		true,
+		false,
+		VarInt(instance.dimension_type.registry_id()),
+		instance.dimension_key.identifier()?,
+		0,
+		player.game_mode.to_protocol(),
+		GameMode::previous_to_protocol(player.previous_game_mode),
+		false,
+		instance.flat,
+		false,
+		None,
+		None,
+		VarInt(0),
+		VarInt(instance.dimension_type.sea_level),
+		config.online_mode,
+		false,
+	)));
+	Ok(())
+}
+
+fn send_respawn(player: &Player, instance: &Instance) -> Result<(), SerializingErr> {
+	player.connection.send(Packet::Respawn(RespawnPacket::new(
+		VarInt(instance.dimension_type.registry_id()),
+		instance.dimension_key.identifier()?,
+		0,
+		player.game_mode.to_protocol(),
+		GameMode::previous_to_protocol(player.previous_game_mode),
+		false,
+		instance.flat,
+		false,
+		None,
+		None,
+		VarInt(0),
+		VarInt(instance.dimension_type.sea_level),
+		// The player is the same entity, so the client keeps the attributes and the metadata.
+		RespawnKeptData {
+			keep_attributes: true,
+			keep_metadata: true,
+		},
+	)));
+	Ok(())
+}
+
+/// The spawn point of the instance (vanilla sends it after Login so the compass points to it).
+fn send_spawn_point(player: &Player, instance: &Instance) -> Result<(), SerializingErr> {
+	let spawn = instance.spawn;
+	player.connection.send(Packet::SetDefaultSpawnPosition(SetDefaultSpawnPositionPacket::new(
+		instance.dimension_key.identifier()?,
+		Position::new(spawn.x as i64, spawn.y as i64, spawn.z as i64),
+		spawn.yaw,
+		0.0,
+	)));
+	Ok(())
+}
+
+/// Send the chunks around the player, and remember them as the chunk view of the player.
+fn send_view(view_distance: i32, player: &mut Player, instance: &Instance, position: Vec3, after_respawn: bool) {
+	let view = ChunkView::around(position, view_distance);
+	send_chunks(&player.connection, instance, view, after_respawn);
+	player.chunk_view = Some(view);
+}
+
+/// Move a player to a position in an instance (the same instance or a different one).
+///
+/// If the dimension type changes, the client must make a new level, so this sends Respawn, the
+/// position and then the chunks (the vanilla order). The client shows a loading screen until the
+/// chunk at the player arrives.
+///
+/// If the dimension type does not change, the client keeps its level and shows no loading screen.
+/// So this sends the new chunks first (they replace the old chunks at the same positions), then
+/// the position, then it unloads the old chunks that are not in the new view. The player is never
+/// in a chunk that the client does not have, so the player does not fall.
+pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: InstanceId, position: Vec3, rotation: Option<(f32, f32)>) {
+	let GameContext {
+		config,
+		players,
+		instances,
+		..
+	} = ctx;
+	let Some(player) = players.get_mut(player_id) else { return };
+	let Some(target) = instances.get(instance_id) else {
+		warn!("Cannot move {} to instance {instance_id:?}: the instance does not exist", player.name);
+		return;
+	};
+	if !position.is_finite() {
+		warn!("Cannot move {} to a position that is not finite: {position:?}", player.name);
+		return;
+	}
+	let (yaw, pitch) = rotation.unwrap_or((player.yaw, player.pitch));
+	let same_type = instances.get(player.instance).is_some_and(|i| i.dimension_type == target.dimension_type);
+
+	if same_type {
+		let old_view = player.chunk_view.take();
+		player.instance = instance_id;
+		send_view(config.view_distance, player, target, position, false);
+		player.teleport(position, yaw, pitch);
+		if let Some(old_view) = old_view {
+			unload_chunks(&player.connection, old_view, player.chunk_view);
+		}
+	} else {
+		if let Err(e) = send_respawn(player, target) {
+			warn!("Cannot move {} to instance {instance_id:?}: {e}", player.name);
+			return;
+		}
+		// The client removes all chunks when it makes the new level.
+		player.chunk_view = None;
+		player.instance = instance_id;
+		player.teleport(position, yaw, pitch);
+		send_view(config.view_distance, player, target, position, true);
+	}
+
+	if let Err(e) = send_spawn_point(player, target) {
+		warn!("Cannot send the spawn point of instance {instance_id:?} to {}: {e}", player.name);
+	}
+}
