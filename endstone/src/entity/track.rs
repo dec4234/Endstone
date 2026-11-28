@@ -103,7 +103,9 @@ pub(crate) struct Updates {
 
 /// Make the update packets of this tick and clear the changes. A target that no viewer saw yet
 /// gets no movement packets: its spawn packets have the current state.
-pub(crate) fn take_updates(tracked: &mut Tracked, placement: &Placement) -> Updates {
+///
+/// `is_player`: the target is a player, so it gets its own velocity (knockback) too.
+pub(crate) fn take_updates(tracked: &mut Tracked, placement: &Placement, is_player: bool) -> Updates {
 	let mut updates = Updates::default();
 	let id = VarInt(tracked.network_id);
 	let now = placement.sent_state();
@@ -163,7 +165,11 @@ pub(crate) fn take_updates(tracked: &mut Tracked, placement: &Placement) -> Upda
 	tracked.force_sync = false;
 
 	if let Some(velocity) = tracked.velocity.take() {
-		updates.viewers.push(Packet::SetEntityVelocity(SetEntityVelocityPacket::new(id, lp(velocity))));
+		let packet = Packet::SetEntityVelocity(SetEntityVelocityPacket::new(id, lp(velocity)));
+		if is_player {
+			updates.own.push(packet.clone());
+		}
+		updates.viewers.push(packet);
 	}
 	if let Some(metadata) = tracked.metadata.take_changes() {
 		let packet = Packet::SetEntityMetadata(SetEntityMetadataPacket::new(id, metadata));
@@ -214,31 +220,31 @@ mod tests {
 	#[test]
 	fn first_sync_sends_no_movement() {
 		let mut t = Tracked::new(8);
-		assert!(take_updates(&mut t, &at(0.0, 0.0)).viewers.is_empty());
-		assert!(take_updates(&mut t, &at(0.0, 0.0)).viewers.is_empty(), "no change, no packet");
+		assert!(take_updates(&mut t, &at(0.0, 0.0), false).viewers.is_empty());
+		assert!(take_updates(&mut t, &at(0.0, 0.0), false).viewers.is_empty(), "no change, no packet");
 	}
 
 	#[test]
 	fn small_moves_are_deltas_and_far_moves_are_syncs() {
 		let mut t = Tracked::new(8);
-		take_updates(&mut t, &at(0.0, 0.0));
-		let u = take_updates(&mut t, &at(0.25, 0.0));
+		take_updates(&mut t, &at(0.0, 0.0), false);
+		let u = take_updates(&mut t, &at(0.25, 0.0), false);
 		assert!(matches!(&u.viewers[..], [Packet::UpdateEntityPosition(p)] if matches!(p.delta.movement, EntityDeltaMovement::Linear { delta_x: 1024, .. })));
 
-		let u = take_updates(&mut t, &at(0.25, 90.0));
+		let u = take_updates(&mut t, &at(0.25, 90.0), false);
 		assert!(matches!(&u.viewers[..], [Packet::UpdateEntityRotation(_), Packet::SetHeadRotation(_)]));
 
-		let u = take_updates(&mut t, &at(20.0, 90.0));
+		let u = take_updates(&mut t, &at(20.0, 90.0), false);
 		assert!(matches!(&u.viewers[..], [Packet::EntityPositionSync(_)]), "more than 8 blocks does not fit in a delta");
 	}
 
 	#[test]
 	fn deltas_do_not_drift() {
 		let mut t = Tracked::new(8);
-		take_updates(&mut t, &at(0.0, 0.0));
+		take_updates(&mut t, &at(0.0, 0.0), false);
 		let mut client = 0i64;
 		for i in 1..=1000 {
-			let u = take_updates(&mut t, &at(i as f64 * 0.013, 0.0));
+			let u = take_updates(&mut t, &at(i as f64 * 0.013, 0.0), false);
 			if let [Packet::UpdateEntityPosition(p)] = &u.viewers[..]
 				&& let EntityDeltaMovement::Linear {
 					delta_x,
@@ -256,9 +262,9 @@ mod tests {
 		let mut t = Tracked::new(8);
 		t.metadata.set_flag(crate::entity::meta::EntityFlag::GLOWING, true);
 		t.swings.push(Hand::Off);
-		let u = take_updates(&mut t, &at(0.0, 0.0));
+		let u = take_updates(&mut t, &at(0.0, 0.0), false);
 		assert_eq!(u.own.len(), 1);
 		assert!(matches!(&u.viewers[..], [Packet::SetEntityMetadata(_), Packet::SwingAnimation(_)]));
-		assert!(take_updates(&mut t, &at(0.0, 0.0)).viewers.is_empty());
+		assert!(take_updates(&mut t, &at(0.0, 0.0), false).viewers.is_empty());
 	}
 }

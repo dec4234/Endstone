@@ -5,6 +5,7 @@ pub(crate) mod entity;
 mod inventory;
 pub(crate) mod join;
 pub mod metrics;
+mod physics;
 mod save;
 
 use crate::attachment::Attachments;
@@ -204,6 +205,12 @@ impl GameContext {
 			Packet::SetPlayerPositionRotation(p) => self.handle_move(id, Some(Vec3::new(p.x, p.y, p.z)), Some((p.yaw, p.pitch)), p.flags.on_ground()),
 			Packet::SetPlayerRotation(p) => self.handle_move(id, None, Some((p.yaw, p.pitch)), p.flags.on_ground()),
 			Packet::SetPlayerMovementFlags(p) => self.handle_move(id, None, None, p.flags.on_ground()),
+			Packet::PlayerAbilitiesServer(p) => {
+				player.flying = p.flags.flying();
+				if player.flying {
+					player.fall_distance = 0.0;
+				}
+			}
 			Packet::ChatMessage(p) => {
 				if self.check_chat_text(id, &p.message) {
 					self.handle_chat(id, instance, p.message);
@@ -316,7 +323,7 @@ impl GameContext {
 			return;
 		}
 		if position.is_none() && rotation.is_none() {
-			player.on_ground = on_ground;
+			self.update_player_physics(id, 0.0, on_ground);
 			return;
 		}
 
@@ -340,7 +347,7 @@ impl GameContext {
 			player.position = to.position;
 			player.yaw = to.yaw;
 			player.pitch = to.pitch;
-			player.on_ground = on_ground;
+			self.update_player_physics(id, to.position.y - from.position.y, on_ground);
 		}
 	}
 }
@@ -544,7 +551,7 @@ impl Game {
 	}
 
 	/// One tick: keep-alive, the scheduler, `ServerTick`, `InstanceTick` for each instance, then
-	/// the entity behaviors. At the end: the command queue, the commands, the block changes, the
+	/// the entity behaviors and the entity physics. At the end: the command queue, the commands, the block changes, the
 	/// chunks and the entities (the sync pass needs the chunks that the clients have).
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
@@ -566,6 +573,7 @@ impl Game {
 			}
 		}
 		ctx.tick_entities();
+		ctx.tick_physics();
 		ctx.apply_commands();
 		ctx.sync_commands();
 		ctx.sync_blocks();

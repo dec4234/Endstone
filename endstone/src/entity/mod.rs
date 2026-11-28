@@ -13,8 +13,12 @@
 //! Players are not in `ctx.entities`, but they are entities for the client. An `EntityRef`
 //! points to a player or to an entity, so the visibility, the passengers and the events use one
 //! type for both.
+//!
+//! Physics is optional: an entity with a `Physics` component (see `Entity::with_physics`) falls,
+//! stops at blocks, walks up steps and gets pushed. Other entities use no physics time.
 
 pub mod meta;
+pub mod physics;
 pub(crate) mod track;
 
 use crate::attachment::{Attachments, impl_attachments};
@@ -25,6 +29,7 @@ use crate::item::ItemStack;
 use crate::player::{Hand, PlayerId, Vec3};
 use crate::skin::{EntityProfile, Skin, set_skin_property};
 use meta::Metadata;
+pub use physics::{Aabb, Physics};
 use sandstone::protocol::game::world::block_state_table::ENTITY_TYPES;
 use sandstone::protocol::packets::packet_parts::{EquipmentEntry, EquipmentList};
 use sandstone::protocol_types::datatypes::game_types::EquipmentSlot as ProtocolSlot;
@@ -310,6 +315,7 @@ pub struct Entity {
 	pub(crate) profile_changed: bool,
 	pub(crate) tracked: Tracked,
 	pub(crate) behavior: Option<Box<dyn EntityBehavior>>,
+	pub(crate) physics: Option<Box<Physics>>,
 	attachments: Attachments,
 }
 
@@ -346,7 +352,46 @@ impl Entity {
 			profile_changed: false,
 			tracked: Tracked::new(DEFAULT_VIEW_DISTANCE),
 			behavior: None,
+			physics: None,
 			attachments: Attachments::new(),
+		}
+	}
+
+	/// Give the entity physics: gravity, drag, block collision, step-up and push. Use
+	/// `Physics::for_type(ty)` for the vanilla values of the type.
+	///
+	/// ```ignore
+	/// let ty = EntityType::from_name("zombie").unwrap();
+	/// ctx.spawn_entity(instance, Entity::new(ty, position).with_physics(Physics::for_type(ty)));
+	/// ```
+	pub fn with_physics(mut self, physics: Physics) -> Self {
+		self.physics = Some(Box::new(physics));
+		self
+	}
+
+	/// The physics state. `None` if the entity has no physics.
+	pub fn physics(&self) -> Option<&Physics> {
+		self.physics.as_deref()
+	}
+
+	pub fn physics_mut(&mut self) -> Option<&mut Physics> {
+		self.physics.as_deref_mut()
+	}
+
+	/// Add or remove the physics of the entity.
+	pub fn set_physics(&mut self, physics: Option<Physics>) {
+		self.physics = physics.map(Box::new);
+	}
+
+	/// The bounding box of the entity at its position. An entity with no physics gets the
+	/// vanilla size of its type.
+	pub fn bounding_box(&self) -> Aabb {
+		match &self.physics {
+			Some(p) => p.bounding_box(self.position),
+			None => {
+				let (width, height) = self.entity_type.size();
+				Aabb::of_entity(self.position, width, height)
+			}
 		}
 	}
 
@@ -480,6 +525,9 @@ impl Entity {
 			self.set_rotation(yaw, pitch);
 			self.head_yaw = yaw;
 			self.tracked.force_sync = true;
+			if let Some(physics) = &mut self.physics {
+				physics.set_fall_distance(0.0);
+			}
 		}
 	}
 
@@ -501,14 +549,26 @@ impl Entity {
 		self.on_ground = on_ground;
 	}
 
-	/// Set the velocity in blocks for each tick, and send it to the viewers. The server does no
-	/// physics: the client moves the entity for some types (for example, items and arrows), and
-	/// the server position does not change.
+	/// Set the velocity in blocks for each tick, and send it to the viewers. An entity with
+	/// physics moves with this velocity. For an entity with no physics, the server position does
+	/// not change: only the client moves some types (for example, items and arrows).
 	pub fn set_velocity(&mut self, velocity: Vec3) {
 		if velocity.is_finite() {
 			self.velocity = velocity;
 			self.tracked.velocity = Some(velocity);
 		}
+	}
+
+	/// Add an impulse to the velocity (for example knockback or an explosion), and send the new
+	/// velocity to the viewers.
+	pub fn push(&mut self, impulse: Vec3) {
+		let v = self.velocity;
+		self.set_velocity(Vec3::new(v.x + impulse.x, v.y + impulse.y, v.z + impulse.z));
+	}
+
+	/// Change the velocity with no packet to the viewers (the physics step uses it).
+	pub(crate) fn set_velocity_silent(&mut self, velocity: Vec3) {
+		self.velocity = velocity;
 	}
 
 	pub fn metadata(&self) -> &Metadata {

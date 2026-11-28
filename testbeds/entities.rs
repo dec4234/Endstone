@@ -1,4 +1,4 @@
-//! Milestone 5 test: entities and visibility.
+//! Milestone 5 test: entities and visibility. Milestone 13 test: entity physics.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin entities`, then in the game (creative mode):
 //! - Two players see each other move, look, sneak, sprint, swing and hold items.
@@ -10,18 +10,31 @@
 //!   rules, so the example adds this one).
 //! - `/hide <player>` and `/show <player>`: hide a player from you.
 //! - `/entities`: the number of entities and the players and entities that you see.
+//!
+//! Physics (milestone 13). East of the spawn (x 10 to 30) is uneven ground with slabs, and a
+//! stone wall at x = 31:
+//! - `/spawn <type>` entities have physics: they fall and stop on the blocks.
+//! - `/rain [count]`: drop `count` zombies with physics (500 by default) onto the uneven ground.
+//!   They must stop on the blocks with no jitter, and `/tick` must stay below 50 ms.
+//! - `/shove`: push the nearest entity hard in your look direction. Look at the wall: the entity
+//!   stops at the wall.
+//! - Hit an entity with physics to knock it back. Entities push each other, and you push them.
+//! - `/knock`: knock yourself back and up (Set Entity Velocity to the player).
+//! - Fall from a height: the chat shows the fall distance when you land (`EntityLand`).
+//! - `/clearmobs`: remove all entities with physics. `/tick`: the tick time and the TPS.
 
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::entity::meta::EntityFlag;
-use endstone::entity::{Animation, EquipmentSlot};
-use endstone::event::{EntityEnterView, EntityLeaveView, PlayerAttackEntity, PlayerInteractEntity, PlayerJoin, PlayerPreJoin, PlayerToggleSneak};
+use endstone::entity::{Animation, EquipmentSlot, Physics};
+use endstone::event::{EntityEnterView, EntityLand, EntityLeaveView, PlayerAttackEntity, PlayerInteractEntity, PlayerJoin, PlayerPreJoin, PlayerToggleSneak};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
 use endstone::plugin::builtin::LoggingPlugin;
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK};
-use endstone::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_SLAB, STONE, STONE_BRICKS};
+use endstone::{BlockPos, Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
 use log::info;
+use endstone::plugin::DebugScoreboardPlugin;
 
 /// Walk in a circle around a center point.
 struct WalkInCircle {
@@ -61,6 +74,65 @@ fn spawn(ctx: &mut GameContext, instance: InstanceId, name: &str, position: Vec3
 	ctx.spawn_entity(instance, Entity::new(EntityType::from_name(name)?, position))
 }
 
+/// An entity with the vanilla physics of its type.
+fn with_physics(ty: EntityType, position: Vec3) -> Entity {
+	Entity::new(ty, position).with_physics(Physics::for_type(ty))
+}
+
+/// The unit vector of the look direction on X and Z.
+fn look_direction(yaw: f32) -> (f64, f64) {
+	let yaw = (yaw as f64).to_radians();
+	(-yaw.sin(), yaw.cos())
+}
+
+/// The height of the uneven ground at a column of the physics area: 0 to 2 blocks, or a slab
+/// (-1).
+fn ground_height(x: i32, z: i32) -> i32 {
+	match (x * 7 + z * 13).rem_euclid(6) {
+		0 | 1 => 0,
+		2 | 5 => 1,
+		3 => 2,
+		_ => -1,
+	}
+}
+
+/// Build the physics area: uneven ground from x = 10 to 30, and a stone wall at x = 31.
+fn build_physics_area(instance: &mut Instance, top: i32) {
+	for x in 10..=30 {
+		for z in -10..=10 {
+			match ground_height(x, z) {
+				-1 => {
+					instance.set_block(BlockPos::new(x, top, z), OAK_SLAB);
+				}
+				h => {
+					for dy in 0..h {
+						instance.set_block(BlockPos::new(x, top + dy, z), STONE);
+					}
+				}
+			}
+		}
+	}
+	for z in -10..=10 {
+		for dy in 0..4 {
+			instance.set_block(BlockPos::new(31, top + dy, z), STONE_BRICKS);
+		}
+	}
+}
+
+/// Drop `count` zombies with physics onto the uneven ground.
+fn rain(ctx: &mut GameContext, world: InstanceId, top: f64, count: usize) -> CommandResult {
+	let zombie = EntityType::from_name("zombie").ok_or("Unknown type")?;
+	for i in 0..count {
+		// A grid over the uneven ground, at different heights.
+		let (x, z) = (10.5 + (i % 20) as f64, -9.5 + ((i / 20) % 20) as f64);
+		let height = top + 10.0 + (i % 7) as f64 + (i / 400) as f64 * 3.0;
+		ctx.spawn_entity(world, with_physics(zombie, Vec3::new(x, height, z)).with_rotation((i * 37 % 360) as f32, 0.0));
+	}
+	ctx.players
+		.broadcast(TextComponent::new(format!("{count} zombies fall. Use /tick to see the tick time.")).color(TextColor::Aqua));
+	Ok(())
+}
+
 fn nearest(ctx: &GameContext, player: endstone::PlayerId) -> Option<EntityId> {
 	let p = ctx.players.get(player)?;
 	let distance = |e: &Entity| {
@@ -96,6 +168,7 @@ impl Plugin for Entities {
 		let dimension = DimensionType::OVERWORLD;
 		let world = ctx.instances.add(Instance::new(dimension, FlatGenerator::new(&dimension, &layers, "minecraft:plains")));
 		let y = -60.0;
+		build_physics_area(ctx.instances.get_mut(world).expect("just added"), y as i32);
 
 		let center = Vec3::new(0.5, y, 10.5);
 		let zombie = Entity::new(EntityType::from_name("zombie").expect("vanilla type"), center).with_behavior(WalkInCircle {
@@ -123,9 +196,53 @@ impl Plugin for Entities {
 			let (instance, position, yaw) = (p.instance(), p.position, p.yaw);
 			let name = cmd.args.string("type").expect("checked by the parse");
 			let ty = EntityType::from_name(name).ok_or("Unknown type")?;
-			ctx.spawn_entity(instance, Entity::new(ty, position).with_rotation(yaw, 0.0)).ok_or("The instance does not exist")?;
+			ctx.spawn_entity(instance, with_physics(ty, position).with_rotation(yaw, 0.0)).ok_or("The instance does not exist")?;
 			Ok(())
 		})));
+		ctx.commands.register(
+			literal("rain")
+				.executes(move |ctx, _| rain(ctx, world, y, 500))
+				.then(argument("count", ArgumentType::integer_range(1, 2000)).executes(move |ctx, cmd| rain(ctx, world, y, cmd.args.integer("count").expect("checked by the parse") as usize))),
+		);
+		ctx.commands.register(literal("clearmobs").executes(|ctx, cmd| {
+			let ids: Vec<EntityId> = ctx.entities.iter().filter(|(_, e)| e.physics().is_some()).map(|(id, _)| id).collect();
+			for id in &ids {
+				ctx.remove_entity(*id);
+			}
+			ctx.players.get(cmd.player()?).ok_or("You are not online")?.send_message(format!("Removed {} entities", ids.len()));
+			Ok(())
+		}));
+		ctx.commands.register(literal("shove").executes(|ctx, cmd| {
+			let player = cmd.player()?;
+			let yaw = ctx.players.get(player).ok_or("You are not online")?.yaw;
+			let target = nearest(ctx, player).ok_or("There is no entity")?;
+			if ctx.entities.get(target).is_some_and(|e| e.physics().is_none()) {
+				return Err("The nearest entity has no physics".into());
+			}
+			let (dx, dz) = look_direction(yaw);
+			ctx.push(target, Vec3::new(dx * 3.0, 0.3, dz * 3.0));
+			Ok(())
+		}));
+		ctx.commands.register(literal("knock").executes(|ctx, cmd| {
+			let player = cmd.player()?;
+			let yaw = ctx.players.get(player).ok_or("You are not online")?.yaw;
+			let (dx, dz) = look_direction(yaw);
+			ctx.push(player, Vec3::new(-dx, 0.6, -dz));
+			Ok(())
+		}));
+		ctx.commands.register(literal("tick").executes(|ctx, cmd| {
+			let m = ctx.metrics();
+			let physics = ctx.entities.iter().filter(|(_, e)| e.physics().is_some()).count();
+			let resting = ctx.entities.iter().filter(|(_, e)| e.physics().is_some() && e.on_ground() && e.velocity() == Vec3::default()).count();
+			let text = format!(
+				"Mean tick {:?}, longest {:?}, TPS {:.1}. {physics} entities with physics, {resting} at rest.",
+				m.mean_tick_time(),
+				m.max_tick_time(),
+				m.tps().unwrap_or(20.0)
+			);
+			ctx.players.get(cmd.player()?).ok_or("You are not online")?.send_message(text);
+			Ok(())
+		}));
 		ctx.commands.register(literal("ride").executes(|ctx, cmd| {
 			let player = cmd.player()?;
 			let vehicle = nearest(ctx, player).ok_or("There is no entity")?;
@@ -159,6 +276,7 @@ impl Plugin for Entities {
 		ctx.events.on(|ctx, e: &mut PlayerJoin| {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(TextComponent::new("Try /spawn, /ride, /dismount, /hide, /show and /entities. Click the zombie.").color(TextColor::Aqua));
+				p.send_message(TextComponent::new("Physics: go east (x 10 to 30). Try /rain, /shove, /knock, /tick and /clearmobs.").color(TextColor::Aqua));
 			}
 		});
 		// Vanilla gets a player off its vehicle when it sneaks.
@@ -180,6 +298,22 @@ impl Plugin for Entities {
 		});
 		ctx.events.on(|ctx, e: &mut PlayerAttackEntity| {
 			info!("{} hit {}", ctx.players.get(e.player).map_or("?", |p| p.name.as_str()), describe(ctx, e.target));
+			// Knockback for entities with physics.
+			let Some(yaw) = ctx.players.get(e.player).map(|p| p.yaw) else { return };
+			if let EntityRef::Entity(target) = e.target
+				&& ctx.entities.get(target).is_some_and(|t| t.physics().is_some())
+			{
+				let (dx, dz) = look_direction(yaw);
+				ctx.push(target, Vec3::new(dx * 0.5, 0.4, dz * 0.5));
+			}
+		});
+		ctx.events.on(|ctx, e: &mut EntityLand| {
+			if let EntityRef::Player(player) = e.target
+				&& e.fall_distance > 1.0
+				&& let Some(p) = ctx.players.get(player)
+			{
+				p.send_message(TextComponent::new(format!("You fell {:.2} blocks", e.fall_distance)).color(TextColor::Yellow));
+			}
 		});
 	}
 }
@@ -188,5 +322,5 @@ impl Plugin for Entities {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Entities).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(DebugScoreboardPlugin).plugin(Entities).plugin(LoggingPlugin).build().run().await
 }

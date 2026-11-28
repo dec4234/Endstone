@@ -96,6 +96,11 @@ pub struct Player {
 	pub yaw: f32,
 	pub pitch: f32,
 	pub on_ground: bool,
+	/// The distance that the player fell since it was last on the ground, from the movement
+	/// packets. See `fall_distance`.
+	pub(crate) fall_distance: f64,
+	/// The client says that the player flies (creative mode or `allow_flying`).
+	pub(crate) flying: bool,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
 	/// The permission level for commands (0 to 4). Use `GameContext::set_permission_level` to
@@ -156,6 +161,8 @@ impl Player {
 			yaw: spawn.yaw,
 			pitch: spawn.pitch,
 			on_ground: false,
+			fall_distance: 0.0,
+			flying: false,
 			game_mode: spawn.game_mode,
 			previous_game_mode: spawn.previous_game_mode,
 			permission_level: spawn.permission_level.min(4),
@@ -329,6 +336,7 @@ impl Player {
 		self.position = position;
 		self.yaw = yaw;
 		self.pitch = pitch;
+		self.fall_distance = 0.0;
 		self.pending_teleport = Some(id);
 		self.connection.send(Packet::SyncPlayerPosition(SyncPlayerPositionPacket::new(
 			VarInt(id),
@@ -348,6 +356,33 @@ impl Player {
 	/// while the client makes a new level.
 	pub fn chunk_view(&self) -> Option<ChunkView> {
 		self.chunks.view()
+	}
+
+	/// The distance that the player fell since it was last on the ground, in blocks. The server
+	/// gets it from the movement packets (the client moves the player). It is 0 while the player
+	/// flies, and a teleport sets it to 0.
+	pub fn fall_distance(&self) -> f64 {
+		self.fall_distance
+	}
+
+	pub fn set_fall_distance(&mut self, distance: f64) {
+		if distance.is_finite() {
+			self.fall_distance = distance.max(0.0);
+		}
+	}
+
+	/// True if the client says that the player flies.
+	pub fn is_flying(&self) -> bool {
+		self.flying
+	}
+
+	/// Set the velocity of the player on the client (Set Entity Velocity), in blocks for each
+	/// tick, for example for knockback. The client moves the player, so the server does not keep
+	/// the velocity. The other players see the velocity too.
+	pub fn set_velocity(&mut self, velocity: Vec3) {
+		if velocity.is_finite() {
+			self.tracked.velocity = Some(velocity);
+		}
 	}
 
 	/// The position of the eyes.

@@ -16,7 +16,7 @@ Some milestones need other milestones first. Do them in this order:
 
 | Order | Milestone | Needs |
 |---|---|---|
-| 1 | 13: Entity physics | Block collision (done) |
+| 1 | 13: Entity physics (done) | Block collision (done) |
 | 2 | 14: Damage, survival and PvP | 13 |
 | 3 | 15: Entity AI | 13; 14 for attack goals |
 | 4 | 16: World generation | Nothing (can start at any time) |
@@ -27,7 +27,7 @@ Some milestones need other milestones first. Do them in this order:
 Milestone 16 does not use the other milestones. Another person can do it at the same time as
 13 to 15.
 
-## Milestone 13: Entity physics
+## Milestone 13: Entity physics (done)
 
 Damage (knockback, fall damage) and AI (movement, jumps) both need physics. Put the physics
 engine in the core, but make it optional for each entity. A minigame NPC that stands still must
@@ -49,6 +49,20 @@ not use physics time.
 
 Done when: 500 entities with physics fall onto uneven ground, stop on the blocks with no jitter,
 and the tick stays below 50 ms. An entity pushed into a wall stops at the wall.
+
+**Done 2026-11-28.** `entity::physics`: `Physics` component (`Entity::with_physics`,
+`Physics::for_type`) with the bounding box from `EntityType::size`, gravity, vertical and
+horizontal drag, block friction (ice, slime), step-up, `collides` and `pushable` flags, and
+fall distance. Swept AABB move on each axis (Y, then the larger of X and Z first, the client
+order) with the sandstone collision shapes. An entity near a chunk that is not loaded does not
+move. Entity push uses the spatial grid (players push entities too). `EntityMove` and
+`EntityLand { target, fall_distance }` events. `Entity::push` and `GameContext::push` (a player
+gets Set Entity Velocity, to itself and its viewers). Players: `fall_distance`, `is_flying`
+(from Player Abilities) and `EntityLand` from the movement packets; a teleport resets the fall
+distance. The physics step runs after the entity behaviors. Tests in `game::physics`: 500 falling
+zombies on uneven ground stop with no jitter (slowest tick 3.6 ms in release), the wall stop,
+the slab step-up, push, and player fall distance and knockback. `examples/entities.rs` and
+`testbeds/entities.rs` (`/rain`, `/shove`, `/knock`, `/tick`, `/clearmobs`) show it.
 
 ## Milestone 14: Damage, survival and PvP plugin
 

@@ -3,15 +3,20 @@
 //! Run: `cargo run --example entities`, then in the game:
 //! - A zombie walks in a circle. Right-click it to make it glow. Hit it to see particles.
 //! - An armor stand shows a name. A chicken rides a pig.
+//! - Physics: cows fall from the sky onto a small hill. Hit a cow to knock it back. The chat
+//!   shows the fall distance when a cow lands.
 
+use endstone::entity::Physics;
 use endstone::entity::meta::{EntityFlag, Pose};
 use endstone::entity::{Animation, EquipmentSlot};
-use endstone::event::PlayerPreJoin;
+use endstone::event::{EntityLand, PlayerAttackEntity, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::plugin::DebugScoreboardPlugin;
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
-use endstone::{Entity, EntityBehavior, EntityId, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK, STONE_SLAB};
+use endstone::{
+	BlockPos, Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3,
+};
 
 /// A behavior is optional code for one entity. The server calls `tick` 20 times each second,
 /// and calls `interact` and `attack` when a player clicks the entity.
@@ -96,6 +101,47 @@ impl Plugin for Entities {
 		let pig = spawn(ctx, world, "pig", Vec3::new(4.5, y, 3.5));
 		let chicken = spawn(ctx, world, "chicken", Vec3::new(4.5, y, 3.5));
 		ctx.mount(pig, chicken);
+
+		// 4. Physics is optional for each entity. The zombie above has none: it moves only where
+		// its behavior puts it. These cows have physics: they fall, stop on the blocks, walk up
+		// slabs and push each other.
+		let instance = ctx.instances.get_mut(world).expect("just added");
+		for x in -8..-2 {
+			for z in 8..14 {
+				// A small hill with slabs on the side.
+				let top = if (-7..-3).contains(&x) && (9..13).contains(&z) {
+					1
+				} else {
+					0
+				};
+				for dy in 0..top {
+					instance.set_block(BlockPos::new(x, -60 + dy, z), GRASS_BLOCK);
+				}
+				if top == 0 {
+					instance.set_block(BlockPos::new(x, -60, z), STONE_SLAB);
+				}
+			}
+		}
+		let cow = EntityType::from_name("cow").expect("a vanilla entity type");
+		for i in 0..6 {
+			let position = Vec3::new(-7.5 + i as f64, y + 15.0 + i as f64 * 2.0, 10.5);
+			ctx.spawn_entity(world, Entity::new(cow, position).with_physics(Physics::for_type(cow)));
+		}
+
+		// Knockback: push an entity with physics away from the player that hits it.
+		ctx.events.on(|ctx, e: &mut PlayerAttackEntity| {
+			let EntityRef::Entity(target) = e.target else { return };
+			let Some(yaw) = ctx.players.get(e.player).map(|p| p.yaw.to_radians() as f64) else { return };
+			if ctx.entities.get(target).is_some_and(|t| t.physics().is_some()) {
+				ctx.push(target, Vec3::new(-yaw.sin() * 0.6, 0.4, yaw.cos() * 0.6));
+			}
+		});
+		// The core does no fall damage. It tells plugins the fall distance.
+		ctx.events.on(|ctx, e: &mut EntityLand| {
+			if let EntityRef::Entity(_) = e.target {
+				ctx.players.broadcast(TextComponent::new(format!("A cow fell {:.1} blocks", e.fall_distance)).color(TextColor::Yellow));
+			}
+		});
 	}
 }
 

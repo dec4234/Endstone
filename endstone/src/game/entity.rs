@@ -493,7 +493,7 @@ impl GameContext {
 		for (id, p) in self.players.iter_mut() {
 			let r = EntityRef::Player(id);
 			let placement = player_placement(p);
-			let u = take_updates(&mut p.tracked, &placement);
+			let u = take_updates(&mut p.tracked, &placement, true);
 			if !u.viewers.is_empty() || !u.own.is_empty() {
 				updates.insert(r, u);
 			}
@@ -505,7 +505,7 @@ impl GameContext {
 		for (id, e) in self.entities.iter_mut() {
 			let r = EntityRef::Entity(id);
 			let placement = entity_placement(e);
-			let u = take_updates(&mut e.tracked, &placement);
+			let u = take_updates(&mut e.tracked, &placement, false);
 			if !u.viewers.is_empty() {
 				updates.insert(r, u);
 			}

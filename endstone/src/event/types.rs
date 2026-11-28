@@ -1,6 +1,6 @@
 //! The events that the core fires.
 
-use crate::entity::EntityRef;
+use crate::entity::{EntityId, EntityRef};
 use crate::event::{Event, cancellable};
 use crate::instance::InstanceId;
 use crate::instance::block::BlockPos;
@@ -464,6 +464,48 @@ pub struct EntityLeaveView {
 impl Event for EntityLeaveView {
 	fn player(&self) -> Option<PlayerId> {
 		Some(self.viewer)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// The physics step moved an entity (see `Entity::with_physics`). Entities with no physics and
+/// players do not fire it (players fire `PlayerMove`). A listener can move the entity again.
+#[derive(Debug, Clone, Copy)]
+pub struct EntityMove {
+	pub entity: EntityId,
+	pub instance: InstanceId,
+	pub from: Vec3,
+	pub to: Vec3,
+}
+
+impl Event for EntityMove {
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
+/// A player or an entity with physics touched the ground after a fall. The core does no fall
+/// damage: a plugin uses `fall_distance` for it.
+///
+/// For an entity, the physics step fires it. For a player, the movement packets fire it (the
+/// client moves the player). A flying player has no fall distance.
+#[derive(Debug, Clone, Copy)]
+pub struct EntityLand {
+	pub target: EntityRef,
+	pub instance: InstanceId,
+	/// The distance of the fall, in blocks.
+	pub fall_distance: f64,
+}
+
+impl Event for EntityLand {
+	fn player(&self) -> Option<PlayerId> {
+		match self.target {
+			EntityRef::Player(id) => Some(id),
+			EntityRef::Entity(_) => None,
+		}
 	}
 
 	fn instance(&self) -> Option<InstanceId> {

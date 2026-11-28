@@ -1,0 +1,12 @@
+# TODO
+- Light engine improvements
+  - save light values
+  - chunk unload updates
+  - Two faces that each cover only part of one 1/16 cell are not combined. The vanilla engine combines the exact shapes.
+  - set_lighting after players joined changes only the chunks that they get after the change
+- npcs
+  - head follow
+  - player-like ai
+  - interaction events
+- communication
+  - title, subtitle, bossbar, etc.
