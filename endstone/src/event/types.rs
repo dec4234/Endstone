@@ -1,6 +1,6 @@
 //! The events that the core fires.
 
-use crate::entity::{EntityId, EntityRef};
+use crate::entity::{DamageSource, EntityId, EntityRef};
 use crate::event::{Event, cancellable};
 use crate::instance::InstanceId;
 use crate::instance::block::BlockPos;
@@ -512,6 +512,101 @@ impl Event for EntityLand {
 		Some(self.instance)
 	}
 }
+
+fn player_of(target: EntityRef) -> Option<PlayerId> {
+	match target {
+		EntityRef::Player(id) => Some(id),
+		EntityRef::Entity(_) => None,
+	}
+}
+
+/// A player or a living entity takes damage (`GameContext::damage`). Listeners can change the
+/// amount and the source. If a listener cancels the event, or the amount is not more than 0, the
+/// target takes no damage.
+///
+/// The core fires it for all damage, also for players in creative mode with a type that
+/// bypasses invulnerability. It does not fire it for a dead target or for a player in creative or
+/// spectator mode (with other types).
+#[derive(Debug, Clone)]
+pub struct EntityDamage {
+	pub target: EntityRef,
+	pub instance: InstanceId,
+	pub source: DamageSource,
+	/// The damage, before the absorption.
+	pub amount: f32,
+	cancelled: bool,
+}
+
+impl EntityDamage {
+	pub(crate) fn new(target: EntityRef, instance: InstanceId, source: DamageSource, amount: f32) -> Self {
+		Self {
+			target,
+			instance,
+			source,
+			amount,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for EntityDamage {
+	fn player(&self) -> Option<PlayerId> {
+		player_of(self.target)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(EntityDamage);
+
+/// The health of a player or a living entity is 0 after damage, or `GameContext::kill` killed
+/// it.
+///
+/// If a listener cancels the event, the target stays alive (for example a totem of undying). The
+/// listener sets the health; if it is still 0, the health becomes 1.
+///
+/// If no listener cancels it, the target is dead (`Health::is_dead`): the viewers see the death
+/// animation, and the server removes a dead entity `damage::DEATH_DURATION` ticks later. A dead
+/// player stays dead until a plugin revives it (`Health::revive`).
+#[derive(Debug, Clone)]
+pub struct EntityDeath {
+	pub target: EntityRef,
+	pub instance: InstanceId,
+	/// The source of the last damage.
+	pub source: DamageSource,
+	cancelled: bool,
+}
+
+impl EntityDeath {
+	pub(crate) fn new(target: EntityRef, instance: InstanceId, source: DamageSource) -> Self {
+		Self {
+			target,
+			instance,
+			source,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for EntityDeath {
+	fn player(&self) -> Option<PlayerId> {
+		player_of(self.target)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(EntityDeath);
 
 /// A player right-clicked a player or an entity. If no listener cancels the event, the
 /// `EntityBehavior::interact` of the entity runs.

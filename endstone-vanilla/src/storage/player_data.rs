@@ -1,7 +1,7 @@
 //! Player data files: `players/data/<uuid>.dat`. The tag names are the same as vanilla, so a
 //! vanilla server can read the position, the dimension and the game mode, and the reverse.
 //!
-//! A save keeps the tags of the old file that Endstone does not use (for example the health of a
+//! A save keeps the tags of the old file that Endstone does not use (for example the abilities of a
 //! player from a vanilla server).
 //!
 //! The inventory uses the vanilla 26.x tags: `Inventory` (slots 0 to 35), `equipment` (armor and
@@ -23,8 +23,7 @@ pub const ATTACHMENTS_TAG: &str = "endstone:attachments";
 
 /// The saved state of a player.
 ///
-/// TODO: add the other vanilla tags (health, food, ender items, abilities) when the game has
-/// them.
+/// TODO: add the other vanilla tags (ender items, abilities, effects) when the game has them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerData {
 	/// `None` if the player was in an instance with no name. Vanilla always writes a dimension.
@@ -38,6 +37,14 @@ pub struct PlayerData {
 	/// The items by player inventory window slot (see `endstone::inventory::slot`).
 	pub inventory: Vec<(usize, ItemStack)>,
 	pub held_slot: u8,
+	/// `Health`.
+	pub health: f32,
+	/// `AbsorptionAmount`.
+	pub absorption: f32,
+	/// `foodLevel`.
+	pub food: i32,
+	/// `foodSaturationLevel`.
+	pub saturation: f32,
 	/// The saved attachments (`ATTACHMENTS_TAG`).
 	pub attachments: NbtCompound,
 }
@@ -108,6 +115,10 @@ impl PlayerData {
 		nbt.add("Inventory", inventory);
 		nbt.add("equipment", equipment);
 		nbt.add("SelectedItemSlot", self.held_slot as i32);
+		nbt.add("Health", self.health);
+		nbt.add("AbsorptionAmount", self.absorption);
+		nbt.add("foodLevel", self.food);
+		nbt.add("foodSaturationLevel", self.saturation);
 		nbt.add(ATTACHMENTS_TAG, self.attachments.clone());
 	}
 
@@ -123,6 +134,10 @@ impl PlayerData {
 			previous_game_mode: self.previous_game_mode,
 			inventory: self.inventory.clone(),
 			held_slot: self.held_slot,
+			health: self.health,
+			absorption: self.absorption,
+			food: self.food,
+			saturation: self.saturation,
 			attachments: self.attachments.clone(),
 		}
 	}
@@ -138,6 +153,10 @@ impl PlayerData {
 			previous_game_mode: saved.previous_game_mode,
 			inventory: saved.inventory.clone(),
 			held_slot: saved.held_slot,
+			health: saved.health,
+			absorption: saved.absorption,
+			food: saved.food,
+			saturation: saved.saturation,
 			attachments: saved.attachments.clone(),
 		}
 	}
@@ -184,6 +203,14 @@ impl PlayerData {
 			Some(NbtTag::Int(s)) => (*s).clamp(0, 8) as u8,
 			_ => 0,
 		};
+		let float = |name: &str, default: f32| match nbt.get(name) {
+			Some(NbtTag::Float(v)) if v.is_finite() => *v,
+			_ => default,
+		};
+		let food = match nbt.get("foodLevel") {
+			Some(NbtTag::Int(v)) => (*v).clamp(0, 20),
+			_ => 20,
+		};
 
 		Ok(Self {
 			dimension: nbt.get_string("Dimension").map(DimensionKey::new),
@@ -199,6 +226,10 @@ impl PlayerData {
 			previous_game_mode,
 			inventory,
 			held_slot,
+			health: float("Health", 20.0),
+			absorption: float("AbsorptionAmount", 0.0),
+			food,
+			saturation: float("foodSaturationLevel", 5.0),
 			attachments: match nbt.get(ATTACHMENTS_TAG) {
 				Some(NbtTag::Compound(c)) => {
 					let mut c = c.clone();
@@ -302,6 +333,10 @@ mod tests {
 				(slot::OFF_HAND, ItemStack::of("shield").unwrap()),
 			],
 			held_slot: 3,
+			health: 13.5,
+			absorption: 2.0,
+			food: 17,
+			saturation: 1.5,
 			attachments,
 		}
 	}
@@ -312,14 +347,15 @@ mod tests {
 		let storage = level.player_data();
 		let uuid = Uuid::from_u128(2);
 		let mut vanilla = sample().to_nbt();
-		vanilla.add("Health", 20.0f32);
+		vanilla.add("XpLevel", 30);
 		write_nbt_file(&storage.path(&uuid), &vanilla).unwrap();
 
 		let mut data = sample();
 		data.previous_game_mode = None;
 		storage.save(&uuid, &data).unwrap();
 		let nbt = read_nbt_file(&storage.path(&uuid)).unwrap();
-		assert_eq!(nbt.get("Health"), Some(&NbtTag::Float(20.0)));
+		assert_eq!(nbt.get("XpLevel"), Some(&NbtTag::Int(30)));
+		assert_eq!(nbt.get("Health"), Some(&NbtTag::Float(13.5)));
 		assert!(nbt.get("previousPlayerGameType").is_none());
 		assert_eq!(storage.load(&uuid).unwrap(), Some(data.clone()));
 		assert_eq!(PlayerData::from_saved(&data.to_saved()), data);

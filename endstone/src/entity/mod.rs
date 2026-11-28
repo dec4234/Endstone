@@ -14,9 +14,13 @@
 //! points to a player or to an entity, so the visibility, the passengers and the events use one
 //! type for both.
 //!
+//! Living entities (see `EntityType::is_living`) have health (`Entity::health`). Use
+//! `GameContext::damage`, `heal` and `kill` to change it with events.
+//!
 //! Physics is optional: an entity with a `Physics` component (see `Entity::with_physics`) falls,
 //! stops at blocks, walks up steps and gets pushed. Other entities use no physics time.
 
+pub mod damage;
 pub mod meta;
 pub mod physics;
 pub(crate) mod track;
@@ -28,9 +32,11 @@ use crate::instance::chunk::ChunkPos;
 use crate::item::ItemStack;
 use crate::player::{Hand, PlayerId, Vec3};
 use crate::skin::{EntityProfile, Skin, set_skin_property};
+pub use damage::{DamageSource, DamageType, Health};
 use meta::Metadata;
 pub use physics::{Aabb, Physics};
 use sandstone::protocol::game::world::block_state_table::ENTITY_TYPES;
+use sandstone::protocol::packets::Packet;
 use sandstone::protocol::packets::packet_parts::{EquipmentEntry, EquipmentList};
 use sandstone::protocol_types::datatypes::game_types::EquipmentSlot as ProtocolSlot;
 use slotmap::{SlotMap, new_key_type};
@@ -244,6 +250,9 @@ pub(crate) struct Tracked {
 	pub swings: Vec<Hand>,
 	/// A velocity to send at the end of the tick.
 	pub velocity: Option<Vec3>,
+	/// Packets for the viewers (and for the player itself, if the target is a player) at the end
+	/// of the tick: Damage Event and Entity Event.
+	pub events: Vec<Packet>,
 	/// Send the full position (Entity Position Sync) at the end of the tick, not a delta.
 	pub force_sync: bool,
 	pub sent: Option<SentState>,
@@ -266,6 +275,7 @@ impl Tracked {
 			animations: Vec::new(),
 			swings: Vec::new(),
 			velocity: None,
+			events: Vec::new(),
 			force_sync: false,
 			sent: None,
 			grid: None,
@@ -316,6 +326,8 @@ pub struct Entity {
 	pub(crate) tracked: Tracked,
 	pub(crate) behavior: Option<Box<dyn EntityBehavior>>,
 	pub(crate) physics: Option<Box<Physics>>,
+	/// The health of a living entity.
+	pub(crate) health: Option<Health>,
 	attachments: Attachments,
 }
 
@@ -336,6 +348,12 @@ impl Debug for Entity {
 impl Entity {
 	/// A new entity. It is not in the game until `GameContext::spawn_entity`.
 	pub fn new(entity_type: EntityType, position: Vec3) -> Self {
+		let health = entity_type.max_health().map(Health::new);
+		let mut tracked = Tracked::new(DEFAULT_VIEW_DISTANCE);
+		if let Some(h) = &health {
+			// The client default is 1.
+			tracked.metadata.set(meta::index::HEALTH, meta::MetadataValue::Float(h.current()));
+		}
 		Self {
 			id: EntityId::default(),
 			uuid: Uuid::new_v4(),
@@ -350,9 +368,10 @@ impl Entity {
 			data: 0,
 			profile: None,
 			profile_changed: false,
-			tracked: Tracked::new(DEFAULT_VIEW_DISTANCE),
+			tracked,
 			behavior: None,
 			physics: None,
+			health,
 			attachments: Attachments::new(),
 		}
 	}
@@ -393,6 +412,32 @@ impl Entity {
 				Aabb::of_entity(self.position, width, height)
 			}
 		}
+	}
+
+	/// The health of a living entity. `None` for a type that is not living.
+	pub fn health(&self) -> Option<&Health> {
+		self.health.as_ref()
+	}
+
+	/// Change the health with no events. The viewers get the new health at the end of the tick.
+	pub fn health_mut(&mut self) -> Option<&mut Health> {
+		self.health.as_mut()
+	}
+
+	/// Set the max health and the health of a living entity. It does nothing for a type that is
+	/// not living.
+	pub fn with_max_health(mut self, max: f32) -> Self {
+		if let Some(h) = &mut self.health {
+			h.set_max(max);
+			h.set(max);
+		}
+		self
+	}
+
+	/// True after the death of the entity. The server removes it `damage::DEATH_DURATION` ticks
+	/// after the death.
+	pub fn is_dead(&self) -> bool {
+		self.health.as_ref().is_some_and(Health::is_dead)
 	}
 
 	pub fn with_behavior(mut self, behavior: impl EntityBehavior) -> Self {

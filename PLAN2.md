@@ -83,6 +83,26 @@ The core gives the data and the events. It does not decide the rules.
 5. Add custom damage types through the configuration phase registries, so that a plugin can give
    its own death messages.
 
+**Done 2026-11-28.** `entity::damage`: `Health` (health, max, absorption, dead flag, last
+damage, last attacker) on players and on living entities (`EntityType::is_living`,
+`EntityType::max_health`, `Entity::with_max_health`). Players also store food and saturation.
+`DamageType` (vanilla constants, `vanilla`, `is_in_tag`), `DamageSource` (type, attacker, direct
+entity, position) and `DamageTypes` (`ctx.damage_types`, custom types with `DamageTypeInfo` and
+an optional death message function; they go to the client in the configuration phase through the
+new sandstone `extra_registry_entries`, and the registry freezes after `Plugin::enable`).
+`EntityDamage` (cancelable, amount and source can change) and `EntityDeath` (cancelable, for a
+totem). `ctx.damage`, `ctx.heal`, `ctx.kill`, `ctx.death_message` (vanilla translation keys,
+fall variants, kill credit for 100 ticks) and `ctx.display_name`. Packets: Damage Event to the
+viewers and the player, Hurt Animation with the attacker direction, Set Health, the max health
+attribute, the health and absorption metadata, entity status 3 on death and 60 (smoke) after 20
+ticks, then the server removes a dead entity. Creative and spectator players take only damage
+that bypasses invulnerability. The player store saves health, absorption, food and saturation
+(vanilla tags in `endstone-vanilla`). Tests in `entity::damage` and `game::damage`.
+`testbeds/entities.rs` shows it (hit mobs, `/hurt`, `/laser`, `/heal`, `/absorb`, `/maxhealth`,
+`/hunger`, `/die`, `/revive`), checked with a 26.3 client. Not done yet: the client opens its own
+death screen at 0 health, but the respawn button does nothing (14.2). A player who leaves dead
+joins again with full health.
+
 ### 14.2 Death and respawn
 
 1. Show the death screen (Combat Death packet) with a death message from the damage type.

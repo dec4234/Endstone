@@ -116,14 +116,14 @@ impl GameContext {
 		true
 	}
 
-	fn tracked(&self, target: EntityRef) -> Option<&Tracked> {
+	pub(crate) fn tracked(&self, target: EntityRef) -> Option<&Tracked> {
 		match target {
 			EntityRef::Player(id) => self.players.get(id).map(|p| &p.tracked),
 			EntityRef::Entity(id) => self.entities.get(id).map(|e| &e.tracked),
 		}
 	}
 
-	fn tracked_mut(&mut self, target: EntityRef) -> Option<&mut Tracked> {
+	pub(crate) fn tracked_mut(&mut self, target: EntityRef) -> Option<&mut Tracked> {
 		match target {
 			EntityRef::Player(id) => self.players.get_mut(id).map(|p| &mut p.tracked),
 			EntityRef::Entity(id) => self.entities.get_mut(id).map(|e| &mut e.tracked),
@@ -205,10 +205,10 @@ impl GameContext {
 		}
 	}
 
-	/// Run `EntityBehavior::tick` of each entity with a behavior.
+	/// Run `EntityBehavior::tick` of each entity with a behavior. Dead entities do nothing.
 	pub(crate) fn tick_entities(&mut self) {
 		for id in self.entities.ids() {
-			let Some(mut behavior) = self.entities.get_mut(id).and_then(|e| e.behavior.take()) else {
+			let Some(mut behavior) = self.entities.get_mut(id).filter(|e| !e.is_dead()).and_then(|e| e.behavior.take()) else {
 				continue;
 			};
 			behavior.tick(self, id);
@@ -481,6 +481,7 @@ impl GameContext {
 	/// and the target is at most `min(target view distance, server view distance)` chunks away
 	/// (on each axis), and the player did not hide it.
 	pub(crate) fn sync_entities(&mut self) {
+		self.sync_health();
 		self.sync_skins();
 		self.sync_player_info();
 		self.update_grids();

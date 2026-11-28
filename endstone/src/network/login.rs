@@ -198,6 +198,7 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 		should_authenticate_with_mojang: false,
 		compression_threshold: config.compression_threshold,
 		server_brand: "endstone".into(),
+		extra_registry_entries: shared.damage_types.registry_entries(),
 		..Default::default()
 	};
 

@@ -5,7 +5,7 @@
 //! autosave and at shutdown. The saves run off the game thread.
 //!
 //! The store saves the position, the look direction, the instance (by its name, see
-//! `Instance::with_name`), the game mode, the inventory (not the crafting grid, which goes back
+//! `Instance::with_name`), the game mode, the health, the absorption, the food, the inventory (not the crafting grid, which goes back
 //! into the inventory when a player leaves), the held slot, and the attachments whose types are
 //! in `ctx.saved_attachments`.
 
@@ -40,6 +40,11 @@ pub struct SavedPlayer {
 	pub inventory: Vec<(usize, ItemStack)>,
 	/// The selected hotbar slot (0 to 8).
 	pub held_slot: u8,
+	pub health: f32,
+	pub absorption: f32,
+	/// The food level (0 to 20).
+	pub food: i32,
+	pub saturation: f32,
 	/// The saved attachments: one tag for each `SavedAttachment::KEY`.
 	pub attachments: NbtCompound,
 }
@@ -57,6 +62,10 @@ impl SavedPlayer {
 			previous_game_mode: player.previous_game_mode,
 			inventory: player.inventory().iter().filter(|(s, _)| *s >= slot::HEAD).map(|(s, i)| (s, i.clone())).collect(),
 			held_slot: player.held_slot(),
+			health: player.health().current(),
+			absorption: player.health().absorption(),
+			food: player.food(),
+			saturation: player.saturation(),
 			attachments: saved.save(&player.attachments),
 		}
 	}

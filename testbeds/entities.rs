@@ -1,4 +1,5 @@
-//! Milestone 5 test: entities and visibility. Milestone 13 test: entity physics.
+//! Milestone 5 test: entities and visibility. Milestone 13 test: entity physics. Milestone 14.1
+//! test: health and damage.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin entities`, then in the game (creative mode):
 //! - Two players see each other move, look, sneak, sprint, swing and hold items.
@@ -22,19 +23,32 @@
 //! - `/knock`: knock yourself back and up (Set Entity Velocity to the player).
 //! - Fall from a height: the chat shows the fall distance when you land (`EntityLand`).
 //! - `/clearmobs`: remove all entities with physics. `/tick`: the tick time and the TPS.
+//!
+//! Health and damage (milestone 14.1). This testbed has no vanilla rules (no armor, no
+//! invulnerability time), only the core API:
+//! - Hit a living entity or a player: 4 damage (`player_attack`). The target flashes red. At 0
+//!   health it dies: the death animation, then smoke, then it goes away. The chat shows the death
+//!   message.
+//! - `/survival` and `/creative`: change your game mode. Creative players take no damage.
+//! - `/hurt <amount>`: damage yourself (`generic`). `/laser <amount>`: damage yourself with the
+//!   custom type `testbed:laser` (its own death message).
+//! - `/heal`, `/absorb <amount>` (yellow hearts), `/maxhealth <amount>`, `/hunger <food>`.
+//! - `/die`: kill yourself (`generic_kill`). `/revive`: full health again (the core has no
+//!   respawn yet: milestone 14.2).
 
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
+use endstone::entity::damage::{DamageEffects, DamageType, DamageTypeInfo};
 use endstone::entity::meta::EntityFlag;
-use endstone::entity::{Animation, EquipmentSlot, Physics};
-use endstone::event::{EntityEnterView, EntityLand, EntityLeaveView, PlayerAttackEntity, PlayerInteractEntity, PlayerJoin, PlayerPreJoin, PlayerToggleSneak};
+use endstone::entity::{Animation, DamageSource, EquipmentSlot, Physics};
+use endstone::event::{EntityDeath, EntityEnterView, EntityLand, EntityLeaveView, PlayerAttackEntity, PlayerInteractEntity, PlayerJoin, PlayerPreJoin, PlayerToggleSneak};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_SLAB, STONE, STONE_BRICKS};
 use endstone::{BlockPos, Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
 use log::info;
-use endstone::plugin::DebugScoreboardPlugin;
 
 /// Walk in a circle around a center point.
 struct WalkInCircle {
@@ -147,6 +161,62 @@ fn describe(ctx: &GameContext, target: EntityRef) -> String {
 		EntityRef::Player(id) => ctx.players.get(id).map_or("a player".to_string(), |p| format!("player {}", p.name)),
 		EntityRef::Entity(id) => ctx.entities.get(id).map_or("an entity".to_string(), |e| e.entity_type().name().to_string()),
 	}
+}
+
+fn hurt(ctx: &mut GameContext, player: endstone::PlayerId, amount: f64, ty: DamageType) -> CommandResult {
+	let taken = ctx.damage(player, amount as f32, DamageSource::new(ty)).ok_or("No damage (creative mode, or dead?)")?;
+	let p = ctx.players.get(player).ok_or("You are not online")?;
+	p.send_message(format!("You took {taken} damage. Health: {}", p.health().current()));
+	Ok(())
+}
+
+fn register_damage_commands(ctx: &mut GameContext, laser: DamageType) {
+	ctx.commands.register(literal("survival").executes(|ctx, cmd| {
+		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.set_game_mode(GameMode::Survival);
+		Ok(())
+	}));
+	ctx.commands.register(literal("creative").executes(|ctx, cmd| {
+		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.set_game_mode(GameMode::Creative);
+		Ok(())
+	}));
+	ctx.commands.register(
+		literal("hurt").then(
+			argument("amount", ArgumentType::float_range(0.0, 1000.0)).executes(|ctx, cmd| hurt(ctx, cmd.player()?, cmd.args.float("amount").expect("checked by the parse"), DamageType::GENERIC)),
+		),
+	);
+	ctx.commands.register(
+		literal("laser")
+			.then(argument("amount", ArgumentType::float_range(0.0, 1000.0)).executes(move |ctx, cmd| hurt(ctx, cmd.player()?, cmd.args.float("amount").expect("checked by the parse"), laser))),
+	);
+	ctx.commands.register(literal("heal").executes(|ctx, cmd| {
+		ctx.heal(cmd.player()?, 1000.0).ok_or("You are dead: use /revive")?;
+		Ok(())
+	}));
+	ctx.commands
+		.register(literal("absorb").then(argument("amount", ArgumentType::float_range(0.0, 100.0)).executes(|ctx, cmd| {
+			let amount = cmd.args.float("amount").expect("checked by the parse") as f32;
+			ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.health_mut().set_absorption(amount);
+			Ok(())
+		})));
+	ctx.commands
+		.register(literal("maxhealth").then(argument("amount", ArgumentType::float_range(1.0, 1024.0)).executes(|ctx, cmd| {
+			let amount = cmd.args.float("amount").expect("checked by the parse") as f32;
+			ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.health_mut().set_max(amount);
+			Ok(())
+		})));
+	ctx.commands.register(literal("hunger").then(argument("food", ArgumentType::integer_range(0, 20)).executes(|ctx, cmd| {
+		let food = cmd.args.integer("food").expect("checked by the parse");
+		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.set_food(food);
+		Ok(())
+	})));
+	ctx.commands.register(literal("die").executes(|ctx, cmd| {
+		ctx.kill(cmd.player()?, DamageSource::generic_kill());
+		Ok(())
+	}));
+	ctx.commands.register(literal("revive").executes(|ctx, cmd| {
+		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.health_mut().revive();
+		Ok(())
+	}));
 }
 
 fn entities(ctx: &GameContext, player: endstone::PlayerId) -> CommandResult {
@@ -269,6 +339,18 @@ impl Plugin for Entities {
 		})));
 		ctx.commands.register(literal("entities").executes(|ctx, cmd| entities(ctx, cmd.player()?)));
 
+		// A custom damage type with its own death message. The clients get it in the
+		// configuration phase, so add it in `on_enable`.
+		let laser = ctx
+			.damage_types
+			.register(DamageTypeInfo::new("testbed:laser").with_effects(DamageEffects::Burning).with_death_message(|victim, _| {
+				TextComponent::new("")
+					.append(victim.clone())
+					.append(TextComponent::new(" was cut in half by a laser").color(TextColor::Red))
+			}))
+			.expect("a new type in on_enable");
+		register_damage_commands(ctx, laser);
+
 		ctx.events.on(move |_, e: &mut PlayerPreJoin| {
 			e.set_instance(world);
 			e.game_mode = GameMode::Creative;
@@ -277,6 +359,7 @@ impl Plugin for Entities {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(TextComponent::new("Try /spawn, /ride, /dismount, /hide, /show and /entities. Click the zombie.").color(TextColor::Aqua));
 				p.send_message(TextComponent::new("Physics: go east (x 10 to 30). Try /rain, /shove, /knock, /tick and /clearmobs.").color(TextColor::Aqua));
+				p.send_message(TextComponent::new("Damage: hit mobs. Try /survival, /hurt, /laser, /heal, /absorb, /maxhealth, /hunger, /die and /revive.").color(TextColor::Aqua));
 			}
 		});
 		// Vanilla gets a player off its vehicle when it sneaks.
@@ -305,6 +388,12 @@ impl Plugin for Entities {
 			{
 				let (dx, dz) = look_direction(yaw);
 				ctx.push(target, Vec3::new(dx * 0.5, 0.4, dz * 0.5));
+			}
+			ctx.damage(e.target, 4.0, DamageSource::player_attack(e.player));
+		});
+		ctx.events.on(|ctx, e: &mut EntityDeath| {
+			if let Some(message) = ctx.death_message(e.target, &e.source) {
+				ctx.players.broadcast(message);
 			}
 		});
 		ctx.events.on(|ctx, e: &mut EntityLand| {

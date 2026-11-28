@@ -171,6 +171,12 @@ pub(crate) fn take_updates(tracked: &mut Tracked, placement: &Placement, is_play
 		}
 		updates.viewers.push(packet);
 	}
+	for packet in tracked.events.drain(..) {
+		if is_player {
+			updates.own.push(packet.clone());
+		}
+		updates.viewers.push(packet);
+	}
 	if let Some(metadata) = tracked.metadata.take_changes() {
 		let packet = Packet::SetEntityMetadata(SetEntityMetadataPacket::new(id, metadata));
 		updates.own.push(packet.clone());

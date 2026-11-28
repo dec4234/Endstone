@@ -1,6 +1,7 @@
 //! The task for one client connection: handshake, status or login, then the PLAY packet loop.
 
 use crate::config::ServerConfig;
+use crate::entity::damage::DamageTypes;
 use crate::network::auth::LoginHooks;
 use crate::network::guard::{PacketGuard, Verdict};
 use crate::network::login::{Handshake, LoginResult, login};
@@ -34,6 +35,9 @@ pub struct SharedState {
 	pub sessions: Mutex<HashSet<Uuid>>,
 	/// The login hooks of the plugins. The game loop has the same hooks in `ctx.login`.
 	pub login: LoginHooks,
+	/// The damage types. The configuration phase sends the custom types. The game loop has the
+	/// same registry in `ctx.damage_types`.
+	pub damage_types: DamageTypes,
 }
 
 impl SharedState {
@@ -43,6 +47,7 @@ impl SharedState {
 			online_players: AtomicUsize::new(0),
 			sessions: Mutex::new(HashSet::new()),
 			login: LoginHooks::default(),
+			damage_types: DamageTypes::default(),
 		}
 	}
 }

@@ -1,6 +1,7 @@
 //! The game loop. It owns all game state and runs at a fixed tick rate.
 
 mod block;
+mod damage;
 pub(crate) mod entity;
 mod inventory;
 pub(crate) mod join;
@@ -12,6 +13,7 @@ use crate::attachment::Attachments;
 use crate::command::{CommandSender, Commands};
 use crate::config::ServerConfig;
 use crate::entity::Entities;
+use crate::entity::damage::DamageTypes;
 use crate::event::{CookieReceived, Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
 use crate::game::metrics::TickMetrics;
 use crate::instance::placement::PlacementRules;
@@ -72,6 +74,9 @@ pub struct GameContext {
 	/// The login hooks: the authenticator (online mode) and the login checks (bans). See
 	/// `network::auth`.
 	pub login: LoginHooks,
+	/// The damage types: the vanilla types and the custom types of the plugins. Add custom types
+	/// in `Plugin::enable`.
+	pub damage_types: DamageTypes,
 	pub tick: u64,
 	/// The tick times and the packet counts. See `metrics`.
 	metrics: TickMetrics,
@@ -100,6 +105,7 @@ impl GameContext {
 			placement_rules: PlacementRules::new(),
 			saved_attachments: SavedAttachments::new(),
 			login: LoginHooks::default(),
+			damage_types: DamageTypes::default(),
 			tick: 0,
 			metrics: TickMetrics::default(),
 			queue: Vec::new(),
@@ -364,6 +370,7 @@ impl Game {
 		let mut ctx = GameContext::new(config);
 		// The connection tasks read the same hooks.
 		ctx.login = shared.login.clone();
+		ctx.damage_types = shared.damage_types.clone();
 		Self {
 			ctx,
 			shared,
@@ -380,6 +387,8 @@ impl Game {
 			return;
 		}
 		self.plugins.enable(&mut self.ctx);
+		// The clients get the registries once, so the types cannot change after this.
+		self.ctx.damage_types.freeze();
 	}
 
 	/// Run until `shutdown` fires or all connection senders are gone. Then disable the plugins
@@ -535,6 +544,14 @@ impl Game {
 						inventory.set(slot, item);
 					}
 					inventory.set_held_slot(saved.held_slot);
+					// A player who left dead comes back with full health.
+					// TODO (milestone 14.2): show the death screen instead.
+					if saved.health > 0.0 {
+						p.health_mut().set(saved.health);
+						p.health_mut().set_absorption(saved.absorption);
+					}
+					p.set_food(saved.food);
+					p.set_saturation(saved.saturation);
 					self.ctx.saved_attachments.load(&saved.attachments, p.attachments_mut());
 				}
 				self.update_player_count();
@@ -551,7 +568,7 @@ impl Game {
 	}
 
 	/// One tick: keep-alive, the scheduler, `ServerTick`, `InstanceTick` for each instance, then
-	/// the entity behaviors and the entity physics. At the end: the command queue, the commands, the block changes, the
+	/// the entity behaviors, the entity physics and the removal of dead entities. At the end: the command queue, the commands, the block changes, the
 	/// chunks and the entities (the sync pass needs the chunks that the clients have).
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
@@ -574,6 +591,7 @@ impl Game {
 		}
 		ctx.tick_entities();
 		ctx.tick_physics();
+		ctx.tick_deaths();
 		ctx.apply_commands();
 		ctx.sync_commands();
 		ctx.sync_blocks();

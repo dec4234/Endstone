@@ -130,6 +130,8 @@ fn respawn(view_distance: i32, player: &mut Player, instance: &mut Instance, pos
 	// remove all chunks and entities (a new level), like vanilla.
 	player.chunks.reset();
 	player.resync_window();
+	// The client makes a new player with full food. It keeps the attributes and the metadata.
+	player.send_health();
 	GameContext::forget_visible(player);
 	player.teleport(position, yaw, pitch);
 	send_view(view_distance, player, instance, true);

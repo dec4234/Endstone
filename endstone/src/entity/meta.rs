@@ -34,6 +34,8 @@ pub mod index {
 	pub const HEALTH: u8 = 9;
 	/// Avatar (players and mannequins), Byte: the displayed skin parts.
 	pub const SKIN_PARTS: u8 = 16;
+	/// Player, Float: the absorption (the yellow hearts).
+	pub const ABSORPTION: u8 = 17;
 }
 
 /// The bits of metadata index 0.

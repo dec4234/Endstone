@@ -5,6 +5,7 @@ pub mod gamemode;
 pub mod store;
 
 use crate::attachment::{Attachments, impl_attachments};
+use crate::entity::damage::{CHANGED_HEALTH, Health};
 use crate::entity::meta::{EntityFlag, MetadataValue, Pose, index};
 use crate::entity::{Animation, EntityId, EntityRef, Equipment, PLAYER_VIEW_DISTANCE, Tracked};
 use crate::instance::view::ChunkTracker;
@@ -20,7 +21,7 @@ use crate::text::TextComponent;
 use sandstone::protocol::packets::packet_parts::GameEventType;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
-use sandstone::protocol::packets::{DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SetHeldItemPacket, SyncPlayerPositionPacket, SystemChatMessagePacket};
+use sandstone::protocol::packets::{DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SetHealthPacket, SetHeldItemPacket, SyncPlayerPositionPacket, SystemChatMessagePacket};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::{HashMap, HashSet};
@@ -103,6 +104,12 @@ pub struct Player {
 	pub(crate) flying: bool,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
+	/// The health, the max health and the absorption. See `health`.
+	pub(crate) health: Health,
+	/// The food level (0 to 20) and the saturation. The core only stores them and sends them
+	/// with the health (Set Health).
+	food: i32,
+	saturation: f32,
 	/// The permission level for commands (0 to 4). Use `GameContext::set_permission_level` to
 	/// change it.
 	permission_level: u8,
@@ -165,6 +172,9 @@ impl Player {
 			flying: false,
 			game_mode: spawn.game_mode,
 			previous_game_mode: spawn.previous_game_mode,
+			health: Health::default(),
+			food: 20,
+			saturation: 5.0,
 			permission_level: spawn.permission_level.min(4),
 			chunks: ChunkTracker::new(),
 			inventory: PlayerInventory::new(),
@@ -382,6 +392,53 @@ impl Player {
 	pub fn set_velocity(&mut self, velocity: Vec3) {
 		if velocity.is_finite() {
 			self.tracked.velocity = Some(velocity);
+		}
+	}
+
+	/// The health, the max health and the absorption.
+	pub fn health(&self) -> &Health {
+		&self.health
+	}
+
+	/// Change the health with no events. The client gets the new values at the end of the tick
+	/// (Set Health, the max health attribute and the absorption metadata).
+	pub fn health_mut(&mut self) -> &mut Health {
+		&mut self.health
+	}
+
+	/// True after the death of the player (`EntityDeath` was not cancelled).
+	pub fn is_dead(&self) -> bool {
+		self.health.is_dead()
+	}
+
+	/// Send Set Health (the health, the food and the saturation) now.
+	pub(crate) fn send_health(&self) {
+		self.connection.send(Packet::SetHealth(SetHealthPacket::new(self.health.current(), VarInt(self.food), self.saturation)));
+	}
+
+	/// The food level (0 to 20, the client default is 20).
+	pub fn food(&self) -> i32 {
+		self.food
+	}
+
+	/// Set the food level (clamped to 0 to 20). The client gets it at the end of the tick.
+	pub fn set_food(&mut self, food: i32) {
+		let food = food.clamp(0, 20);
+		if food != self.food {
+			self.food = food;
+			self.health.changed |= CHANGED_HEALTH;
+		}
+	}
+
+	/// The food saturation (0 to the food level, the client default is 5).
+	pub fn saturation(&self) -> f32 {
+		self.saturation
+	}
+
+	pub fn set_saturation(&mut self, saturation: f32) {
+		if saturation.is_finite() && saturation != self.saturation {
+			self.saturation = saturation.max(0.0);
+			self.health.changed |= CHANGED_HEALTH;
 		}
 	}
 
