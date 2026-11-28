@@ -110,6 +110,10 @@ pub struct Instance {
 	pub spawn: SpawnPoint,
 	/// The client shows a flat world horizon (no fog below Y 0) if this is true.
 	pub flat: bool,
+	/// Instant respawn (the vanilla game rule `immediate_respawn`): a player who dies here gets
+	/// no death screen and respawns at once. The players in the instance get a change at the end
+	/// of the tick. The default is false.
+	pub immediate_respawn: bool,
 	generator: Box<dyn ChunkGenerator>,
 	loader: Option<Arc<dyn ChunkLoader>>,
 	/// The map that this instance was made from. Its chunks come after the loader and before the
@@ -149,6 +153,7 @@ impl Instance {
 			dimension_type,
 			spawn,
 			flat: true,
+			immediate_respawn: false,
 			generator: Box::new(generator),
 			loader: None,
 			template: None,
@@ -190,6 +195,12 @@ impl Instance {
 			self.dimension_type.name
 		);
 		self.template = Some(template);
+		self
+	}
+
+	/// Set instant respawn (see `immediate_respawn`).
+	pub fn with_immediate_respawn(mut self, immediate_respawn: bool) -> Self {
+		self.immediate_respawn = immediate_respawn;
 		self
 	}
 

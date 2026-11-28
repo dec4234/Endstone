@@ -1,5 +1,5 @@
 //! Milestone 5 test: entities and visibility. Milestone 13 test: entity physics. Milestone 14.1
-//! test: health and damage.
+//! test: health and damage. Milestone 14.2 test: death and respawn.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin entities`, then in the game (creative mode):
 //! - Two players see each other move, look, sneak, sprint, swing and hold items.
@@ -33,14 +33,22 @@
 //! - `/hurt <amount>`: damage yourself (`generic`). `/laser <amount>`: damage yourself with the
 //!   custom type `testbed:laser` (its own death message).
 //! - `/heal`, `/absorb <amount>` (yellow hearts), `/maxhealth <amount>`, `/hunger <food>`.
-//! - `/die`: kill yourself (`generic_kill`). `/revive`: full health again (the core has no
-//!   respawn yet: milestone 14.2).
+//! - `/die`: kill yourself (`generic_kill`).
+//!
+//! Death and respawn (milestone 14.2), with `DeathPlugin` of `endstone-vanilla`:
+//! - At 0 health you get the death screen with the death message, and the chat shows the
+//!   message. Your items fall on the ground (no pickup yet). "Respawn" puts you at the spawn
+//!   point with full health and full food. The other players see you stand up again.
+//! - `/kit`: get some items to drop. `/instant`: turn instant respawn on or off for the
+//!   instance (no death screen). `/respawn <player>`: respawn a dead player now, with no click
+//!   (use it from another player or from the console).
+//! - Leave on the death screen and join again: the death screen shows again.
 
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::entity::damage::{DamageEffects, DamageType, DamageTypeInfo};
 use endstone::entity::meta::EntityFlag;
 use endstone::entity::{Animation, DamageSource, EquipmentSlot, Physics};
-use endstone::event::{EntityDeath, EntityEnterView, EntityLand, EntityLeaveView, PlayerAttackEntity, PlayerInteractEntity, PlayerJoin, PlayerPreJoin, PlayerToggleSneak};
+use endstone::event::{EntityDeath, EntityEnterView, EntityLand, EntityLeaveView, PlayerAttackEntity, PlayerInteractEntity, PlayerJoin, PlayerPreJoin, PlayerRespawn, PlayerToggleSneak};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
@@ -48,6 +56,7 @@ use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_SLAB, STONE, STONE_BRICKS};
 use endstone::{BlockPos, Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone_vanilla::DeathPlugin;
 use log::info;
 
 /// Walk in a circle around a center point.
@@ -189,7 +198,7 @@ fn register_damage_commands(ctx: &mut GameContext, laser: DamageType) {
 			.then(argument("amount", ArgumentType::float_range(0.0, 1000.0)).executes(move |ctx, cmd| hurt(ctx, cmd.player()?, cmd.args.float("amount").expect("checked by the parse"), laser))),
 	);
 	ctx.commands.register(literal("heal").executes(|ctx, cmd| {
-		ctx.heal(cmd.player()?, 1000.0).ok_or("You are dead: use /revive")?;
+		ctx.heal(cmd.player()?, 1000.0).ok_or("You are dead")?;
 		Ok(())
 	}));
 	ctx.commands
@@ -213,8 +222,26 @@ fn register_damage_commands(ctx: &mut GameContext, laser: DamageType) {
 		ctx.kill(cmd.player()?, DamageSource::generic_kill());
 		Ok(())
 	}));
-	ctx.commands.register(literal("revive").executes(|ctx, cmd| {
-		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.health_mut().revive();
+	ctx.commands.register(literal("respawn").then(argument("player", ArgumentType::Player).executes(|ctx, cmd| {
+		let target = cmd.args.player("player").expect("checked by the parse");
+		ctx.respawn(target);
+		Ok(())
+	})));
+	ctx.commands.register(literal("instant").executes(|ctx, cmd| {
+		let p = ctx.players.get(cmd.player()?).ok_or("You are not online")?;
+		let instance = ctx.instances.get_mut(p.instance()).ok_or("No instance")?;
+		instance.immediate_respawn = !instance.immediate_respawn;
+		let on = instance.immediate_respawn;
+		ctx.players.get(cmd.player()?).ok_or("You are not online")?.send_message(format!("Instant respawn: {on}"));
+		Ok(())
+	}));
+	ctx.commands.register(literal("kit").executes(|ctx, cmd| {
+		let p = ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?;
+		for name in ["diamond_sword", "bow", "golden_apple", "oak_planks", "iron_chestplate", "torch"] {
+			if let Some(item) = ItemStack::of(&format!("minecraft:{name}")) {
+				p.inventory_mut().add_item(item);
+			}
+		}
 		Ok(())
 	}));
 }
@@ -359,7 +386,7 @@ impl Plugin for Entities {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(TextComponent::new("Try /spawn, /ride, /dismount, /hide, /show and /entities. Click the zombie.").color(TextColor::Aqua));
 				p.send_message(TextComponent::new("Physics: go east (x 10 to 30). Try /rain, /shove, /knock, /tick and /clearmobs.").color(TextColor::Aqua));
-				p.send_message(TextComponent::new("Damage: hit mobs. Try /survival, /hurt, /laser, /heal, /absorb, /maxhealth, /hunger, /die and /revive.").color(TextColor::Aqua));
+				p.send_message(TextComponent::new("Damage: hit mobs. Try /survival, /hurt, /laser, /heal, /absorb, /maxhealth, /hunger and /die.").color(TextColor::Aqua));
 			}
 		});
 		// Vanilla gets a player off its vehicle when it sneaks.
@@ -391,9 +418,15 @@ impl Plugin for Entities {
 			}
 			ctx.damage(e.target, 4.0, DamageSource::player_attack(e.player));
 		});
+		// DeathPlugin sends the death messages of players. Show the messages of the mobs too.
 		ctx.events.on(|ctx, e: &mut EntityDeath| {
-			if let Some(message) = ctx.death_message(e.target, &e.source) {
-				ctx.players.broadcast(message);
+			if let (EntityRef::Entity(_), Some(message)) = (e.target, &e.message) {
+				ctx.players.broadcast(message.clone());
+			}
+		});
+		ctx.events.on(|ctx, e: &mut PlayerRespawn| {
+			if let Some(p) = ctx.players.get(e.player) {
+				p.send_message(TextComponent::new("You respawned").color(TextColor::Green));
 			}
 		});
 		ctx.events.on(|ctx, e: &mut EntityLand| {
@@ -411,5 +444,12 @@ impl Plugin for Entities {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(DebugScoreboardPlugin).plugin(Entities).plugin(LoggingPlugin).build().run().await
+	Server::builder(config)
+		.plugin(DebugScoreboardPlugin)
+		.plugin(Entities)
+		.plugin(DeathPlugin::new())
+		.plugin(LoggingPlugin)
+		.build()
+		.run()
+		.await
 }

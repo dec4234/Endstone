@@ -12,7 +12,7 @@ use crate::player::{Player, PlayerId, PlayerSpawn, Vec3};
 use log::warn;
 use sandstone::protocol::game::player::RespawnKeptData;
 use sandstone::protocol::packets::packet_parts::GameEventType;
-use sandstone::protocol::packets::{GameEventPacket, LoginInfoPacket, Packet, RespawnPacket, SetDefaultSpawnPositionPacket, UnloadChunkPacket};
+use sandstone::protocol::packets::{GameEventPacket, LoginInfoPacket, Packet, RespawnPacket, SetDefaultSpawnPositionPacket, SetEntityMetadataPacket, UnloadChunkPacket};
 use sandstone::protocol::serialization::serializer_error::SerializingErr;
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::game_types::Position;
@@ -73,7 +73,9 @@ fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result
 	Ok(())
 }
 
-fn send_respawn(player: &Player, instance: &Instance) -> Result<(), SerializingErr> {
+/// `keep_metadata`: the client keeps the metadata of the old player. A respawn after a death
+/// does not keep it (like vanilla), so the client does not copy the health of 0.
+fn send_respawn(player: &Player, instance: &Instance, keep_metadata: bool) -> Result<(), SerializingErr> {
 	player.connection.send(RespawnPacket::new(
 		VarInt(instance.dimension_type.registry_id()),
 		instance.dimension_key.identifier()?,
@@ -87,10 +89,10 @@ fn send_respawn(player: &Player, instance: &Instance) -> Result<(), SerializingE
 		None,
 		VarInt(0),
 		VarInt(instance.dimension_type.sea_level),
-		// The player is the same entity, so the client keeps the attributes and the metadata.
+		// The player is the same entity, so the client keeps the attributes (the max health).
 		RespawnKeptData {
 			keep_attributes: true,
-			keep_metadata: true,
+			keep_metadata,
 		},
 	));
 	Ok(())
@@ -123,9 +125,13 @@ fn send_view(view_distance: i32, player: &mut Player, instance: &mut Instance, a
 }
 
 /// Send Respawn, then the position, the chunks and the inventory again. The player must be in
-/// `instance` already.
-fn respawn(view_distance: i32, player: &mut Player, instance: &mut Instance, position: Vec3, yaw: f32, pitch: f32) -> Result<(), SerializingErr> {
-	send_respawn(player, instance)?;
+/// `instance` already. See `send_respawn` for `keep_metadata`.
+fn respawn(view_distance: i32, player: &mut Player, instance: &mut Instance, position: Vec3, yaw: f32, pitch: f32, keep_metadata: bool) -> Result<(), SerializingErr> {
+	send_respawn(player, instance, keep_metadata)?;
+	if !keep_metadata && let Some(metadata) = player.tracked.metadata.full() {
+		// The client made the player with the default metadata, so send all values again.
+		player.connection.send(Packet::SetEntityMetadata(SetEntityMetadataPacket::new(VarInt(player.entity_id()), metadata)));
+	}
 	// The client makes a new player with an empty inventory and permission level 0, and it can
 	// remove all chunks and entities (a new level), like vanilla.
 	player.chunks.reset();
@@ -154,7 +160,32 @@ pub(crate) fn respawn_in_place(ctx: &mut GameContext, player_id: PlayerId) {
 	let Some(player) = players.get_mut(player_id) else { return };
 	let Some(instance) = instances.get_mut(player.instance) else { return };
 	let (position, yaw, pitch) = (player.position, player.yaw, player.pitch);
-	if let Err(e) = respawn(config.view_distance, player, instance, position, yaw, pitch) {
+	if let Err(e) = respawn(config.view_distance, player, instance, position, yaw, pitch, true) {
+		warn!("Cannot respawn {}: {e}", player.name);
+		return;
+	}
+	if let Err(e) = send_spawn_point(player, instance) {
+		warn!("Cannot send the spawn point to {}: {e}", player.name);
+	}
+}
+
+/// Respawn a dead player (the health is full again) at a position in an instance. The client
+/// always gets Respawn, like vanilla, also in the same instance. The viewers remove the dead
+/// player and see it again at the new position.
+pub(crate) fn respawn_player(ctx: &mut GameContext, player_id: PlayerId, instance_id: InstanceId, position: Vec3, yaw: f32, pitch: f32) {
+	ctx.unmount_all(player_id.into());
+	ctx.close_menu(player_id);
+	ctx.hide_from_viewers(player_id.into());
+	let GameContext {
+		config,
+		players,
+		instances,
+		..
+	} = ctx;
+	let Some(player) = players.get_mut(player_id) else { return };
+	let Some(instance) = instances.get_mut(instance_id) else { return };
+	player.instance = instance_id;
+	if let Err(e) = respawn(config.view_distance, player, instance, position, yaw, pitch, false) {
 		warn!("Cannot respawn {}: {e}", player.name);
 		return;
 	}
@@ -217,7 +248,7 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 		}
 	} else {
 		player.instance = instance_id;
-		if let Err(e) = respawn(config.view_distance, player, target, position, yaw, pitch) {
+		if let Err(e) = respawn(config.view_distance, player, target, position, yaw, pitch, true) {
 			warn!("Cannot move {} to instance {instance_id:?}: {e}", player.name);
 			return;
 		}

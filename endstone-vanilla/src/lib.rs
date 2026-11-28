@@ -3,15 +3,19 @@
 //! `VanillaPlugin` opens a level folder in the vanilla 26.x layout: it makes the three vanilla
 //! dimensions as instances that load and save Anvil region files, reads and writes `level.dat`,
 //! holds `session.lock`, and saves player data, so each player comes back where the player left.
-//! It also adds the vanilla commands `/tp` and `/gamemode` (see `commands`).
+//! It also adds the vanilla commands `/tp` and `/gamemode` (see `commands`), and a player respawns
+//! in the overworld. `DeathPlugin` (see `death`) adds the death messages and the item drops.
 
 pub mod commands;
+pub mod death;
 pub mod storage;
+
+pub use death::DeathPlugin;
 
 use crate::storage::LevelStorage;
 use crate::storage::anvil::AnvilChunkLoader;
 use crate::storage::level_dat::{LevelData, SessionLock, WorldSpawn};
-use endstone::event::{InstanceSave, PlayerPreJoin};
+use endstone::event::{InstanceSave, PlayerPreJoin, PlayerRespawn};
 use endstone::instance::SpawnPoint;
 use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
@@ -228,6 +232,15 @@ impl Plugin for VanillaPlugin {
 			if let Some(level) = VanillaLevel::get(ctx) {
 				level.pre_join(join);
 			}
+		});
+		// Like vanilla with no respawn point (no bed): respawn at the spawn point of the
+		// default instance (the overworld), also after a death in the nether or the end.
+		ctx.events.listen::<PlayerRespawn>().priority(Priority::LOW).handle(|ctx, respawn| {
+			let Some(instance) = VanillaLevel::get(ctx).and_then(|l| l.default_instance) else { return };
+			let Some(spawn) = ctx.instances.get(instance).map(|i| i.spawn) else { return };
+			respawn.respawn_instance = instance;
+			respawn.position = spawn.position();
+			respawn.yaw = spawn.yaw;
 		});
 		// Write level.dat with each save of the default instance (autosave and `ctx.save_all`).
 		ctx.events.on(|ctx: &mut GameContext, e: &mut InstanceSave| {

@@ -111,6 +111,25 @@ joins again with full health.
 3. Add an option for instant respawn (game rule `doImmediateRespawn`) for minigames.
 4. Drop the inventory on death (optional, uses the item drop module from milestone 11).
 
+**Done 2026-11-28.** Core: `EntityDeath::message` (from `ctx.death_message`, a listener can
+change it). A dead player gets Combat Death with the message (the death screen), and its menu
+closes. A dead player cannot attack, interact, use items or break blocks. Client Command
+(perform respawn) and `ctx.respawn(player)` queue a respawn: `PlayerRespawn` (the listeners set
+`respawn_instance`, `position`, `yaw` and `pitch`; the default is the spawn point of the
+instance of the death), then full health, food 20, saturation 5, no fall distance, and Respawn
+(always, also in the same instance; no kept metadata, like vanilla, so the server sends the
+metadata again). The viewers remove the dead player and see it again at the new position.
+`Instance::immediate_respawn` (and `with_immediate_respawn`): the sync pass sends Game Event 11
+when the value of the instance of a player changes. A player who leaves dead joins again on the
+death screen. `endstone-vanilla`: `DeathPlugin` (`show_death_messages`: the message to the
+players of the instance; `keep_inventory`: false drops all items as item entities with physics,
+the vanilla random throw, and a 6000 tick despawn), and `VanillaPlugin` respawns players in the
+overworld. Tests in `game::damage` and `death`. `testbeds/entities.rs` (`/kit`, `/instant`,
+`/respawn <player>`) checked with a 26.3 client: the death screen with the message, the items
+on the ground, the respawn button, and instant respawn. Not done yet: item pickup (the item drop
+module of milestone 11), respawn points (beds, respawn anchors), and the death location in
+Respawn (the recovery compass).
+
 ### 14.3 Survival module
 
 1. Fall damage, from `EntityLand`.

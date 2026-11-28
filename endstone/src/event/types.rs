@@ -572,22 +572,30 @@ cancellable!(EntityDamage);
 ///
 /// If no listener cancels it, the target is dead (`Health::is_dead`): the viewers see the death
 /// animation, and the server removes a dead entity `damage::DEATH_DURATION` ticks later. A dead
-/// player stays dead until a plugin revives it (`Health::revive`).
+/// player gets the death screen (Combat Death) with `message`, and stays dead until it respawns
+/// (`PlayerRespawn`, `GameContext::respawn`).
+///
+/// The core does not send the message to the chat and does not drop the items. The
+/// `DeathPlugin` of `endstone-vanilla` does that.
 #[derive(Debug, Clone)]
 pub struct EntityDeath {
 	pub target: EntityRef,
 	pub instance: InstanceId,
 	/// The source of the last damage.
 	pub source: DamageSource,
+	/// The death message (`GameContext::death_message`). A dead player sees it on the death
+	/// screen. A listener can change it. `None` shows the death screen with no message.
+	pub message: Option<TextComponent>,
 	cancelled: bool,
 }
 
 impl EntityDeath {
-	pub(crate) fn new(target: EntityRef, instance: InstanceId, source: DamageSource) -> Self {
+	pub(crate) fn new(target: EntityRef, instance: InstanceId, source: DamageSource, message: Option<TextComponent>) -> Self {
 		Self {
 			target,
 			instance,
 			source,
+			message,
 			cancelled: false,
 		}
 	}
@@ -607,6 +615,37 @@ impl Event for EntityDeath {
 	}
 }
 cancellable!(EntityDeath);
+
+/// A dead player respawns: the client pressed the respawn button (or the instance has instant
+/// respawn), or a plugin called `GameContext::respawn`.
+///
+/// The listeners select where the player appears. The default is the spawn point of the
+/// instance where the player died. After the event, the player has full health, full food and
+/// no fall distance, and the client makes a new player (Respawn). The items stay: a plugin
+/// changes them in `EntityDeath` (for example `DeathPlugin` of `endstone-vanilla`).
+#[derive(Debug, Clone)]
+pub struct PlayerRespawn {
+	pub player: PlayerId,
+	/// The instance where the player died.
+	pub instance: InstanceId,
+	/// The instance where the player appears. If it does not exist, the player appears in
+	/// `instance`.
+	pub respawn_instance: InstanceId,
+	/// The position of the feet.
+	pub position: Vec3,
+	pub yaw: f32,
+	pub pitch: f32,
+}
+
+impl Event for PlayerRespawn {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
 
 /// A player right-clicked a player or an entity. If no listener cancels the event, the
 /// `EntityBehavior::interact` of the entity runs.

@@ -21,7 +21,9 @@ use crate::text::TextComponent;
 use sandstone::protocol::packets::packet_parts::GameEventType;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
-use sandstone::protocol::packets::{DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SetHealthPacket, SetHeldItemPacket, SyncPlayerPositionPacket, SystemChatMessagePacket};
+use sandstone::protocol::packets::{
+	CombatDeathPacket, DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SetHealthPacket, SetHeldItemPacket, SyncPlayerPositionPacket, SystemChatMessagePacket,
+};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::{HashMap, HashSet};
@@ -113,6 +115,9 @@ pub struct Player {
 	/// The permission level for commands (0 to 4). Use `GameContext::set_permission_level` to
 	/// change it.
 	permission_level: u8,
+	/// The instant respawn value that the client has (Login sends false). The sync pass sends
+	/// the value of the instance when it is different.
+	pub(crate) client_immediate_respawn: bool,
 
 	/// The chunks that the client has and the chunks that wait to be sent.
 	pub(crate) chunks: ChunkTracker,
@@ -176,6 +181,7 @@ impl Player {
 			food: 20,
 			saturation: 5.0,
 			permission_level: spawn.permission_level.min(4),
+			client_immediate_respawn: false,
 			chunks: ChunkTracker::new(),
 			inventory: PlayerInventory::new(),
 			menu: None,
@@ -409,6 +415,11 @@ impl Player {
 	/// True after the death of the player (`EntityDeath` was not cancelled).
 	pub fn is_dead(&self) -> bool {
 		self.health.is_dead()
+	}
+
+	/// Show the death screen (Combat Death) with a death message.
+	pub(crate) fn send_death_screen(&self, message: TextComponent) {
+		self.connection.send(CombatDeathPacket::new(VarInt(self.entity_id()), message));
 	}
 
 	/// Send Set Health (the health, the food and the saturation) now.

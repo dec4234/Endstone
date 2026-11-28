@@ -386,6 +386,16 @@ impl GameContext {
 		}
 	}
 
+	/// The viewers of a player or an entity remove it now. The sync pass shows it again at the
+	/// end of the tick, with its current state (for example a player after a respawn).
+	pub(crate) fn hide_from_viewers(&mut self, target: EntityRef) {
+		for (_, viewer) in self.players.iter_mut() {
+			if let Some(network_id) = viewer.visible.remove(&target) {
+				viewer.connection.send(Packet::RemoveEntities(RemoveEntitiesPacket::new(PrefixedArray::new(vec![VarInt(network_id)]))));
+			}
+		}
+	}
+
 	/// The client made a new level (Respawn), so it has no entities now.
 	pub(crate) fn forget_visible(player: &mut Player) {
 		player.visible.clear();

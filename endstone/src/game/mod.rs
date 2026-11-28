@@ -27,6 +27,7 @@ use crate::player::{Hand, Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
 use crate::scheduler::Scheduler;
 use log::{debug, error, info, warn};
+use sandstone::protocol::game::player::ClientStatusAction;
 use sandstone::protocol::packets::{ClientboundKeepAlivePacket, DisconnectPlayPacket, Packet};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 use std::sync::Arc;
@@ -50,6 +51,9 @@ enum GameCommand {
 		instance: InstanceId,
 		position: Vec3,
 		rotation: Option<(f32, f32)>,
+	},
+	Respawn {
+		player: PlayerId,
 	},
 }
 
@@ -177,6 +181,9 @@ impl GameContext {
 						position,
 						rotation,
 					} => join::transfer(self, player, instance, position, rotation),
+					GameCommand::Respawn {
+						player,
+					} => self.apply_respawn(player),
 				}
 			}
 		}
@@ -193,6 +200,15 @@ impl GameContext {
 		}
 
 		let Some(player) = self.players.get_mut(id) else { return };
+		// A dead player cannot attack or use things. The client sends none of these on the death
+		// screen.
+		if player.is_dead()
+			&& matches!(
+				event.packet,
+				Packet::Attack(_) | Packet::Interact(_) | Packet::UseItem(_) | Packet::UseItemOn(_) | Packet::PlayerAction(_)
+			) {
+			return;
+		}
 		match event.packet {
 			Packet::ServerboundKeepAlive(p) => {
 				if let Some((pending, sent)) = player.keep_alive.pending
@@ -271,6 +287,11 @@ impl GameContext {
 					key: p.key.to_string(),
 					payload,
 				});
+			}
+			Packet::ClientCommand(p) => {
+				if p.action == ClientStatusAction::PerformRespawn && player.is_dead() {
+					self.respawn(id);
+				}
 			}
 			Packet::AcknowledgeMessage(_) | Packet::PlayerSession(_) => {}
 			Packet::ClientTickEnd(_) => {}
@@ -544,15 +565,15 @@ impl Game {
 						inventory.set(slot, item);
 					}
 					inventory.set_held_slot(saved.held_slot);
-					// A player who left dead comes back with full health.
-					// TODO (milestone 14.2): show the death screen instead.
-					if saved.health > 0.0 {
-						p.health_mut().set(saved.health);
-						p.health_mut().set_absorption(saved.absorption);
-					}
+					p.health_mut().set(saved.health);
+					p.health_mut().set_absorption(saved.absorption);
 					p.set_food(saved.food);
 					p.set_saturation(saved.saturation);
 					self.ctx.saved_attachments.load(&saved.attachments, p.attachments_mut());
+				}
+				// A player who left dead gets the death screen again, like vanilla.
+				if self.ctx.players.get(player).is_some_and(|p| p.health().current() <= 0.0) {
+					self.ctx.join_dead(player);
 				}
 				self.update_player_count();
 				self.ctx.fire(&mut PlayerJoin {
@@ -593,6 +614,7 @@ impl Game {
 		ctx.tick_physics();
 		ctx.tick_deaths();
 		ctx.apply_commands();
+		ctx.sync_respawn_screens();
 		ctx.sync_commands();
 		ctx.sync_blocks();
 		ctx.send_chunks();

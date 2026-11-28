@@ -524,6 +524,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "endstone",
+ "endstone-vanilla",
  "flate2",
  "log",
  "sandstone",

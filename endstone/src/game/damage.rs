@@ -4,14 +4,16 @@
 use crate::entity::damage::{CHANGED_ABSORPTION, CHANGED_HEALTH, CHANGED_MAX, DEATH_DURATION, DamageSource, Health, KILL_CREDIT_TICKS};
 use crate::entity::meta::{MetadataValue, index};
 use crate::entity::{EntityId, EntityRef};
-use crate::event::{EntityDamage, EntityDeath, Event};
-use crate::game::GameContext;
+use crate::event::{EntityDamage, EntityDeath, Event, PlayerRespawn};
+use crate::game::{GameCommand, GameContext, join};
+use crate::player::PlayerId;
 use crate::player::Vec3;
 use crate::player::gamemode::GameMode;
 use crate::text::TextComponent;
 use sandstone::protocol::packets::packet_parts::AttributeProperty;
+use sandstone::protocol::packets::packet_parts::GameEventType;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
-use sandstone::protocol::packets::{DamageEventPacket, EntityEventPacket, HurtAnimationPacket, Packet, UpdateAttributesPacket};
+use sandstone::protocol::packets::{DamageEventPacket, EntityEventPacket, GameEventPacket, HurtAnimationPacket, Packet, UpdateAttributesPacket};
 use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use sandstone::protocol_types::datatypes::game_types::SourcePosition;
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -184,10 +186,12 @@ impl GameContext {
 		}
 	}
 
-	/// The health is 0: fire `EntityDeath`. If no listener cancels it, the target is dead.
+	/// The health is 0: fire `EntityDeath`. If no listener cancels it, the target is dead, and a
+	/// player gets the death screen.
 	fn die(&mut self, target: EntityRef, source: DamageSource) {
 		let Some((instance, _)) = self.position_of(target) else { return };
-		let mut event = EntityDeath::new(target, instance, source);
+		let message = self.death_message(target, &source);
+		let mut event = EntityDeath::new(target, instance, source, message);
 		self.fire(&mut event);
 		let tick = self.tick;
 		let Some(health) = self.health_mut(target) else { return };
@@ -203,8 +207,73 @@ impl GameContext {
 		tracked
 			.events
 			.push(Packet::EntityEvent(EntityEventPacket::new(tracked.network_id, EntityStatusEnum::EggLivingEntitySnowball3)));
-		if let EntityRef::Entity(id) = target {
-			self.unmount_all(id.into());
+		match target {
+			EntityRef::Entity(id) => self.unmount_all(id.into()),
+			EntityRef::Player(id) => {
+				if let Some(player) = self.players.get(id) {
+					player.send_death_screen(event.message.unwrap_or_else(|| TextComponent::new("")));
+				}
+				// The client closes its screens for the death screen.
+				self.close_menu(id);
+			}
+		}
+	}
+
+	/// Respawn a dead player: fire `PlayerRespawn`, then give the player full health and full
+	/// food, and move it to the respawn position. The client makes a new player (Respawn). The
+	/// respawn happens after the current handler returns. Nothing happens if the player is not
+	/// dead at that time.
+	///
+	/// The server calls this when the client asks to respawn (the respawn button, or at once in
+	/// an instance with `Instance::immediate_respawn`). A plugin can call it to respawn a player
+	/// with no click, for example at the end of a countdown.
+	pub fn respawn(&mut self, player: PlayerId) {
+		self.queue.push(GameCommand::Respawn {
+			player,
+		});
+	}
+
+	/// Apply a queued respawn.
+	pub(crate) fn apply_respawn(&mut self, id: PlayerId) {
+		let Some(player) = self.players.get(id).filter(|p| p.is_dead()) else { return };
+		let instance = player.instance();
+		let Some(spawn) = self.instances.get(instance).map(|i| i.spawn) else { return };
+		let mut event = PlayerRespawn {
+			player: id,
+			instance,
+			respawn_instance: instance,
+			position: spawn.position(),
+			yaw: spawn.yaw,
+			pitch: 0.0,
+		};
+		self.fire(&mut event);
+		let Some(player) = self.players.get_mut(id).filter(|p| p.is_dead()) else { return };
+		let target = if self.instances.contains(event.respawn_instance) {
+			event.respawn_instance
+		} else {
+			instance
+		};
+		let position = if event.position.is_finite() {
+			event.position
+		} else {
+			spawn.position()
+		};
+		// A new vanilla player: full health, full food, no absorption and no fall distance.
+		player.health.revive();
+		player.set_food(20);
+		player.set_saturation(5.0);
+		player.fall_distance = 0.0;
+		join::respawn_player(self, id, target, position, event.yaw, event.pitch);
+	}
+
+	/// Show the death screen to a player who joins dead (the player left on the death screen).
+	pub(crate) fn join_dead(&mut self, id: PlayerId) {
+		let tick = self.tick;
+		let Some(player) = self.players.get_mut(id) else { return };
+		player.health.set_dead(tick);
+		let message = self.death_message(id, &DamageSource::generic());
+		if let Some(player) = self.players.get(id) {
+			player.send_death_screen(message.unwrap_or_else(|| TextComponent::new("")));
 		}
 	}
 
@@ -237,6 +306,24 @@ impl GameContext {
 			if changed & CHANGED_MAX != 0 {
 				let packet = Packet::UpdateAttributes(UpdateAttributesPacket::new(VarInt(e.tracked.network_id), max_health_attribute(health.max())));
 				e.tracked.events.push(packet);
+			}
+		}
+	}
+
+	/// Send the instant respawn value of the instance (Game Event 11) to each player whose
+	/// client has another value: after a join, a transfer, or a change of
+	/// `Instance::immediate_respawn`.
+	pub(crate) fn sync_respawn_screens(&mut self) {
+		for (_, p) in self.players.iter_mut() {
+			let Some(immediate) = self.instances.get(p.instance).map(|i| i.immediate_respawn) else { continue };
+			if immediate != p.client_immediate_respawn {
+				p.client_immediate_respawn = immediate;
+				let value = if immediate {
+					1.0
+				} else {
+					0.0
+				};
+				p.connection.send(Packet::GameEvent(GameEventPacket::new(GameEventType::EnableRespawnScreen, value)));
 			}
 		}
 	}
@@ -278,13 +365,19 @@ fn max_health_attribute(max: f32) -> PrefixedArray<AttributeProperty> {
 mod tests {
 	use crate::entity::damage::{DEATH_DURATION, DamageSource, DamageType, DamageTypeInfo};
 	use crate::entity::{Entity, EntityRef, EntityType};
-	use crate::event::{Cancellable, EntityDamage, EntityDeath};
+	use crate::event::{Cancellable, EntityDamage, EntityDeath, PlayerRespawn};
 	use crate::game::GameContext;
 	use crate::game::tests::{count, packets, setup};
+	use crate::instance::InstanceId;
 	use crate::player::gamemode::GameMode;
 	use crate::player::{PlayerId, Vec3};
+	use crate::text::TextComponent;
+	use sandstone::protocol::game::player::ClientStatusAction;
 	use sandstone::protocol::packets::Packet;
+	use sandstone::protocol::packets::packet_parts::GameEventType;
 	use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
+	use sandstone::protocol::packets::{AttackPacket, ClientCommandPacket};
+	use sandstone::protocol_types::datatypes::var_types::VarInt;
 	use std::sync::{Arc, Mutex};
 
 	fn zombie(ctx: &mut GameContext, x: f64) -> crate::entity::EntityId {
@@ -457,6 +550,146 @@ mod tests {
 		assert!(text(&ctx, &DamageSource::fall()).contains("death.fell.assist"), "the zombie hit the player before the fall");
 		ctx.tick += 200;
 		assert!(text(&ctx, &DamageSource::fall()).contains("death.fell.accident.generic"), "the kill credit ends");
+	}
+
+	fn request_respawn(ctx: &mut GameContext, player: PlayerId) {
+		ctx.handle_packet(player, Packet::ClientCommand(ClientCommandPacket::new(ClientStatusAction::PerformRespawn)));
+		ctx.apply_commands();
+	}
+
+	#[test]
+	fn a_dead_player_gets_the_death_screen() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		survival(&mut ctx, player);
+		packets(&mut rx);
+		ctx.damage(player, 100.0, DamageSource::fall());
+		let sent = packets(&mut rx);
+		let id = ctx.players.get(player).unwrap().entity_id();
+		let death = sent.iter().find_map(|p| match p {
+			Packet::CombatDeath(d) => Some(d),
+			_ => None,
+		});
+		let death = death.expect("a Combat Death packet");
+		assert_eq!(death.id.0, id);
+		assert!(format!("{:?}", death.message).contains("death.fell.accident.generic"));
+	}
+
+	#[test]
+	fn a_listener_changes_the_death_message() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		survival(&mut ctx, player);
+		packets(&mut rx);
+		ctx.events.on(|_, e: &mut EntityDeath| e.message = Some(TextComponent::new("Game over")));
+		ctx.damage(player, 100.0, DamageSource::generic());
+		assert!(packets(&mut rx).iter().any(|p| matches!(p, Packet::CombatDeath(d) if format!("{:?}", d.message).contains("Game over"))));
+	}
+
+	#[test]
+	fn the_respawn_button_respawns_at_the_spawn_point() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		survival(&mut ctx, player);
+		ctx.players.get_mut(player).unwrap().set_food(3);
+		request_respawn(&mut ctx, player);
+		assert!(packets(&mut rx).iter().all(|p| !matches!(p, Packet::Respawn(_))), "a player who is alive does not respawn");
+
+		ctx.damage(player, 100.0, DamageSource::generic());
+		let events = Arc::new(Mutex::new(0));
+		let e = events.clone();
+		ctx.events.on(move |_, r: &mut PlayerRespawn| {
+			*e.lock().unwrap() += 1;
+			assert_eq!(r.position, Vec3::new(0.5, -60.0, 0.5));
+		});
+		packets(&mut rx);
+		request_respawn(&mut ctx, player);
+		assert_eq!(*events.lock().unwrap(), 1);
+
+		let p = ctx.players.get(player).unwrap();
+		assert!(!p.is_dead());
+		assert_eq!((p.health().current(), p.food(), p.instance()), (20.0, 20, a));
+		let sent = packets(&mut rx);
+		let respawn = sent.iter().position(|p| matches!(p, Packet::Respawn(r) if !r.data_kept.keep_metadata)).expect("a Respawn");
+		let health = sent.iter().position(|p| matches!(p, Packet::SetHealth(h) if h.health == 20.0)).expect("Set Health");
+		assert!(respawn < health);
+		assert!(sent.iter().any(|p| matches!(p, Packet::SyncPlayerPosition(s) if s.y == -60.0)));
+
+		request_respawn(&mut ctx, player);
+		assert_eq!(*events.lock().unwrap(), 1, "a second request does nothing");
+	}
+
+	#[test]
+	fn a_listener_selects_the_respawn_instance() {
+		let (mut ctx, player, [_, _, end], mut rx) = setup(1);
+		let first = Arc::new(Mutex::new(true));
+		ctx.events.on(move |_, r: &mut PlayerRespawn| {
+			// The first time the end, then an instance that does not exist.
+			r.respawn_instance = if std::mem::replace(&mut *first.lock().unwrap(), false) {
+				end
+			} else {
+				InstanceId::default()
+			};
+			r.position = Vec3::new(5.5, 70.0, 5.5);
+		});
+		ctx.kill(player, DamageSource::generic_kill());
+		ctx.respawn(player);
+		ctx.apply_commands();
+		let p = ctx.players.get(player).unwrap();
+		assert_eq!((p.instance(), p.position), (end, Vec3::new(5.5, 70.0, 5.5)));
+		packets(&mut rx);
+
+		// A respawn instance that does not exist gives the instance of the death.
+		ctx.kill(player, DamageSource::generic_kill());
+		ctx.respawn(player);
+		ctx.apply_commands();
+		assert_eq!(ctx.players.get(player).unwrap().instance(), end);
+	}
+
+	#[test]
+	fn a_player_who_joins_dead_gets_the_death_screen() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		packets(&mut rx);
+		ctx.players.get_mut(player).unwrap().health_mut().set(0.0);
+		ctx.join_dead(player);
+		assert!(ctx.players.get(player).unwrap().is_dead());
+		assert!(packets(&mut rx).iter().any(|p| matches!(p, Packet::CombatDeath(_))));
+		request_respawn(&mut ctx, player);
+		assert_eq!(ctx.players.get(player).unwrap().health().current(), 20.0);
+	}
+
+	#[test]
+	fn a_dead_player_cannot_attack() {
+		let (mut ctx, player, _, _rx) = setup(1);
+		let z = zombie(&mut ctx, 2.0);
+		ctx.kill(player, DamageSource::generic_kill());
+		let network_id = ctx.entities.get(z).unwrap().network_id();
+		ctx.handle_packet(player, Packet::Attack(AttackPacket::new(VarInt(network_id))));
+		assert_eq!(ctx.health(z).unwrap().current(), 20.0);
+		assert!(ctx.health(z).unwrap().last_damage().is_none());
+	}
+
+	#[test]
+	fn instant_respawn_follows_the_instance() {
+		let (mut ctx, player, [a, b, _], mut rx) = setup(1);
+		packets(&mut rx);
+		let screen = |sent: &[Packet]| {
+			sent.iter()
+				.filter_map(|p| match p {
+					Packet::GameEvent(g) if g.event == GameEventType::EnableRespawnScreen => Some(g.value),
+					_ => None,
+				})
+				.collect::<Vec<_>>()
+		};
+		ctx.sync_respawn_screens();
+		assert!(screen(&packets(&mut rx)).is_empty(), "Login has the default");
+
+		ctx.instances.get_mut(a).unwrap().immediate_respawn = true;
+		ctx.sync_respawn_screens();
+		ctx.sync_respawn_screens();
+		assert_eq!(screen(&packets(&mut rx)), vec![1.0]);
+
+		ctx.transfer(player, b, Vec3::new(0.5, -60.0, 0.5));
+		ctx.apply_commands();
+		ctx.sync_respawn_screens();
+		assert_eq!(screen(&packets(&mut rx)), vec![0.0]);
 	}
 
 	#[test]
