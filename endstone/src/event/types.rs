@@ -767,3 +767,25 @@ impl Event for PlayerDropItem {
 	}
 }
 cancellable!(PlayerDropItem);
+
+/// The answer of a client to `Player::request_cookie`. `payload` is `None` if the client has no
+/// cookie with this key. The client can change its cookies, so do not trust the data unless it
+/// is signed.
+#[derive(Debug, Clone)]
+pub struct CookieReceived {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The key, for example `mygame:ticket`.
+	pub key: String,
+	pub payload: Option<Vec<u8>>,
+}
+
+impl Event for CookieReceived {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}

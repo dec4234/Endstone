@@ -3,7 +3,9 @@
 
 pub mod auth;
 pub mod connection;
+pub mod guard;
 pub mod login;
+pub mod proxy;
 
 use crate::network::login::GameProfile;
 use sandstone::protocol::packets::Packet;
@@ -48,6 +50,7 @@ pub struct ConnectionHandle {
 	pub id: ConnectionId,
 	tx: mpsc::UnboundedSender<Outbound>,
 	address: Option<SocketAddr>,
+	transferred: bool,
 }
 
 impl ConnectionHandle {
@@ -56,6 +59,7 @@ impl ConnectionHandle {
 			id,
 			tx,
 			address: None,
+			transferred: false,
 		}
 	}
 
@@ -64,9 +68,22 @@ impl ConnectionHandle {
 		self
 	}
 
-	/// The address of the client. `None` for a test connection.
+	/// Mark the connection as one that a Transfer packet of another server made.
+	pub fn with_transferred(mut self, transferred: bool) -> Self {
+		self.transferred = transferred;
+		self
+	}
+
+	/// The address of the client. Behind a proxy with forwarding, this is the forwarded address of
+	/// the player. `None` for a test connection.
 	pub fn address(&self) -> Option<SocketAddr> {
 		self.address
+	}
+
+	/// True if a Transfer packet of another server sent the client here (see
+	/// `ServerConfig::accepts_transfers`).
+	pub fn transferred(&self) -> bool {
+		self.transferred
 	}
 
 	/// Queue a packet or a packet body. Returns false if the connection is closed.

@@ -1,5 +1,6 @@
 //! Server-side player state.
 
+pub mod cookie;
 pub mod gamemode;
 pub mod store;
 

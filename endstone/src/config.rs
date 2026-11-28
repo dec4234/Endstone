@@ -36,6 +36,72 @@ pub struct ServerConfig {
 	pub operators: Vec<String>,
 	/// The permission level of operators (1 to 4). The console has level 4.
 	pub op_permission_level: u8,
+	/// If true, players that a Transfer packet sent from another server can join (vanilla:
+	/// `accepts-transfers`). If false, they get "Transfers are disabled".
+	pub accepts_transfers: bool,
+	/// A warning is logged when a tick takes longer than this many milliseconds. 0 uses the time
+	/// of one tick at `tps` (50 ms at 20 TPS).
+	pub slow_tick_warning_ms: u64,
+	/// The proxy in front of this server (`[proxy]`).
+	pub proxy: ProxyConfig,
+	/// The limits for each connection (`[limits]`).
+	pub limits: NetworkLimits,
+}
+
+/// How a proxy tells this server the real address and profile of a player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForwardingMode {
+	/// No proxy. Players connect to this server directly.
+	#[default]
+	None,
+	/// The BungeeCord format (also Velocity `legacy`): the data is in the server address of the
+	/// handshake. It has no signature, so the server must not be reachable except through the
+	/// proxy (use a firewall).
+	Legacy,
+	/// Velocity modern forwarding: the data comes in a login plugin message, signed with
+	/// `velocity_secret`.
+	Velocity,
+}
+
+/// The proxy settings. With forwarding, the proxy checks the accounts, so the server does not use
+/// its authenticator (online mode).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxyConfig {
+	pub forwarding: ForwardingMode,
+	/// The forwarding secret of Velocity (`forwarding.secret` in the Velocity folder). Only for
+	/// `velocity` forwarding.
+	pub velocity_secret: String,
+}
+
+/// The limits for each connection. A client that goes over a limit is kicked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkLimits {
+	/// The most packets that a client can send in one second. 0 turns the limit off.
+	pub max_packets_per_second: u32,
+	/// The largest packet that a client can send, in bytes, after decompression. The vanilla
+	/// limit is 8388608. A frame is never larger than 2097151 bytes.
+	pub max_packet_size: usize,
+	/// The most packets in one second that the server cannot read or that have bad values. The
+	/// server drops these packets. If a client sends more, it is kicked. The server cannot read
+	/// some packets of a real client (for example, some item components), so do not use 0.
+	pub max_invalid_packets_per_second: u32,
+	/// The time for the handshake, the status and the login, in seconds. A client that is slower
+	/// is disconnected (vanilla: 30).
+	pub login_timeout_secs: u64,
+}
+
+impl Default for NetworkLimits {
+	fn default() -> Self {
+		Self {
+			max_packets_per_second: 500,
+			max_packet_size: 8_388_608,
+			max_invalid_packets_per_second: 10,
+			login_timeout_secs: 30,
+		}
+	}
 }
 
 impl Default for ServerConfig {
@@ -56,6 +122,10 @@ impl Default for ServerConfig {
 			banned_players: Vec::new(),
 			operators: Vec::new(),
 			op_permission_level: 4,
+			accepts_transfers: false,
+			slow_tick_warning_ms: 0,
+			proxy: ProxyConfig::default(),
+			limits: NetworkLimits::default(),
 		}
 	}
 }
@@ -80,5 +150,29 @@ impl ServerConfig {
 
 	pub fn log_level(&self) -> LevelFilter {
 		self.log_level.parse().unwrap_or(LevelFilter::Info)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn default_config_round_trips_and_old_files_get_the_new_defaults() {
+		let text = toml::to_string_pretty(&ServerConfig::default()).unwrap();
+		let config: ServerConfig = toml::from_str(&text).unwrap();
+		assert_eq!(config.limits.max_packets_per_second, 500);
+
+		let old: ServerConfig = toml::from_str(
+			"motd = \"x\"
+[proxy]
+forwarding = \"velocity\"
+velocity_secret = \"s\"
+",
+		)
+		.unwrap();
+		assert_eq!(old.proxy.forwarding, ForwardingMode::Velocity);
+		assert_eq!(old.limits.login_timeout_secs, 30);
+		assert!(!old.accepts_transfers);
 	}
 }

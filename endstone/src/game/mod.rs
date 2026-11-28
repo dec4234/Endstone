@@ -4,17 +4,20 @@ mod block;
 pub(crate) mod entity;
 mod inventory;
 pub(crate) mod join;
+pub mod metrics;
 mod save;
 
 use crate::attachment::Attachments;
 use crate::command::{CommandSender, Commands};
 use crate::config::ServerConfig;
 use crate::entity::Entities;
-use crate::event::{Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
+use crate::event::{CookieReceived, Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
+use crate::game::metrics::TickMetrics;
 use crate::instance::placement::PlacementRules;
 use crate::instance::{InstanceId, Instances};
 use crate::network::auth::LoginHooks;
 use crate::network::connection::SharedState;
+use crate::network::guard::{MAX_HORIZONTAL, MAX_VERTICAL};
 use crate::network::{ConnectionHandle, Inbound};
 use crate::player::store::SavedAttachments;
 use crate::player::{Hand, Location, PlayerId, PlayerSpawn, Players, Vec3};
@@ -30,8 +33,6 @@ use tokio::sync::{mpsc, oneshot};
 
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
-/// The vanilla limit for coordinates in movement packets.
-const MAX_COORDINATE: f64 = 3.0e7;
 /// The vanilla limit for the length of a chat message or a command, in characters.
 const MAX_CHAT_LENGTH: usize = 256;
 /// The number of ticks between two checks for chunks that no player uses.
@@ -71,8 +72,8 @@ pub struct GameContext {
 	/// `network::auth`.
 	pub login: LoginHooks,
 	pub tick: u64,
-	/// The time that the game loop used for the previous tick. See `last_tick_time`.
-	last_tick_time: Duration,
+	/// The tick times and the packet counts. See `metrics`.
+	metrics: TickMetrics,
 	queue: Vec<GameCommand>,
 	/// The last protocol entity ID.
 	next_network_id: i32,
@@ -99,7 +100,7 @@ impl GameContext {
 			saved_attachments: SavedAttachments::new(),
 			login: LoginHooks::default(),
 			tick: 0,
-			last_tick_time: Duration::ZERO,
+			metrics: TickMetrics::default(),
 			queue: Vec::new(),
 			next_network_id: 0,
 			saves: save::Saves::default(),
@@ -111,7 +112,22 @@ impl GameContext {
 	/// scheduled tasks, the listeners and the sync. It does not include the wait for the next
 	/// tick. If it is more than `1 / config.tps` seconds, the server is late.
 	pub fn last_tick_time(&self) -> Duration {
-		self.last_tick_time
+		self.metrics.last_tick_time()
+	}
+
+	/// The tick metrics: the mean and the longest tick time, the TPS, the slow ticks and the
+	/// received packets.
+	pub fn metrics(&self) -> &TickMetrics {
+		&self.metrics
+	}
+
+	/// A tick that takes longer than this is slow (`ServerConfig::slow_tick_warning_ms`, or the
+	/// time of one tick).
+	fn slow_tick_limit(&self) -> Duration {
+		match self.config.slow_tick_warning_ms {
+			0 => Duration::from_secs(1) / self.config.tps.max(1),
+			ms => Duration::from_millis(ms),
+		}
 	}
 
 	/// Stop the server at the end of the current tick, as Ctrl+C does: the plugins are disabled,
@@ -234,6 +250,15 @@ impl GameContext {
 				let parts = (0..8).filter(|i| p.displayed_skin_parts.flags.get_bit(*i)).fold(0u8, |acc, i| acc | (1 << i));
 				player.metadata_mut().set(crate::entity::meta::index::SKIN_PARTS, crate::entity::meta::MetadataValue::Byte(parts));
 			}
+			Packet::CookieResponsePlay(p) => {
+				let payload = p.payload.value().map(|data| data.slice().to_vec());
+				self.fire(&mut CookieReceived {
+					player: id,
+					instance,
+					key: p.key.to_string(),
+					payload,
+				});
+			}
 			Packet::AcknowledgeMessage(_) | Packet::PlayerSession(_) => {}
 			Packet::ClientTickEnd(_) => {}
 			other => debug!("Unhandled packet from {}: {other:?}", player.name),
@@ -282,7 +307,11 @@ impl GameContext {
 		if player.pending_teleport.is_some() {
 			return;
 		}
-		if position.is_some_and(|pos| !pos.is_finite() || pos.x.abs() > MAX_COORDINATE || pos.z.abs() > MAX_COORDINATE) || rotation.is_some_and(|(yaw, pitch)| !yaw.is_finite() || !pitch.is_finite()) {
+		// The connection task checks this too (`network::guard`); this check is for packets from
+		// other sources (tests, plugins that fire packets).
+		if position.is_some_and(|pos| !pos.is_finite() || pos.x.abs() > MAX_HORIZONTAL || pos.z.abs() > MAX_HORIZONTAL || pos.y.abs() > MAX_VERTICAL)
+			|| rotation.is_some_and(|(yaw, pitch)| !yaw.is_finite() || !pitch.is_finite())
+		{
 			player.kick("Invalid move player packet received");
 			return;
 		}
@@ -369,6 +398,7 @@ impl Game {
 				_ = &mut shutdown => break 'run,
 			}
 			let started = Instant::now();
+			self.ctx.metrics.start_tick();
 
 			// Handle all messages that came in since the last tick.
 			loop {
@@ -383,7 +413,8 @@ impl Game {
 			}
 
 			self.tick();
-			self.ctx.last_tick_time = started.elapsed();
+			let limit = self.ctx.slow_tick_limit();
+			self.ctx.metrics.record(started, started.elapsed(), limit);
 			if self.ctx.stop_requested {
 				info!("Stopping server");
 				break 'run;
@@ -433,6 +464,7 @@ impl Game {
 				id,
 				packet,
 			} => {
+				self.ctx.metrics.count_packet();
 				let Some(player) = self.ctx.players.by_connection(id) else { return };
 				self.ctx.handle_packet(player, packet);
 			}
@@ -571,7 +603,7 @@ impl Game {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 	use crate::event::{Cancellable, Priority};
 	use crate::instance::Instance;

@@ -135,15 +135,19 @@ Game loop (one thread now; one thread for each instance later)
 |---|---|
 | `Cargo.toml` | The workspace: `endstone`, `endstone-vanilla`, `examples`, `testbeds`. Shared dependency versions. |
 | `endstone/src/lib.rs` | The core library and its public re-exports. |
-| `endstone/src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. |
+| `endstone/src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. `[proxy]` (`ProxyConfig`, `ForwardingMode`), `[limits]` (`NetworkLimits`), `accepts_transfers`, `slow_tick_warning_ms`. |
 | `endstone/src/server.rs` | `Server` and `ServerBuilder` (plugins). Accept loop, the console reader (stdin thread), Ctrl+C, `/stop` and graceful shutdown. |
 | `endstone/src/attachment.rs` | `Attachments` (type map) and the `attach`/`get`/`get_mut`/`detach` methods on `Player`, `Instance` and `Entity`. |
 | `endstone/src/entity/mod.rs` | `Entity`, `EntityId`, `EntityRef` (a player or an entity), `EntityType` (the generated registry), `Entities` (`ctx.entities`), `EntityBehavior`, `Equipment`, `Animation`, `SpatialGrid`, and `Tracked` (the sync state that players and entities share). |
 | `endstone/src/entity/meta.rs` | `Metadata` (values and changed indexes), `EntityFlag`, `Pose`, the base metadata indexes. |
 | `endstone/src/entity/track.rs` | The packets of the sync pass: Spawn Entity with metadata and equipment, movement deltas (1/4096 block, no drift), Entity Position Sync, head rotation, velocity, animations, swings. |
 | `endstone/src/network/mod.rs` | `ConnectionId`, `ConnectionHandle`, `Inbound`, `Outbound`. |
-| `endstone/src/network/connection.rs` | Per-connection task: handshake, status, login, play loop (split read and write halves). |
-| `endstone/src/network/login.rs` | LOGIN (the sandstone `begin_login` and `finish_login` steps) and CONFIGURATION: `GameProfile`, ban, whitelist, full and duplicate checks. |
+| `endstone/src/network/connection.rs` | Per-connection task: handshake (also the transfer intent), status, login (with the login timeout), play loop (split read and write halves, the packet guard, the kick message, skip of packets that sandstone cannot read). |
+| `endstone/src/network/login.rs` | LOGIN (the sandstone `begin_login` and `finish_login` steps, or the proxy forwarding) and CONFIGURATION: `GameProfile`, `Handshake`, transfer, name, ban, whitelist, full and duplicate checks. |
+| `endstone/src/network/proxy.rs` | Velocity modern forwarding (HMAC-SHA256, version 1) and the legacy BungeeCord format: `parse_velocity`, `parse_legacy`, `encode_velocity` (for tests and test clients). |
+| `endstone/src/network/guard.rs` | `PacketGuard` (packets and invalid packets in each second) and `validate` (positions, rotations, click positions, string lengths, plugin message and cookie sizes, with the vanilla limits): kick or drop. |
+| `endstone/src/game/metrics.rs` | `TickMetrics` (`ctx.metrics()`): last, mean and longest tick time and TPS of the last 100 ticks, slow ticks, received packets. The "Can't keep up!" warning (at most one in 15 s). |
+| `endstone/src/player/cookie.rs` | The Transfer and Cookie API on `Player`: `send_to_server`, `was_transferred`, `store_cookie`, `request_cookie`, `CookieError`. |
 | `endstone/src/game/mod.rs` | `Game` tick loop, `GameContext` (`events`, `scheduler`, `resources`, `placement_rules`, `saved_attachments`), the command queue (`transfer`), packet dispatch, `PlayerMove`, keep-alive. Player data load before `PlayerPreJoin` and save at leave. The shutdown: disable plugins, `save_all`, kick, wait for the saves. |
 | `endstone/src/game/save.rs` | `ctx.save_instance`, `ctx.save_players`, `ctx.save_all`, `ctx.set_player_store`, the autosave, `InstanceSave`/`InstanceSaved`. Copies on the game thread, writes on `spawn_blocking` (one job at a time for each instance), pending copies for loads during a save. |
 | `endstone/src/game/block.rs` | Block break (`BlockBreak`) and place (`BlockPlace`) by players, reach checks, block change acknowledgements, `update_neighbors`. The end-of-tick passes: block sync, chunk view and chunk send, chunk unload. |
@@ -170,10 +174,10 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/instance/dimension.rs` | `DimensionKey` and `DimensionType` (overworld, nether, end). |
 | `endstone/src/instance/generator.rs` | `ChunkGenerator` trait (fills a `Chunk`), `FlatGenerator`, `VoidGenerator`. |
 | `endstone/src/event/mod.rs` | `Event`, `Cancellable`, `EventBus` (`ctx.events`), `Priority`, `Filter`, `ListenerBuilder`, `GameContext::fire`. |
-| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `InstanceSave`, `InstanceSaved`, `AsyncComplete<T>`, `EntityEnterView`, `EntityLeaveView`, `PlayerInteractEntity`, `PlayerAttackEntity`, `PlayerSwing`, `PlayerToggleSneak`, `PlayerToggleSprint`, `InventoryClick`, `ItemUse`, `PlayerDropItem`. |
+| `endstone/src/event/types.rs` | The core events: `PlayerPreJoin`, `PlayerJoin`, `PlayerLeave`, `PlayerMove`, `PlayerChat`, `PlayerCommand`, `PacketIn`, `BlockBreak`, `BlockPlace`, `InstanceTick`, `ServerTick`, `InstanceSave`, `InstanceSaved`, `AsyncComplete<T>`, `EntityEnterView`, `EntityLeaveView`, `PlayerInteractEntity`, `PlayerAttackEntity`, `PlayerSwing`, `PlayerToggleSneak`, `PlayerToggleSprint`, `InventoryClick`, `ItemUse`, `PlayerDropItem`, `CookieReceived`. |
 | `endstone/src/command/mod.rs` | `Commands` (`ctx.commands`): the command tree, `literal`/`argument` builder, permissions, parse, suggestions, the Commands packet for each player, `execute_command`, `set_permission_level`. |
 | `endstone/src/command/argument.rs` | `ArgumentType` (bool, integer, float, word, quoted, greedy, player, position, enum): read, client parser, default suggestions. |
-| `endstone/src/command/builtin.rs` | The engine commands: `/list`, `/kick`, `/stop`. |
+| `endstone/src/command/builtin.rs` | The engine commands: `/list`, `/kick`, `/stop`, `/tps`. |
 | `endstone/src/text.rs` | The text API: re-exports the sandstone `TextComponent` (with its builder methods), `TextColor`, `ClickEvent` and `HoverEvent`. |
 | `endstone/src/scheduler.rs` | `Scheduler` (`ctx.scheduler`): `run_later`, `run_every`, `cancel`, `spawn_async`, `spawn_async_then`. |
 | `endstone/src/plugin/` | `Plugin` trait (`on_enable`, `on_disable`), `PluginManager`, `LoggingPlugin`. |
@@ -200,6 +204,8 @@ Game loop (one thread now; one thread for each instance later)
 | `testbeds/templates.rs` | Milestone 7 test: builds an arena template, writes and reads `maps/arena.emap` (and pastes `maps/arena.schem` if it is there), 50 instances, `/arena <1-50>`, `/reset`, `/paste <file>`, `/savemap <name>`, `/where`. |
 | `testbeds/walker_bot.rs` | A headless offline test client (sandstone): joins, walks in a circle, sneaks and punches, and logs the players that it sees and their movement packets. |
 | `testbeds/status_ping.rs` | Pings a server and prints the status. |
+| `testbeds/network.rs` | Milestone 8 test server: `/info` (address, UUID, skin, transferred), `/send <host> <port>`, `/cookie set|get`, `/lag <ms>`. Port and `--no-transfers` from the arguments. |
+| `testbeds/bad_client.rs` | Milestone 8 test client: modes `flood`, `nan`, `far`, `garbage`, `big`, `bomb`, `good`, `slow`, `badname`, `transfer`, and a fake proxy (`velocity <secret>`, `legacy`). Prints a `RESULT` line. |
 | `testbeds/Cargo.toml` | One binary for each test: `cargo run -p endstone-testbeds --bin <name>`. |
 
 ## Done work
@@ -350,6 +356,35 @@ Game loop (one thread now; one thread for each instance later)
   schematics; a reset does not change chunks that a loader saved; `/paste` of a real WorldEdit file
   was not tested with a client (unit tests build v2 and v3 files).
 
+- **Milestone 8: Network safety and proxy support.** Code done 2026-11-28. Velocity modern
+  forwarding (the server sends a Login Plugin Request on `velocity:player_info`, checks the
+  HMAC-SHA256 signature with `proxy.velocity_secret`, and uses the forwarded address, UUID and
+  properties) and the legacy BungeeCord format (the handshake address). With forwarding, the
+  authenticator is not used. A direct client on a forwarding server gets the Velocity or BungeeCord
+  message. Limits for each connection (`[limits]`): 500 packets in one second, 8 MiB for one packet
+  after decompression (sandstone `set_max_packet_size`; a compressed packet must have the length in
+  its Data Length field, so a zlib bomb is refused), 10 invalid packets in one second, a 30 s login
+  timeout. A packet that sandstone cannot read is now dropped (its frame was read in full), not the
+  end of the connection (the open item of milestone 6). The guard on the connection task kicks for
+  NaN or very large positions and rotations, and for strings and data longer than the vanilla
+  decoders allow (sign lines, books, locale, suggestions, plugin messages, cookies); it drops click
+  positions outside the block and long renames. The vanilla name check (1 to 16 characters, no
+  spaces or control characters). Transfers: `accepts_transfers` (default false, "Transfers are
+  disabled"), `Player::send_to_server`, `was_transferred`. Cookies: `store_cookie`, `request_cookie`
+  and `CookieReceived`. Graceful shutdown was already done (milestone 4.5: plugins disabled, save,
+  "Server closed", wait for the saves). `TickMetrics` and the "Can't keep up!" warning, `/tps`.
+  Tested with the `network` testbed and `bad_client`: flood, garbage, NaN, far, big and bomb were
+  kicked with the correct reason in the server log, while a good client stayed connected for 60 s;
+  a client that stops after the handshake was closed at the login timeout; a bad name and a
+  transfer to a server with no transfers were refused. The fake proxy: the right secret joined with
+  the forwarded address (203.0.113.9) and UUID, a wrong secret and a direct client were refused;
+  legacy forwarding gave 198.51.100.4. With a real 26.3 client: `/cookie set`, `/cookie get`, then
+  `/send` to a second server, which showed "Transferred: true" and gave the same cookie back; `/lag
+  300` gave the warning. Open: the test behind a real Velocity proxy (the "Done when" test); a
+  kicked client that still sends can lose the kick message (the server closes with unread data, so
+  the OS resets the connection); no login-state cookies (the sandstone `LoginCookieResponseSpec`
+  layout is wrong); no limit on connections for each address.
+
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
 1. Change the package into a Cargo workspace with `endstone` and `endstone-vanilla`. Move
@@ -496,7 +531,7 @@ Note: Anvil read and write is in milestone 4.5.
 Done when: a server makes 50 instances from one template in less than one second, and a reset
 removes all block changes.
 
-## Milestone 8: Network safety and proxy support
+## Milestone 8: Network safety and proxy support (code done; see "Done work")
 
 1. Add Velocity modern forwarding (and the legacy BungeeCord format) for servers behind a proxy.
 2. Add packet rate limits and packet size limits for each connection. Kick a client that sends
@@ -562,21 +597,16 @@ Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when pos
   and tags are fixed. Endstone keeps its own copy of the configuration state (`configure` in
   `src/network/login.rs`) for this reason.
 - sNBT is not available yet. The Anvil format is in sandstone (`world::anvil`) and Endstone uses it.
-- Item names: added `ITEMS` to `block_state_table.rs` (the `block_states` data collector writes
-  it from `registries.json`). This is a local sandstone change, not on GitHub yet.
 - A data generator from the vanilla data reports (see "Version update process").
 - The `TeleportEntity` packet is "Entity Position Sync" (`entity_position_sync`, 0x23) on the wiki.
   The name is confusing.
-
-- Done in sandstone `ceb62d0` (milestone 6): the `StructuredComponent` IDs are the 26.3
-  `minecraft:data_component_type` IDs (`map_color` is gone; components that 26.3 added, such as
-  `use_effects`, are not in the enum yet), `HashedSlot` has component type IDs (not full
-  components), `VarIntEnum` has `variant_id()`, `NbtCompound` has `iter`, `len` and `is_empty`, and
-  the data collector writes `ITEM_MAX_STACK_SIZES` and `ITEM_EQUIPMENT_SLOTS`.
-- Local, not committed yet (milestone 6): `PlayerActionStatus` has the 26.3 IDs (26.3 added
-  `CHANGE_DESTROY_DIRECTION` = 1 and `STAB` = 8; checked in the server jar). `LoginSuccessPacket`
-  has its `session_id` field again: `ceb62d0` removed it, but then a 26.3 client cannot decode
-  Login Finished (tested). The wiki shows 3 fields, so the real layout needs a check in the jar.
+- Local, not committed yet (milestone 8): `CraftConnection::set_max_packet_size` and
+  `CraftReader::set_max_packet_size` (`DEFAULT_MAX_PACKET_SIZE` = 8388608), the decompression
+  checks (`NetworkError::BadCompression`: the length must be the Data Length, not below the
+  threshold), public `LoginPluginSpec` fields with `new` and `unknown`, `CraftConnection::send_raw`
+  (for test clients), tests in `network/mod.rs`.
+- `LoginCookieResponseSpec` reads `payload_length` also when there is no payload. The layout is
+  Key, then a Prefixed Optional Prefixed Array of bytes (as `CookieResponsePacket`).
 - Many component bodies in sandstone are not checked against 26.3. Only the ones that Endstone
   uses (custom data, name, item name, lore, custom model data, glint, max stack size) are tested.
 

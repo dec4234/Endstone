@@ -1,4 +1,4 @@
-//! The commands that the engine has by default: `/list`, `/kick` and `/stop`. The permission
+//! The commands that the engine has by default: `/list`, `/kick`, `/stop` and `/tps`. The permission
 //! levels are the vanilla levels. A plugin can remove one with `ctx.commands.unregister`, or
 //! replace it with `register`.
 
@@ -26,6 +26,23 @@ pub(crate) fn register(commands: &mut Commands) {
 			.permission(3)
 			.then(argument("player", ArgumentType::Player).executes(kick).then(argument("reason", ArgumentType::Greedy).executes(kick))),
 	);
+
+	commands.register(literal("tps").permission(2).executes(|ctx, cmd| {
+		let m = ctx.metrics();
+		let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+		let tps = m.tps().map_or("-".to_string(), |t| format!("{:.1}", t.min(ctx.config.tps as f64)));
+		let text = format!(
+			"TPS: {tps} of {}. Tick time (last {} ticks): mean {:.1} ms, max {:.1} ms. Slow ticks since start: {}. Packets received: {}.",
+			ctx.config.tps,
+			crate::game::metrics::METRICS_WINDOW,
+			ms(m.mean_tick_time()),
+			ms(m.max_tick_time()),
+			m.slow_ticks(),
+			m.packets_received()
+		);
+		cmd.reply(ctx, text);
+		Ok(())
+	}));
 
 	commands.register(literal("stop").permission(4).executes(|ctx, cmd| {
 		cmd.reply(ctx, TextComponent::new("Stopping the server").color(TextColor::Yellow));

@@ -5,17 +5,21 @@
 //! check). With an authenticator, Endstone does the encryption handshake and gives the server ID
 //! hash to the authenticator (see `network::auth`).
 //!
-//! Before `finish_login`, Endstone refuses banned players, players not on the whitelist,
-//! duplicate logins, logins when the server is full and logins that a `LoginCheck` refuses, with
-//! a Login Disconnect packet.
+//! With proxy forwarding (`ProxyConfig`), the proxy gives the profile and the address of the
+//! player (see `network::proxy`), and the authenticator is not used.
+//!
+//! Before `finish_login`, Endstone refuses transfers (if `accepts_transfers` is false), names that
+//! are not valid, banned players, players not on the whitelist, duplicate logins, logins when the
+//! server is full and logins that a `LoginCheck` refuses, with a Login Disconnect packet.
 //!
 //! The CONFIGURATION state is Endstone's own copy (`configure`), because sandstone's
 //! `handle_configuration` does not return the Client Information of the client.
 
-use crate::config::ServerConfig;
+use crate::config::{ForwardingMode, ServerConfig};
 use crate::network::ConnectionId;
 use crate::network::auth::{Authenticator, LoginAttempt};
 use crate::network::connection::SharedState;
+use crate::network::proxy;
 use log::{debug, info};
 use sandstone::mojang_api::generate_server_id;
 use sandstone::network::CraftConnection;
@@ -26,7 +30,8 @@ use sandstone::protocol::game::info::registry::vanilla_registries::{VANILLA_TAGS
 use sandstone::protocol::packets::packet_definer::PacketState;
 use sandstone::protocol::packets::packet_parts::{ProtocolPropertyElement, ResourcePackEntry, Tag};
 use sandstone::protocol::packets::{
-	ClientInformationPlayPacket, ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, EncryptionRequestPacket, FinishConfigurationPacket, LoginDisconnectPacket, Packet, UpdateTagsPacket,
+	ClientInformationPacket, ClientInformationPlayPacket, ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, EncryptionRequestPacket, FinishConfigurationPacket, LoginDisconnectPacket, LoginPluginRequestPacket,
+	Packet, UpdateTagsPacket,
 };
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol::serialization::{McSerialize, McSerializer};
@@ -168,14 +173,25 @@ impl Drop for SessionGuard {
 	}
 }
 
+/// The data of the handshake that the login uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handshake {
+	/// The server address field. With legacy forwarding, it has the forwarded data.
+	pub server_address: String,
+	/// True if a Transfer packet of another server sent the client (handshake intent 3).
+	pub transfer: bool,
+}
+
 /// The result of a login.
 pub enum LoginResult {
 	/// The player is in the PLAY state. Keep the guard until the connection closes.
 	/// `client_information` is the Client Information of the CONFIGURATION state, as a PLAY packet.
+	/// `address` is the address of the player: the forwarded address behind a proxy.
 	Accepted {
 		profile: GameProfile,
 		guard: SessionGuard,
 		client_information: Option<Box<Packet>>,
+		address: SocketAddr,
 	},
 	/// The server sent a Login Disconnect packet. The log has the reason.
 	Refused,
@@ -209,29 +225,68 @@ fn admit(shared: &Arc<SharedState>, profile: &GameProfile, address: SocketAddr) 
 	})
 }
 
+/// The vanilla check of a player name (`StringUtil.isValidPlayerName`): 1 to 16 characters, and no
+/// spaces or control characters.
+pub fn is_valid_name(name: &str) -> bool {
+	let length = name.chars().count();
+	(1..=16).contains(&length) && name.chars().all(|c| c > ' ' && c < '\u{7f}')
+}
+
+/// Send a Login Disconnect packet and log the reason.
+async fn refuse(conn: &mut CraftConnection, id: ConnectionId, reason: impl Into<String>) -> Result<LoginResult, NetworkError> {
+	let reason = reason.into();
+	info!("Refused login on connection {id} ({}): {reason}", conn.socket_addr);
+	conn.send_packet(LoginDisconnectPacket::new(TextComponent::new(reason).into())).await?;
+	Ok(LoginResult::Refused)
+}
+
 /// Do the LOGIN and CONFIGURATION states. On `Accepted`, the connection is in the PLAY state. The
 /// game loop sends Login (play) and the rest of the join packets (see `game::join`).
-pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<SharedState>) -> Result<LoginResult, NetworkError> {
+pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<SharedState>, handshake: &Handshake) -> Result<LoginResult, NetworkError> {
 	let config = &shared.config;
-	let address = conn.socket_addr;
 	let handler = DefaultServerLoginHandler {
 		should_authenticate_with_mojang: false,
 		compression_threshold: config.compression_threshold,
 		..Default::default()
 	};
 
-	// Login Start, encryption and the account check. Nothing lets the player in yet.
-	let profile = match shared.login.authenticator() {
-		None => GameProfile::from(handler.begin_login(conn).await?),
-		Some(authenticator) => match authenticate(conn, authenticator.as_ref(), address).await? {
-			Ok(profile) => profile,
-			Err(reason) => {
-				info!("Refused login on connection {id} ({address}): {reason}");
-				conn.send_packet(LoginDisconnectPacket::new(TextComponent::new(reason).into())).await?;
-				return Ok(LoginResult::Refused);
+	if handshake.transfer && !config.accepts_transfers {
+		return refuse(conn, id, "Transfers are disabled").await;
+	}
+
+	// Login Start, encryption or forwarding, and the account check. Nothing lets the player in yet.
+	let (profile, address) = match config.proxy.forwarding {
+		ForwardingMode::Legacy => {
+			let username = receive_login_start(conn).await?;
+			match proxy::parse_legacy(&handshake.server_address, &username) {
+				Ok(forwarded) => (forwarded.profile, SocketAddr::new(forwarded.address, conn.socket_addr.port())),
+				Err(e) => {
+					info!("No legacy forwarding data on connection {id}: {e}");
+					return refuse(conn, id, "If you wish to use IP forwarding, please enable it in your BungeeCord config as well!").await;
+				}
 			}
+		}
+		ForwardingMode::Velocity => {
+			receive_login_start(conn).await?;
+			match velocity_forwarding(conn, config.proxy.velocity_secret.as_bytes()).await? {
+				Ok(forwarded) => (forwarded.profile, SocketAddr::new(forwarded.address, conn.socket_addr.port())),
+				Err(e) => {
+					info!("Velocity forwarding failed on connection {id}: {e}");
+					return refuse(conn, id, "This server requires you to connect with Velocity.").await;
+				}
+			}
+		}
+		ForwardingMode::None => match shared.login.authenticator() {
+			None => (GameProfile::from(handler.begin_login(conn).await?), conn.socket_addr),
+			Some(authenticator) => match authenticate(conn, authenticator.as_ref(), conn.socket_addr).await? {
+				Ok(profile) => (profile, conn.socket_addr),
+				Err(reason) => return refuse(conn, id, reason).await,
+			},
 		},
 	};
+	if !is_valid_name(&profile.name) {
+		return refuse(conn, id, "Invalid characters in username").await;
+	}
 
 	let guard = match admit(shared, &profile, address) {
 		Ok(guard) => guard,
@@ -254,7 +309,49 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 		profile,
 		guard,
 		client_information,
+		address,
 	})
+}
+
+/// Receive Login Start and give the name in it.
+async fn receive_login_start(conn: &mut CraftConnection) -> Result<String, NetworkError> {
+	match conn.receive_packet().await? {
+		Packet::LoginStart(packet) => Ok(packet.username),
+		other => Err(NetworkError::ExpectedDifferentPacket(format!("Expected login start packet, got {other:?}"))),
+	}
+}
+
+/// Ask the proxy for the Velocity forwarding data and check it. The outer error is a network
+/// error; the inner error is a refusal.
+async fn velocity_forwarding(conn: &mut CraftConnection, secret: &[u8]) -> Result<Result<proxy::Forwarded, String>, NetworkError> {
+	if secret.is_empty() {
+		return Ok(Err("proxy.velocity_secret is empty in the server config".to_string()));
+	}
+	// Any ID works. The client sends it back.
+	let message_id = VarInt(rand_id());
+	conn.send_packet(Packet::LoginPluginRequest(LoginPluginRequestPacket {
+		message_id,
+		channel: proxy::VELOCITY_CHANNEL.parse()?,
+		data: proxy::velocity_request_data(),
+	}))
+	.await?;
+	let response = match conn.receive_packet().await? {
+		Packet::LoginPluginResponse(packet) => packet.response,
+		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected login plugin response packet, got {other:?}"))),
+	};
+	if response.message_id != message_id {
+		return Ok(Err(format!("the response has message ID {}, not {}", response.message_id.0, message_id.0)));
+	}
+	match (response.success, response.data) {
+		(true, Some(data)) => Ok(proxy::parse_velocity(secret, &data)),
+		// A vanilla client does not know the channel, so it connected directly.
+		_ => Ok(Err("the client did not answer the forwarding request (no proxy)".to_string())),
+	}
+}
+
+/// A message ID for a login plugin request. It does not need to be secret.
+fn rand_id() -> i32 {
+	(Uuid::new_v4().as_u128() as i32) & i32::MAX
 }
 
 /// Login Start and the encryption handshake that tells the client to post a join to the Mojang
@@ -322,24 +419,26 @@ async fn configure(conn: &mut CraftConnection) -> Result<Option<Box<Packet>>, Ne
 	conn.send_packet(Packet::ClientboundKnownPacks(ClientboundKnownPacksPacket::new(PrefixedArray::new(vec![core_pack.clone()]))))
 		.await?;
 
+	let to_play_information = |p: ClientInformationPacket| {
+		Box::new(Packet::ClientInformationPlay(ClientInformationPlayPacket::new(
+			p.locale,
+			p.view_distance,
+			p.chat_mode,
+			p.chat_colors,
+			p.displayed_skin_parts,
+			p.main_hand,
+			p.enable_text_filtering,
+			p.allow_server_listing,
+			p.particle_status,
+		)))
+	};
+
 	let mut client_information = None;
 	let client_has_core_pack = loop {
 		match conn.receive_packet().await? {
 			// Optional packets that can come before the known packs.
 			Packet::ServerboundPluginMessage(..) => {}
-			Packet::ClientInformation(p) => {
-				client_information = Some(Box::new(Packet::ClientInformationPlay(ClientInformationPlayPacket::new(
-					p.locale,
-					p.view_distance,
-					p.chat_mode,
-					p.chat_colors,
-					p.displayed_skin_parts,
-					p.main_hand,
-					p.enable_text_filtering,
-					p.allow_server_listing,
-					p.particle_status,
-				))))
-			}
+			Packet::ClientInformation(p) => client_information = Some(to_play_information(p)),
 			Packet::ServerboundKnownPacks(packet) => break packet.entries.slice().contains(&core_pack),
 			other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected serverbound known packs packet, got {other:?}"))),
 		}
@@ -402,9 +501,15 @@ async fn configure(conn: &mut CraftConnection) -> Result<Option<Box<Packet>>, Ne
 	conn.send_packet(Packet::UpdateTags(UpdateTagsPacket::new(PrefixedArray::new(tags)))).await?;
 
 	conn.send_packet(Packet::FinishConfiguration(FinishConfigurationPacket::new())).await?;
-	match conn.receive_packet().await? {
-		Packet::AcknowledgeFinishConfiguration(..) => {}
-		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected acknowledge finish configuration packet, got {other:?}"))),
+	loop {
+		match conn.receive_packet().await? {
+			Packet::AcknowledgeFinishConfiguration(..) => break,
+			// The client (or a proxy such as Velocity, which sends the brand of the player late) can
+			// send these at any time in the CONFIGURATION state.
+			Packet::ServerboundPluginMessage(..) => {}
+			Packet::ClientInformation(p) => client_information = Some(to_play_information(p)),
+			other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected acknowledge finish configuration packet, got {other:?}"))),
+		}
 	}
 	conn.change_state(PacketState::PLAY);
 	Ok(client_information)
@@ -454,6 +559,18 @@ mod tests {
 		});
 		assert!(admit(&shared, &profile("Alice"), ADDRESS).is_ok());
 		assert!(admit(&shared, &profile("Bob"), ADDRESS).unwrap_err().contains("whitelisted"));
+	}
+
+	#[test]
+	fn valid_names() {
+		assert!(is_valid_name("Notch"));
+		assert!(is_valid_name("a_b-c.d"));
+		assert!(is_valid_name("ABCDEFGHIJKLMNOP"));
+		assert!(!is_valid_name(""));
+		assert!(!is_valid_name("ABCDEFGHIJKLMNOPQ"));
+		assert!(!is_valid_name("has space"));
+		assert!(!is_valid_name("bad\u{0}name"));
+		assert!(!is_valid_name("é"));
 	}
 
 	#[test]

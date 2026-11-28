@@ -2,20 +2,25 @@
 
 use crate::config::ServerConfig;
 use crate::network::auth::LoginHooks;
-use crate::network::login::{LoginResult, login};
+use crate::network::guard::{PacketGuard, Verdict};
+use crate::network::login::{Handshake, LoginResult, login};
 use crate::network::{ConnectionHandle, ConnectionId, Inbound, Outbound};
 use log::{debug, info};
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
-use sandstone::network::server::server_handler_impl::{DefaultServerHandshakeHandler, DefaultServerPingHandler, DefaultServerStatusHandler};
-use sandstone::network::server::server_handler_trait::{ServerHandshakeHandler, ServerStatusHandler};
-use sandstone::protocol::packets::StatusResponsePacket;
+use sandstone::network::server::server_handler_impl::{DefaultServerPingHandler, DefaultServerStatusHandler};
+use sandstone::network::server::server_handler_trait::ServerStatusHandler;
 use sandstone::protocol::packets::packet_definer::{PacketDirection, PacketState};
 use sandstone::protocol::packets::packet_parts::status::StatusResponseSpec;
+use sandstone::protocol::packets::{DisconnectPlayPacket, Packet, StatusResponsePacket};
+use sandstone::protocol::serialization::serializer_error::SerializingErr;
+use sandstone::protocol_types::datatypes::chat::TextComponent;
 use sandstone::protocol_types::protocol_verison::ProtocolVerison;
 use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -43,39 +48,45 @@ impl SharedState {
 	}
 }
 
+/// A logged-in client, ready for the PLAY state.
+struct Accepted {
+	profile: crate::network::login::GameProfile,
+	guard: crate::network::login::SessionGuard,
+	client_information: Option<Box<Packet>>,
+	address: SocketAddr,
+	transferred: bool,
+}
+
 pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<SharedState>, game_tx: mpsc::UnboundedSender<Inbound>) -> Result<(), NetworkError> {
 	let mut conn = CraftConnection::from_connection(socket, PacketDirection::SERVER)?;
-	DefaultServerHandshakeHandler::handle_handshake(&mut conn).await?;
+	conn.set_max_packet_size(shared.config.limits.max_packet_size);
 
-	if conn.packet_state == PacketState::STATUS {
-		let mut spec = StatusResponseSpec::new(ProtocolVerison::latest(), shared.config.motd.clone());
-		spec.set_player_info(shared.config.max_players, shared.online_players.load(Ordering::Relaxed) as i32, vec![]);
-		return match DefaultServerStatusHandler::handle_status(&mut conn, StatusResponsePacket::new(spec), DefaultServerPingHandler).await {
-			// A client can close the connection after the status response and not send a ping.
-			Err(NetworkError::NoDataReceived) => Ok(()),
-			Err(NetworkError::IOError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(()),
-			result => result,
-		};
-	}
-
-	// The guard keeps the player's session until this function returns.
-	let (profile, _guard, client_information) = match login(&mut conn, id, &shared).await? {
-		LoginResult::Accepted {
-			profile,
-			guard,
-			client_information,
-		} => (profile, guard, client_information),
-		LoginResult::Refused => {
+	// A client that does not finish the login in time uses no more resources.
+	let timeout = Duration::from_secs(shared.config.limits.login_timeout_secs.max(1));
+	let accepted = match tokio::time::timeout(timeout, before_play(&mut conn, id, &shared)).await {
+		Ok(result) => result?,
+		Err(_) => {
+			debug!("Connection {id} ({}) did not finish the login in {timeout:?}", conn.socket_addr);
 			conn.close().await;
 			return Ok(());
 		}
 	};
-	info!("Connection {id} ({}) logged in as {} ({})", conn.socket_addr, profile.name, profile.uuid);
+	let Some(Accepted {
+		profile,
+		guard: _guard,
+		client_information,
+		address,
+		transferred,
+	}) = accepted
+	else {
+		return Ok(());
+	};
+	info!("Connection {id} ({address}) logged in as {} ({})", profile.name, profile.uuid);
 
 	let (out_tx, out_rx) = mpsc::unbounded_channel();
 	if game_tx
 		.send(Inbound::Joined {
-			handle: ConnectionHandle::new(id, out_tx).with_address(conn.socket_addr),
+			handle: ConnectionHandle::new(id, out_tx).with_address(address).with_transferred(transferred),
 			profile,
 		})
 		.is_err()
@@ -90,37 +101,128 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 		});
 	}
 
-	let result = play_loop(conn, id, &game_tx, out_rx).await;
+	// The guard keeps the player's session until this function returns.
+	let result = play_loop(conn, id, &shared, &game_tx, out_rx).await;
 	let _ = game_tx.send(Inbound::Left {
 		id,
 	});
 	result
 }
 
+/// The handshake, then the status or the login. `None` if the connection is done (a status
+/// request, or a refused login).
+async fn before_play(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<SharedState>) -> Result<Option<Accepted>, NetworkError> {
+	let handshake = handshake(conn).await?;
+
+	if conn.packet_state == PacketState::STATUS {
+		let mut spec = StatusResponseSpec::new(ProtocolVerison::latest(), shared.config.motd.clone());
+		spec.set_player_info(shared.config.max_players, shared.online_players.load(Ordering::Relaxed) as i32, vec![]);
+		return match DefaultServerStatusHandler::handle_status(conn, StatusResponsePacket::new(spec), DefaultServerPingHandler).await {
+			// A client can close the connection after the status response and not send a ping.
+			Err(NetworkError::NoDataReceived) => Ok(None),
+			Err(NetworkError::IOError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+			result => result.map(|()| None),
+		};
+	}
+
+	match login(conn, id, shared, &handshake).await? {
+		LoginResult::Accepted {
+			profile,
+			guard,
+			client_information,
+			address,
+		} => Ok(Some(Accepted {
+			profile,
+			guard,
+			client_information,
+			address,
+			transferred: handshake.transfer,
+		})),
+		LoginResult::Refused => {
+			conn.close().await;
+			Ok(None)
+		}
+	}
+}
+
+/// Receive the handshake and change to the STATUS or the LOGIN state. A transfer (intent 3) uses
+/// the LOGIN state.
+async fn handshake(conn: &mut CraftConnection) -> Result<Handshake, NetworkError> {
+	let packet = match conn.receive_packet().await? {
+		Packet::Handshaking(packet) => packet,
+		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected handshake packet, got {other:?}"))),
+	};
+	let (state, transfer) = match packet.next_state.0 {
+		1 => (PacketState::STATUS, false),
+		2 => (PacketState::LOGIN, false),
+		3 => (PacketState::LOGIN, true),
+		n => return Err(NetworkError::InvalidNextState(format!("Invalid next state {n} in the handshake"))),
+	};
+	conn.change_state(state);
+	conn.protocol_version = Some(packet.protocol_version);
+	Ok(Handshake {
+		server_address: packet.server_address,
+		transfer,
+	})
+}
+
+/// How the read side of the play loop ended.
+enum End {
+	/// The client or the game loop closed the connection.
+	Closed,
+	/// The client broke a limit. Send this reason, then close.
+	Kick(String),
+}
+
 /// Move packets between the socket and the game loop until either side closes.
 ///
 /// The connection is split, so a slow send does not stop the reads and a large receive does not
 /// stop the sends. The read half is cancel safe, so the read loop can stop at any point.
-async fn play_loop(conn: CraftConnection, id: ConnectionId, game_tx: &mpsc::UnboundedSender<Inbound>, mut out_rx: mpsc::UnboundedReceiver<Outbound>) -> Result<(), NetworkError> {
+///
+/// Each received packet goes through the `PacketGuard` first. A packet that sandstone cannot read
+/// is dropped (its frame was read in full, so the next packet is good). A client that sends too
+/// many packets, too many bad packets or a packet that is too large is kicked.
+async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState, game_tx: &mpsc::UnboundedSender<Inbound>, mut out_rx: mpsc::UnboundedReceiver<Outbound>) -> Result<(), NetworkError> {
 	let (mut reader, mut writer) = conn.into_split();
+	let mut guard = PacketGuard::new(shared.config.limits.clone(), Instant::now());
 
 	let read = async {
 		loop {
-			match reader.receive_packet().await {
-				Ok(packet) => {
-					if game_tx
-						.send(Inbound::Packet {
-							id,
-							packet,
-						})
-						.is_err()
-					{
-						return Ok(());
+			let received = reader.receive_packet().await;
+			let now = Instant::now();
+			match received {
+				Ok(packet) => match guard.check(now, &packet) {
+					Verdict::Accept => {
+						if game_tx
+							.send(Inbound::Packet {
+								id,
+								packet,
+							})
+							.is_err()
+						{
+							return Ok(End::Closed);
+						}
 					}
+					Verdict::Drop(reason) => debug!("Dropped a packet from connection {id}: {reason}"),
+					Verdict::Kick(reason) => return Ok(End::Kick(reason)),
+				},
+				// The length prefix was bad, so the next frame cannot be found.
+				Err(NetworkError::SerializingErr(SerializingErr::VarTypeTooLong(_))) => return Ok(End::Kick("Bad packet length".to_string())),
+				// The frame was read in full, so only this packet is lost.
+				Err(NetworkError::SerializingErr(e)) => {
+					debug!("Connection {id} sent a packet that the server cannot read: {e}");
+					if let Err(reason) = guard.count_invalid(now) {
+						return Ok(End::Kick(reason));
+					}
+				}
+				Err(NetworkError::PacketTooLarge) => return Ok(End::Kick("Packet too large".to_string())),
+				Err(NetworkError::BadCompression(e)) => {
+					debug!("Connection {id} sent a bad compressed packet: {e}");
+					return Ok(End::Kick("Badly compressed packet".to_string()));
 				}
 				Err(NetworkError::NoDataReceived) => {
 					debug!("Connection {id} closed by client");
-					return Ok(());
+					return Ok(End::Closed);
 				}
 				Err(e) => return Err(e),
 			}
@@ -131,13 +233,17 @@ async fn play_loop(conn: CraftConnection, id: ConnectionId, game_tx: &mpsc::Unbo
 			writer.send_packet(packet).await?;
 		}
 		// Outbound::Disconnect, or the game loop dropped the handle.
-		Ok(())
+		Ok(End::Closed)
 	};
 
 	let result = tokio::select! {
 		result = read => result,
 		result = write => result,
 	};
+	if let Ok(End::Kick(reason)) = &result {
+		info!("Kicked connection {id} ({}): {reason}", reader.socket_addr);
+		let _ = writer.send_packet(DisconnectPlayPacket::new(TextComponent::new(reason.clone()))).await;
+	}
 	writer.close().await;
-	result
+	result.map(|_| ())
 }

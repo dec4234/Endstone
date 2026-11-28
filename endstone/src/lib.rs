@@ -23,7 +23,7 @@ pub mod text;
 
 pub use attachment::Attachments;
 pub use command::{CommandContext, CommandError, CommandResult, CommandSender};
-pub use config::ServerConfig;
+pub use config::{ForwardingMode, NetworkLimits, ProxyConfig, ServerConfig};
 pub use entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType};
 pub use event::{Cancellable, Event, EventBus, Priority};
 pub use game::GameContext;
@@ -35,6 +35,7 @@ pub use instance::template::InstanceTemplate;
 pub use instance::{Instance, InstanceId, Instances, SavePolicy};
 pub use inventory::{ClickType, Menu, MenuClick, MenuKind, PlayerInventory};
 pub use item::ItemStack;
+pub use player::cookie::CookieError;
 pub use player::store::{PlayerStore, SavedAttachment, SavedPlayer};
 pub use player::{Hand, Location, Player, PlayerId, Players, Vec3};
 pub use plugin::Plugin;

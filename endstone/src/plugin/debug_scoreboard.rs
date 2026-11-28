@@ -80,7 +80,11 @@ impl Plugin for DebugScoreboardPlugin {
 				true
 			};
 			player.attach(board);
-			let text = if shown { "on" } else { "off" };
+			let text = if shown {
+				"on"
+			} else {
+				"off"
+			};
 			cmd.reply(ctx, TextComponent::new(format!("Debug scoreboard: {text}")).color(TextColor::Gray));
 			Ok(())
 		}));

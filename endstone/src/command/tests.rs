@@ -239,7 +239,7 @@ fn permission_hides_and_blocks_commands() {
 		graph.node(graph.root()).children.iter().filter_map(|c| graph.node(*c).name().map(str::to_string)).collect()
 	};
 	assert_eq!(roots(&ctx, user), ["list"]);
-	assert_eq!(roots(&ctx, op), ["list", "kick", "stop"]);
+	assert_eq!(roots(&ctx, op), ["list", "kick", "tps", "stop"]);
 
 	ctx.execute_command(CommandSender::Player(user), "stop");
 	assert!(!ctx.stop_requested);
