@@ -59,3 +59,7 @@ path = "vanilla.rs"
 [[example]]
 name = "server_plugins"
 path = "server_plugins.rs"
+
+[[example]]
+name = "player_bots"
+path = "player_bots.rs"
