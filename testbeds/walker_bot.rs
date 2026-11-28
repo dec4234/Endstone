@@ -149,7 +149,7 @@ async fn main() -> anyhow::Result<()> {
 						Packet::UpdateEntityPosition(p) => *seen.entry(p.entity_id.0).or_default() += 1,
 						Packet::UpdateEntityPostitionRotation(p) => *seen.entry(p.entity_id.0).or_default() += 1,
 						Packet::UpdateEntityRotation(p) => *seen.entry(p.entity_id.0).or_default() += 1,
-						Packet::TeleportEntity(p) => *seen.entry(p.entity_id.0).or_default() += 1,
+						Packet::EntityPositionSync(p) => *seen.entry(p.entity_id.0).or_default() += 1,
 						Packet::SetEntityMetadata(p) if p.entity_id.0 != my_entity && seen.contains_key(&p.entity_id.0) => {
 							println!("Metadata of entity {}: {:?}", p.entity_id.0, p.metadata.entries);
 						}

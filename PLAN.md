@@ -75,7 +75,7 @@ Rules:
 ### Current architecture (done)
 
 ```
-TcpListener (server.rs)
+CraftListener (server.rs)
    |  one tokio task for each connection
    v
 connection.rs: handshake -> status OR login + configuration -> play_loop
@@ -135,7 +135,7 @@ Game loop (one thread now; one thread for each instance later)
 |---|---|
 | `Cargo.toml` | The workspace: `endstone`, `endstone-vanilla`, `examples`, `testbeds`. Shared dependency versions. |
 | `endstone/src/lib.rs` | The core library and its public re-exports. |
-| `endstone/src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. `[proxy]` (`ProxyConfig`, `ForwardingMode`), `[limits]` (`NetworkLimits`), `accepts_transfers`, `slow_tick_warning_ms`. |
+| `endstone/src/config.rs` | `ServerConfig`. Reads `endstone.toml`. Writes a default file if it is missing. `[proxy]` (`ProxyConfig`, `ForwardingMode`), `[limits]` (`NetworkLimits`), `accepts_transfers`, `slow_tick_warning_ms`. `NetworkLimits` includes `max_connections_per_ip` (default 64 per TCP peer IP, shared by clients behind the same proxy). |
 | `endstone/src/server.rs` | `Server` and `ServerBuilder` (plugins). Accept loop, the console reader (stdin thread), Ctrl+C, `/stop` and graceful shutdown. |
 | `endstone/src/attachment.rs` | `Attachments` (type map) and the `attach`/`get`/`get_mut`/`detach` methods on `Player`, `Instance` and `Entity`. |
 | `endstone/src/entity/mod.rs` | `Entity`, `EntityId`, `EntityRef` (a player or an entity), `EntityType` (the generated registry), `Entities` (`ctx.entities`), `EntityBehavior`, `Equipment`, `Animation`, `SpatialGrid`, and `Tracked` (the sync state that players and entities share). |
@@ -382,8 +382,7 @@ Game loop (one thread now; one thread for each instance later)
   `/send` to a second server, which showed "Transferred: true" and gave the same cookie back; `/lag
   300` gave the warning. Open: the test behind a real Velocity proxy (the "Done when" test); a
   kicked client that still sends can lose the kick message (the server closes with unread data, so
-  the OS resets the connection); no login-state cookies (the sandstone `LoginCookieResponseSpec`
-  layout is wrong); no limit on connections for each address.
+  the OS resets the connection).
 
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
@@ -593,20 +592,8 @@ Endstone supports one game version at a time. To update quickly:
 
 Keep a list of gaps that Endstone finds in sandstone. Fix them upstream when possible:
 
-- `handle_configuration` does not return the Client Information of the client, and its brand
-  and tags are fixed. Endstone keeps its own copy of the configuration state (`configure` in
-  `src/network/login.rs`) for this reason.
 - sNBT is not available yet. The Anvil format is in sandstone (`world::anvil`) and Endstone uses it.
 - A data generator from the vanilla data reports (see "Version update process").
-- The `TeleportEntity` packet is "Entity Position Sync" (`entity_position_sync`, 0x23) on the wiki.
-  The name is confusing.
-- Local, not committed yet (milestone 8): `CraftConnection::set_max_packet_size` and
-  `CraftReader::set_max_packet_size` (`DEFAULT_MAX_PACKET_SIZE` = 8388608), the decompression
-  checks (`NetworkError::BadCompression`: the length must be the Data Length, not below the
-  threshold), public `LoginPluginSpec` fields with `new` and `unknown`, `CraftConnection::send_raw`
-  (for test clients), tests in `network/mod.rs`.
-- `LoginCookieResponseSpec` reads `payload_length` also when there is no payload. The layout is
-  Key, then a Prefixed Optional Prefixed Array of bytes (as `CookieResponsePacket`).
 - Many component bodies in sandstone are not checked against 26.3. Only the ones that Endstone
   uses (custom data, name, item name, lore, custom model data, glint, max stack size) are tested.
 

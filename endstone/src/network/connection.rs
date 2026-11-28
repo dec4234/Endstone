@@ -10,7 +10,7 @@ use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_handler_impl::{DefaultServerPingHandler, DefaultServerStatusHandler};
 use sandstone::network::server::server_handler_trait::ServerStatusHandler;
-use sandstone::protocol::packets::packet_definer::{PacketDirection, PacketState};
+use sandstone::protocol::packets::packet_definer::PacketState;
 use sandstone::protocol::packets::packet_parts::status::StatusResponseSpec;
 use sandstone::protocol::packets::{DisconnectPlayPacket, Packet, StatusResponsePacket};
 use sandstone::protocol::serialization::serializer_error::SerializingErr;
@@ -21,7 +21,6 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -57,8 +56,7 @@ struct Accepted {
 	transferred: bool,
 }
 
-pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<SharedState>, game_tx: mpsc::UnboundedSender<Inbound>) -> Result<(), NetworkError> {
-	let mut conn = CraftConnection::from_connection(socket, PacketDirection::SERVER)?;
+pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shared: Arc<SharedState>, game_tx: mpsc::UnboundedSender<Inbound>) -> Result<(), NetworkError> {
 	conn.set_max_packet_size(shared.config.limits.max_packet_size);
 
 	// A client that does not finish the login in time uses no more resources.

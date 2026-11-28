@@ -3,6 +3,7 @@
 use crate::player::gamemode::GameMode;
 use log::LevelFilter;
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,7 +45,7 @@ pub struct ServerConfig {
 	pub slow_tick_warning_ms: u64,
 	/// The proxy in front of this server (`[proxy]`).
 	pub proxy: ProxyConfig,
-	/// The limits for each connection (`[limits]`).
+	/// The network limits (`[limits]`).
 	pub limits: NetworkLimits,
 }
 
@@ -75,10 +76,13 @@ pub struct ProxyConfig {
 	pub velocity_secret: String,
 }
 
-/// The limits for each connection. A client that goes over a limit is kicked.
+/// Limits for incoming connections and packets.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkLimits {
+	/// The most concurrent connections from one TCP peer IP, including status and login.
+	/// Players connecting through the same proxy share this limit.
+	pub max_connections_per_ip: NonZeroUsize,
 	/// The most packets that a client can send in one second. 0 turns the limit off.
 	pub max_packets_per_second: u32,
 	/// The largest packet that a client can send, in bytes, after decompression. The vanilla
@@ -96,6 +100,7 @@ pub struct NetworkLimits {
 impl Default for NetworkLimits {
 	fn default() -> Self {
 		Self {
+			max_connections_per_ip: NonZeroUsize::new(64).unwrap(),
 			max_packets_per_second: 500,
 			max_packet_size: 8_388_608,
 			max_invalid_packets_per_second: 10,
@@ -162,6 +167,7 @@ mod tests {
 		let text = toml::to_string_pretty(&ServerConfig::default()).unwrap();
 		let config: ServerConfig = toml::from_str(&text).unwrap();
 		assert_eq!(config.limits.max_packets_per_second, 500);
+		assert_eq!(config.limits.max_connections_per_ip.get(), 64);
 
 		let old: ServerConfig = toml::from_str(
 			"motd = \"x\"
@@ -173,6 +179,7 @@ velocity_secret = \"s\"
 		.unwrap();
 		assert_eq!(old.proxy.forwarding, ForwardingMode::Velocity);
 		assert_eq!(old.limits.login_timeout_secs, 30);
+		assert_eq!(old.limits.max_connections_per_ip.get(), 64);
 		assert!(!old.accepts_transfers);
 	}
 }

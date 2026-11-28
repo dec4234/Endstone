@@ -12,8 +12,8 @@
 //! are not valid, banned players, players not on the whitelist, duplicate logins, logins when the
 //! server is full and logins that a `LoginCheck` refuses, with a Login Disconnect packet.
 //!
-//! The CONFIGURATION state is Endstone's own copy (`configure`), because sandstone's
-//! `handle_configuration` does not return the Client Information of the client.
+//! Sandstone handles the CONFIGURATION state. Endstone passes the initial Client Information
+//! to the game loop as a PLAY packet.
 
 use crate::config::{ForwardingMode, ServerConfig};
 use crate::network::ConnectionId;
@@ -25,18 +25,9 @@ use sandstone::mojang_api::generate_server_id;
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_login_impl::{DefaultServerLoginHandler, LoginProfile};
-use sandstone::protocol::game::info::registry::registry_generator;
-use sandstone::protocol::game::info::registry::vanilla_registries::{VANILLA_TAGS, VANILLA_VERSION};
-use sandstone::protocol::packets::packet_definer::PacketState;
-use sandstone::protocol::packets::packet_parts::{ProtocolPropertyElement, ResourcePackEntry, Tag};
-use sandstone::protocol::packets::{
-	ClientInformationPacket, ClientInformationPlayPacket, ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, EncryptionRequestPacket, FinishConfigurationPacket, LoginDisconnectPacket, LoginPluginRequestPacket,
-	Packet, UpdateTagsPacket,
-};
-use sandstone::protocol::serialization::serializer_types::PrefixedArray;
-use sandstone::protocol::serialization::{McSerialize, McSerializer};
+use sandstone::protocol::packets::packet_parts::ProtocolPropertyElement;
+use sandstone::protocol::packets::{ClientInformationPlayPacket, EncryptionRequestPacket, LoginDisconnectPacket, LoginPluginRequestPacket, Packet};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
-use sandstone::protocol_types::datatypes::internal_types::{Identifier, Mapping};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use sandstone::util::encryption::EncryptionError;
 use sandstone::util::encryption::rsa::{decrypt_with_private_key, encode_public_key, generate_key_pair, generate_verify_token};
@@ -45,47 +36,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub use sandstone::network::server::server_login_impl::offline_uuid;
-
-/// Every damage type tag in the vanilla 26.3 data pack. The client fails Finish Configuration if
-/// one is missing.
-const VANILLA_DAMAGE_TYPE_TAGS: [&str; 36] = [
-	"always_hurts_ender_dragons",
-	"always_kills_armor_stands",
-	"always_most_significant_fall",
-	"always_triggers_silverfish",
-	"avoids_guardian_thorns",
-	"burn_from_stepping",
-	"burns_armor_stands",
-	"bypasses_armor",
-	"bypasses_cooldown",
-	"bypasses_effects",
-	"bypasses_enchantments",
-	"bypasses_invulnerability",
-	"bypasses_resistance",
-	"bypasses_shield",
-	"bypasses_wolf_armor",
-	"can_break_armor_stand",
-	"damages_helmet",
-	"ignites_armor_stands",
-	"is_drowning",
-	"is_explosion",
-	"is_fall",
-	"is_fire",
-	"is_freezing",
-	"is_lightning",
-	"is_player_attack",
-	"is_projectile",
-	"mace_smash",
-	"no_anger",
-	"no_impact",
-	"no_knockback",
-	"no_wolf_retaliation",
-	"panic_causes",
-	"panic_environmental_causes",
-	"sulfur_cube_with_block_immune_to",
-	"witch_resistant_to",
-	"wither_immune_to",
-];
 
 /// One property of a player profile. The `textures` property holds the skin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,6 +197,7 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 	let handler = DefaultServerLoginHandler {
 		should_authenticate_with_mojang: false,
 		compression_threshold: config.compression_threshold,
+		server_brand: "endstone".into(),
 		..Default::default()
 	};
 
@@ -303,7 +254,19 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 	handler.finish_login(conn, &to_login_profile(&profile)).await?;
 	debug!("Connection {id} is in the configuration state");
 
-	let client_information = configure(conn).await?;
+	let client_information = handler.handle_configuration(conn).await?.map(|packet| {
+		Box::new(Packet::ClientInformationPlay(ClientInformationPlayPacket::new(
+			packet.locale,
+			packet.view_distance,
+			packet.chat_mode,
+			packet.chat_colors,
+			packet.displayed_skin_parts,
+			packet.main_hand,
+			packet.enable_text_filtering,
+			packet.allow_server_listing,
+			packet.particle_status,
+		)))
+	});
 
 	Ok(LoginResult::Accepted {
 		profile,
@@ -397,122 +360,6 @@ async fn authenticate(conn: &mut CraftConnection, authenticator: &dyn Authentica
 			server_id,
 		})
 		.await)
-}
-
-/// The CONFIGURATION state: brand, known packs, registries, tags. Returns the Client Information
-/// of the client (skin parts, main hand) as the PLAY packet, so that the game loop can handle it
-/// like a later change.
-async fn configure(conn: &mut CraftConnection) -> Result<Option<Box<Packet>>, NetworkError> {
-	let mut serializer = McSerializer::new();
-	"endstone".to_string().mc_serialize(&mut serializer)?;
-	conn.send_packet(Packet::ClientboundPluginMessage(ClientboundPluginMessagePacket {
-		channel: Identifier::minecraft("brand")?,
-		data: serializer.output,
-	}))
-	.await?;
-
-	let core_pack = ResourcePackEntry {
-		namespace: "minecraft".to_string(),
-		id: "core".to_string(),
-		version: VANILLA_VERSION.to_string(),
-	};
-	conn.send_packet(Packet::ClientboundKnownPacks(ClientboundKnownPacksPacket::new(PrefixedArray::new(vec![core_pack.clone()]))))
-		.await?;
-
-	let to_play_information = |p: ClientInformationPacket| {
-		Box::new(Packet::ClientInformationPlay(ClientInformationPlayPacket::new(
-			p.locale,
-			p.view_distance,
-			p.chat_mode,
-			p.chat_colors,
-			p.displayed_skin_parts,
-			p.main_hand,
-			p.enable_text_filtering,
-			p.allow_server_listing,
-			p.particle_status,
-		)))
-	};
-
-	let mut client_information = None;
-	let client_has_core_pack = loop {
-		match conn.receive_packet().await? {
-			// Optional packets that can come before the known packs.
-			Packet::ServerboundPluginMessage(..) => {}
-			Packet::ClientInformation(p) => client_information = Some(to_play_information(p)),
-			Packet::ServerboundKnownPacks(packet) => break packet.entries.slice().contains(&core_pack),
-			other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected serverbound known packs packet, got {other:?}"))),
-		}
-	};
-
-	// With the core pack, send only the vanilla entry IDs and the client uses its own data.
-	// Without it, send the minimal registries with full data.
-	let registries = if client_has_core_pack {
-		registry_generator::vanilla_known_pack()
-	} else {
-		registry_generator::default()
-	};
-	for packet in registries {
-		conn.send_packet(packet).await?;
-	}
-
-	// Tags never come from a known pack, so the client always needs them in full.
-	let tags = if client_has_core_pack {
-		VANILLA_TAGS
-			.iter()
-			.map(|(registry, tags)| {
-				let tags = tags
-					.iter()
-					.map(|(tag, ids)| {
-						Ok(Tag {
-							identifier: tag.parse()?,
-							entries: PrefixedArray::new(ids.iter().map(|id| VarInt(*id)).collect()),
-						})
-					})
-					.collect::<Result<Vec<_>, NetworkError>>()?;
-				Ok(Mapping {
-					key: registry.to_string(),
-					value: PrefixedArray::new(tags),
-				})
-			})
-			.collect::<Result<Vec<_>, NetworkError>>()?
-	} else {
-		// The minimum tags that registry_generator::default() needs.
-		let tag = |identifier: &str, entries: Vec<VarInt>| -> Result<Tag, NetworkError> {
-			Ok(Tag {
-				identifier: identifier.parse()?,
-				entries: PrefixedArray::new(entries),
-			})
-		};
-		vec![
-			Mapping {
-				key: "minecraft:timeline".to_string(),
-				value: PrefixedArray::new(vec![tag("minecraft:in_overworld", vec![VarInt(0), VarInt(2)])?]),
-			},
-			Mapping {
-				key: "minecraft:block".to_string(),
-				value: PrefixedArray::new(vec![tag("minecraft:infiniburn_overworld", vec![])?]),
-			},
-			Mapping {
-				key: "minecraft:damage_type".to_string(),
-				value: PrefixedArray::new(VANILLA_DAMAGE_TYPE_TAGS.iter().map(|name| tag(name, vec![])).collect::<Result<_, _>>()?),
-			},
-		]
-	};
-	conn.send_packet(Packet::UpdateTags(UpdateTagsPacket::new(PrefixedArray::new(tags)))).await?;
-
-	conn.send_packet(Packet::FinishConfiguration(FinishConfigurationPacket::new())).await?;
-	loop {
-		match conn.receive_packet().await? {
-			Packet::AcknowledgeFinishConfiguration(..) => break,
-			// The client (or a proxy such as Velocity, which sends the brand of the player late) can
-			// send these at any time in the CONFIGURATION state.
-			Packet::ServerboundPluginMessage(..) => {}
-			Packet::ClientInformation(p) => client_information = Some(to_play_information(p)),
-			other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected acknowledge finish configuration packet, got {other:?}"))),
-		}
-	}
-	conn.change_state(PacketState::PLAY);
-	Ok(client_information)
 }
 
 #[cfg(test)]

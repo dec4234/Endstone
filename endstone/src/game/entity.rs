@@ -920,7 +920,7 @@ mod tests {
 
 		ctx.entities.get_mut(z).unwrap().teleport(Vec3::new(3.0, -60.0, 3.0), 0.0, 0.0);
 		ctx.sync_entities();
-		assert!(matches!(&packets(&mut rx)[..], [Packet::TeleportEntity(_), Packet::SetHeadRotation(_)]));
+		assert!(matches!(&packets(&mut rx)[..], [Packet::EntityPositionSync(_), Packet::SetHeadRotation(_)]));
 	}
 
 	#[test]

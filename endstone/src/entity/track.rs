@@ -7,7 +7,7 @@ use crate::player::{Hand, Vec3};
 use sandstone::protocol::packets::packet_parts::entity::{EntityDeltaMovement, EntityPositionDelta, PositionPath, SwingAnimationType};
 use sandstone::protocol::packets::packet_parts::player::UseItemHand;
 use sandstone::protocol::packets::{
-	EntityAnimationPacket, Packet, SetEntityMetadataPacket, SetEntityVelocityPacket, SetEquipmentPacket, SetHeadRotationPacket, SpawnEntityPacket, SwingAnimationPacket, TeleportEntityPacket,
+	EntityAnimationPacket, EntityPositionSyncPacket, Packet, SetEntityMetadataPacket, SetEntityVelocityPacket, SetEquipmentPacket, SetHeadRotationPacket, SpawnEntityPacket, SwingAnimationPacket,
 	UpdateEntityPositionPacket, UpdateEntityPostitionRotationPacket, UpdateEntityRotationPacket,
 };
 use sandstone::protocol_types::datatypes::internal_types::{Angle, LpVec3, TripleDouble};
@@ -123,7 +123,7 @@ pub(crate) fn take_updates(tracked: &mut Tracked, placement: &Placement) -> Upda
 		);
 
 		if tracked.force_sync || (moved && !short) {
-			updates.viewers.push(Packet::TeleportEntity(TeleportEntityPacket::new(
+			updates.viewers.push(Packet::EntityPositionSync(EntityPositionSyncPacket::new(
 				id,
 				PositionPath::Linear(TripleDouble {
 					x: placement.position.x,
@@ -229,7 +229,7 @@ mod tests {
 		assert!(matches!(&u.viewers[..], [Packet::UpdateEntityRotation(_), Packet::SetHeadRotation(_)]));
 
 		let u = take_updates(&mut t, &at(20.0, 90.0));
-		assert!(matches!(&u.viewers[..], [Packet::TeleportEntity(_)]), "more than 8 blocks does not fit in a delta");
+		assert!(matches!(&u.viewers[..], [Packet::EntityPositionSync(_)]), "more than 8 blocks does not fit in a delta");
 	}
 
 	#[test]

@@ -6,10 +6,10 @@ use crate::network::connection::{SharedState, handle_connection};
 use crate::network::{ConnectionId, Inbound};
 use crate::plugin::{Plugin, PluginManager};
 use log::{debug, info, warn};
+use sandstone::network::server::CraftListener;
 use std::io::BufRead;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
@@ -50,7 +50,7 @@ impl Server {
 	}
 
 	pub async fn run(self) -> anyhow::Result<()> {
-		let listener = TcpListener::bind(&self.config.bind_address).await?;
+		let listener = CraftListener::bind(&self.config.bind_address, self.config.limits.max_connections_per_ip).await?;
 		info!("Endstone listening on {}", self.config.bind_address);
 
 		let shared = Arc::new(SharedState::new(self.config.clone()));
@@ -68,14 +68,15 @@ impl Server {
 		loop {
 			tokio::select! {
 				accepted = listener.accept() => {
-					let (socket, addr) = accepted?;
+					let connection = accepted?;
+					let addr = connection.socket_addr;
 					let id = ConnectionId(next_id);
 					next_id += 1;
 
 					let shared = shared.clone();
 					let game_tx = game_tx.clone();
 					connections.spawn(async move {
-						if let Err(e) = handle_connection(socket, id, shared, game_tx).await {
+						if let Err(e) = handle_connection(connection, id, shared, game_tx).await {
 							warn!("Connection {id} ({addr}) ended with an error: {e}");
 						}
 					});
