@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["endstone", "endstone-vanilla", "examples", "testbeds"]
+members = ["endstone", "endstone-vanilla", "endstone-admin", "endstone-online", "endstone-skins", "examples", "testbeds"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,9 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 endstone = { path = "endstone" }
 endstone-vanilla = { path = "endstone-vanilla" }
+endstone-admin = { path = "endstone-admin" }
+endstone-online = { path = "endstone-online" }
+endstone-skins = { path = "endstone-skins" }
 # Use the GitHub version of sandstone. Cargo.lock pins the commit; run `cargo update -p sandstone` to move it.
 sandstone = { git = "https://github.com/dec4234/sandstone" }
 tokio = { version = "1", features = ["full"] }
@@ -21,6 +24,9 @@ anyhow = "1"
 uuid = "1"
 flate2 = "1"
 slotmap = "1"
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+base64 = "0.23"
 
 # Use the local sandstone copy in ../ironcraft while its command changes are not on GitHub.
 # Remove this block, then run `cargo update -p sandstone`, to use the GitHub version again.

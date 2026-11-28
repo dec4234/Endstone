@@ -18,6 +18,7 @@ pub mod player;
 pub mod plugin;
 pub mod scheduler;
 pub mod server;
+pub mod skin;
 pub mod text;
 
 pub use attachment::Attachments;
@@ -39,6 +40,7 @@ pub use player::{Hand, Location, Player, PlayerId, Players, Vec3};
 pub use plugin::Plugin;
 pub use scheduler::{Scheduler, TaskId};
 pub use server::{Server, ServerBuilder};
+pub use skin::{EntityProfile, Skin};
 pub use text::{ClickEvent, HoverEvent, TextColor, TextComponent};
 
 /// The sandstone version that this Endstone uses, so plugins can use the same packet types.

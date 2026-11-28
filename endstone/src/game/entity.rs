@@ -16,6 +16,7 @@ use sandstone::protocol::packets::{BundleDelimiterPacket, Packet, PlayerInfoRemo
 use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 /// Player Info Update action bits.
 const INFO_ADD: u8 = 0x01;
@@ -24,6 +25,8 @@ const INFO_LISTED: u8 = 0x08;
 pub(crate) const INFO_LATENCY: u8 = 0x10;
 pub(crate) const INFO_DISPLAY_NAME: u8 = 0x20;
 const INFO_ALL: u8 = INFO_ADD | INFO_GAME_MODE | INFO_LISTED | INFO_LATENCY | INFO_DISPLAY_NAME;
+/// The actions of the player list entry of an NPC.
+const INFO_NPC: u8 = INFO_ADD | INFO_LISTED;
 
 /// The maximum distance from the eyes of a player to an entity that it can click. Vanilla uses
 /// the entity interaction range (3 blocks, 5 in creative mode) to the hitbox, so this is more.
@@ -251,6 +254,90 @@ impl GameContext {
 		}
 	}
 
+	/// The player list entry of a `player` entity (an NPC). The client shows a `player` entity
+	/// only if it has an entry with the same UUID. Other entity types have no entry.
+	fn npc_info_entry(entity: &Entity) -> Option<PlayerInfoEntry> {
+		if entity.entity_type() != EntityType::player() {
+			return None;
+		}
+		let (name, properties, listed) = match entity.profile() {
+			Some(p) => (p.name.clone(), p.properties.as_slice(), p.listed),
+			None => (String::new(), &[][..], false),
+		};
+		Some(PlayerInfoEntry {
+			uuid: entity.uuid(),
+			actions: PlayerAction {
+				add_player: Some(AddPlayerData {
+					name,
+					properties: PrefixedArray::new(
+						properties
+							.iter()
+							.map(|p| ProtocolPropertyElement {
+								name: p.name.clone(),
+								value: p.value.clone(),
+								signature: PrefixedOptional::new(p.signature.clone()),
+							})
+							.collect(),
+					),
+				}),
+				initialize_chat: None,
+				update_game_mode: None,
+				update_listed: Some(listed),
+				update_latency: None,
+				update_display_name: None,
+				update_list_priority: None,
+				update_hat: None,
+			},
+		})
+	}
+
+	/// Show the changed skins. The viewers of a changed player or NPC remove it now, so the sync
+	/// pass spawns it again with the new player list entry. A changed player gets a new player
+	/// list entry on all clients, and a Respawn on its own client.
+	fn sync_skins(&mut self) {
+		let npcs: Vec<EntityId> = self.entities.iter_mut().filter_map(|(id, e)| std::mem::take(&mut e.profile_changed).then_some(id)).collect();
+		let players: Vec<PlayerId> = self.players.iter_mut().filter_map(|(id, p)| std::mem::take(&mut p.skin_changed).then_some(id)).collect();
+		if npcs.is_empty() && players.is_empty() {
+			return;
+		}
+
+		for (viewer_id, viewer) in self.players.iter_mut() {
+			let mut entity_ids = Vec::new();
+			let mut infos = Vec::new();
+			for npc in &npcs {
+				if let Some(network_id) = viewer.visible.remove(&EntityRef::Entity(*npc)) {
+					entity_ids.push(VarInt(network_id));
+				}
+				if let Some(uuid) = viewer.npc_infos.remove(npc) {
+					infos.push(uuid);
+				}
+			}
+			for player in players.iter().filter(|p| **p != viewer_id) {
+				if let Some(network_id) = viewer.visible.remove(&EntityRef::Player(*player)) {
+					entity_ids.push(VarInt(network_id));
+				}
+			}
+			if !entity_ids.is_empty() {
+				viewer.connection.send(Packet::RemoveEntities(RemoveEntitiesPacket::new(PrefixedArray::new(entity_ids))));
+			}
+			if !infos.is_empty() {
+				viewer.connection.send(Packet::PlayerInfoRemove(PlayerInfoRemovePacket::new(PrefixedArray::new(infos))));
+			}
+		}
+
+		for id in players {
+			let Some(player) = self.players.get(id) else { continue };
+			// The client keeps the first entry for a UUID, so remove the old entry first.
+			let remove = Packet::PlayerInfoRemove(PlayerInfoRemovePacket::new(PrefixedArray::new(vec![player.uuid])));
+			let add = Self::info_packet(INFO_ALL, vec![Self::info_entry(player)]);
+			for other in self.players.values() {
+				other.connection.send(remove.clone());
+				other.connection.send(add.clone());
+			}
+			crate::game::join::respawn_in_place(self, id);
+		}
+	}
+
 	fn info_packet(mask: u8, entries: Vec<PlayerInfoEntry>) -> Packet {
 		Packet::PlayerInfoUpdate(PlayerInfoUpdatePacket::new(PlayerInfoUpdateData {
 			actions: EnumSet::from_raw(mask),
@@ -394,6 +481,7 @@ impl GameContext {
 	/// and the target is at most `min(target view distance, server view distance)` chunks away
 	/// (on each axis), and the player did not hide it.
 	pub(crate) fn sync_entities(&mut self) {
+		self.sync_skins();
 		self.sync_player_info();
 		self.update_grids();
 		let view_distance = self.config.view_distance;
@@ -464,9 +552,22 @@ impl GameContext {
 
 			let mut out = Vec::new();
 			let removed: Vec<(EntityRef, i32)> = viewer.visible.iter().filter(|(r, _)| !desired.contains(r)).map(|(r, id)| (*r, *id)).collect();
+			// The player list entries of the NPCs that go (also NPCs that were removed).
+			let removed_infos: Vec<(EntityId, Uuid)> = removed
+				.iter()
+				.filter_map(|(r, _)| match r {
+					EntityRef::Entity(id) => viewer.npc_infos.get(id).map(|uuid| (*id, *uuid)),
+					EntityRef::Player(_) => None,
+				})
+				.collect();
 			if !removed.is_empty() {
 				out.push(Packet::RemoveEntities(RemoveEntitiesPacket::new(PrefixedArray::new(
 					removed.iter().map(|(_, id)| VarInt(*id)).collect(),
+				))));
+			}
+			if !removed_infos.is_empty() {
+				out.push(Packet::PlayerInfoRemove(PlayerInfoRemovePacket::new(PrefixedArray::new(
+					removed_infos.iter().map(|(_, uuid)| *uuid).collect(),
 				))));
 			}
 			for r in viewer.visible.keys().filter(|r| desired.contains(r)) {
@@ -475,7 +576,17 @@ impl GameContext {
 				}
 			}
 			let added: Vec<EntityRef> = desired.iter().filter(|r| !viewer.visible.contains_key(r)).copied().collect();
+			let mut added_infos = Vec::new();
 			for r in &added {
+				// An NPC needs its player list entry first.
+				if let EntityRef::Entity(id) = r
+					&& !viewer.npc_infos.contains_key(id)
+					&& let Some(entity) = self.entities.get(*id)
+					&& let Some(entry) = Self::npc_info_entry(entity)
+				{
+					out.push(Self::info_packet(INFO_NPC, vec![entry]));
+					added_infos.push((*id, entity.uuid()));
+				}
 				// A bundle, so the client shows the entity with all its data at once.
 				out.push(Packet::BundleDelimiter(BundleDelimiterPacket::new()));
 				self.push_spawn(*r, &mut out);
@@ -513,6 +624,10 @@ impl GameContext {
 			for (r, _) in &removed {
 				viewer.visible.remove(r);
 			}
+			for (id, _) in &removed_infos {
+				viewer.npc_infos.remove(id);
+			}
+			viewer.npc_infos.extend(added_infos);
 			for r in &added {
 				viewer.visible.insert(*r, targets[r].network_id);
 			}
@@ -952,6 +1067,108 @@ mod tests {
 		let sent = packets(&mut rx_a);
 		assert!(matches!(&sent[..], [Packet::RemoveEntities(_), Packet::PlayerInfoRemove(_)]));
 		assert!(!ctx.players.get(a).unwrap().can_see(b));
+		ctx.sync_entities();
+		assert!(packets(&mut rx_a).is_empty());
+	}
+
+	fn npc(x: f64, z: f64, skin: &str) -> Entity {
+		Entity::new(EntityType::player(), Vec3::new(x, -60.0, z)).with_profile(crate::EntityProfile::new("Guide").with_skin(crate::Skin::new(skin, None)))
+	}
+
+	fn info_skin(packet: &Packet) -> Option<String> {
+		let Packet::PlayerInfoUpdate(p) = packet else { return None };
+		let add = p.data.entries.first()?.actions.add_player.as_ref()?;
+		add.properties.slice().iter().find(|p| p.name == "textures").map(|p| p.value.clone())
+	}
+
+	#[test]
+	fn npc_gets_a_player_list_entry_before_its_spawn_and_loses_it_after() {
+		let (mut ctx, a, [inst, ..], mut rx) = setup(2);
+		ctx.sync_entities();
+		packets(&mut rx);
+		let id = ctx.spawn_entity(inst, npc(2.0, 2.0, "one")).unwrap();
+		ctx.sync_entities();
+		let sent = packets(&mut rx);
+		assert!(matches!(&sent[..], [Packet::PlayerInfoUpdate(_), Packet::BundleDelimiter(_), Packet::SpawnEntity(_), ..]));
+		assert_eq!(info_skin(&sent[0]).as_deref(), Some("one"));
+		assert!(ctx.players.get(a).unwrap().npc_infos.contains_key(&id));
+
+		// No second entry while the NPC stays.
+		ctx.sync_entities();
+		assert!(packets(&mut rx).is_empty());
+
+		ctx.remove_entity(id);
+		ctx.sync_entities();
+		assert!(matches!(&packets(&mut rx)[..], [Packet::RemoveEntities(_), Packet::PlayerInfoRemove(_)]));
+		assert!(ctx.players.get(a).unwrap().npc_infos.is_empty());
+	}
+
+	#[test]
+	fn other_entities_get_no_player_list_entry() {
+		let (mut ctx, _a, [inst, ..], mut rx) = setup(2);
+		ctx.sync_entities();
+		packets(&mut rx);
+		ctx.spawn_entity(inst, zombie(2.0, 2.0)).unwrap();
+		ctx.sync_entities();
+		assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::PlayerInfoUpdate(_))), 0);
+	}
+
+	#[test]
+	fn npc_skin_change_spawns_it_again() {
+		let (mut ctx, _a, [inst, ..], mut rx) = setup(2);
+		let id = ctx.spawn_entity(inst, npc(2.0, 2.0, "one")).unwrap();
+		ctx.sync_entities();
+		packets(&mut rx);
+
+		ctx.entities.get_mut(id).unwrap().set_skin(Some(crate::Skin::new("two", Some("sig".into()))));
+		ctx.sync_entities();
+		let sent = packets(&mut rx);
+		assert!(matches!(
+			&sent[..],
+			[
+				Packet::RemoveEntities(_),
+				Packet::PlayerInfoRemove(_),
+				Packet::PlayerInfoUpdate(_),
+				Packet::BundleDelimiter(_),
+				Packet::SpawnEntity(_),
+				..
+			]
+		));
+		assert_eq!(info_skin(&sent[2]).as_deref(), Some("two"));
+	}
+
+	#[test]
+	fn player_skin_change_updates_others_and_respawns_the_player() {
+		let (mut ctx, a, _, mut rx_a) = setup(2);
+		let (b, mut rx_b) = add_player(&mut ctx, a, 1, Vec3::new(3.0, -60.0, 3.0));
+		ctx.sync_entities();
+		packets(&mut rx_a);
+		packets(&mut rx_b);
+
+		ctx.players.get_mut(b).unwrap().set_skin(Some(crate::Skin::new("new", Some("sig".into()))));
+		ctx.sync_entities();
+		let sent_a = packets(&mut rx_a);
+		assert!(matches!(
+			&sent_a[..],
+			[
+				Packet::RemoveEntities(_),
+				Packet::PlayerInfoRemove(_),
+				Packet::PlayerInfoUpdate(_),
+				Packet::BundleDelimiter(_),
+				Packet::SpawnEntity(_),
+				..
+			]
+		));
+		assert_eq!(info_skin(&sent_a[2]).as_deref(), Some("new"));
+		assert!(ctx.players.get(a).unwrap().can_see(b));
+
+		let sent_b = packets(&mut rx_b);
+		assert!(matches!(&sent_b[..], [Packet::PlayerInfoRemove(_), Packet::PlayerInfoUpdate(_), Packet::Respawn(_), ..]));
+		assert_eq!(count(&sent_b, |p| matches!(p, Packet::SyncPlayerPosition(_))), 1);
+		assert!(ctx.players.get(b).unwrap().can_see(a), "B sees A again after the Respawn");
+
+		// The same skin again changes nothing.
+		ctx.players.get_mut(b).unwrap().set_skin(Some(crate::Skin::new("new", Some("sig".into()))));
 		ctx.sync_entities();
 		assert!(packets(&mut rx_a).is_empty());
 	}

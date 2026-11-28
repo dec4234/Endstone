@@ -13,6 +13,7 @@ use crate::entity::Entities;
 use crate::event::{Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
 use crate::instance::placement::PlacementRules;
 use crate::instance::{InstanceId, Instances};
+use crate::network::auth::LoginHooks;
 use crate::network::connection::SharedState;
 use crate::network::{ConnectionHandle, Inbound};
 use crate::player::store::SavedAttachments;
@@ -66,6 +67,9 @@ pub struct GameContext {
 	pub placement_rules: PlacementRules,
 	/// The attachment types that the player store saves.
 	pub saved_attachments: SavedAttachments,
+	/// The login hooks: the authenticator (online mode) and the login checks (bans). See
+	/// `network::auth`.
+	pub login: LoginHooks,
 	pub tick: u64,
 	/// The time that the game loop used for the previous tick. See `last_tick_time`.
 	last_tick_time: Duration,
@@ -93,6 +97,7 @@ impl GameContext {
 			resources: Attachments::new(),
 			placement_rules: PlacementRules::new(),
 			saved_attachments: SavedAttachments::new(),
+			login: LoginHooks::default(),
 			tick: 0,
 			last_tick_time: Duration::ZERO,
 			queue: Vec::new(),
@@ -315,21 +320,36 @@ pub struct Game {
 	ctx: GameContext,
 	shared: Arc<SharedState>,
 	plugins: PluginManager,
+	enabled: bool,
 }
 
 impl Game {
 	pub fn new(config: ServerConfig, shared: Arc<SharedState>, plugins: PluginManager) -> Self {
+		let mut ctx = GameContext::new(config);
+		// The connection tasks read the same hooks.
+		ctx.login = shared.login.clone();
 		Self {
-			ctx: GameContext::new(config),
+			ctx,
 			shared,
 			plugins,
+			enabled: false,
 		}
+	}
+
+	/// Enable the plugins. The server does this before it accepts the first connection, so the
+	/// login hooks of the plugins (`ctx.login`) are ready for the first login. `run` does it if
+	/// it was not done.
+	pub fn enable_plugins(&mut self) {
+		if std::mem::replace(&mut self.enabled, true) {
+			return;
+		}
+		self.plugins.enable(&mut self.ctx);
 	}
 
 	/// Run until `shutdown` fires or all connection senders are gone. Then disable the plugins
 	/// and kick the players.
 	pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Inbound>, mut shutdown: oneshot::Receiver<()>) {
-		self.plugins.enable(&mut self.ctx);
+		self.enable_plugins();
 		self.ctx.apply_commands();
 		// No player is online yet, so no player needs the new commands.
 		self.ctx.commands.take_dirty();

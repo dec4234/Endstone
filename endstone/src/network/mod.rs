@@ -1,12 +1,14 @@
 //! The network layer. Each client connection runs in its own task and talks to the game loop
 //! only through channels. The game loop never touches a socket.
 
+pub mod auth;
 pub mod connection;
 pub mod login;
 
 use crate::network::login::GameProfile;
 use sandstone::protocol::packets::Packet;
 use std::fmt::{Display, Formatter};
+use std::net::SocketAddr;
 use tokio::sync::mpsc;
 
 /// A unique ID for each connection.
@@ -45,6 +47,7 @@ pub enum Inbound {
 pub struct ConnectionHandle {
 	pub id: ConnectionId,
 	tx: mpsc::UnboundedSender<Outbound>,
+	address: Option<SocketAddr>,
 }
 
 impl ConnectionHandle {
@@ -52,7 +55,18 @@ impl ConnectionHandle {
 		Self {
 			id,
 			tx,
+			address: None,
 		}
+	}
+
+	pub fn with_address(mut self, address: SocketAddr) -> Self {
+		self.address = Some(address);
+		self
+	}
+
+	/// The address of the client. `None` for a test connection.
+	pub fn address(&self) -> Option<SocketAddr> {
+		self.address
 	}
 
 	/// Queue a packet or a packet body. Returns false if the connection is closed.

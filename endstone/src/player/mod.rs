@@ -5,7 +5,7 @@ pub mod store;
 
 use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::meta::{EntityFlag, MetadataValue, Pose, index};
-use crate::entity::{Animation, EntityRef, Equipment, PLAYER_VIEW_DISTANCE, Tracked};
+use crate::entity::{Animation, EntityId, EntityRef, Equipment, PLAYER_VIEW_DISTANCE, Tracked};
 use crate::instance::view::ChunkTracker;
 use crate::instance::{ChunkView, InstanceId};
 use crate::inventory::sync::WindowSync;
@@ -14,6 +14,7 @@ use crate::item::ItemStack;
 use crate::network::login::{GameProfile, ProfileProperty};
 use crate::network::{ConnectionHandle, ConnectionId};
 use crate::player::gamemode::GameMode;
+use crate::skin::{Skin, set_skin_property};
 use crate::text::TextComponent;
 use sandstone::protocol::packets::packet_parts::GameEventType;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
@@ -83,7 +84,8 @@ pub struct Player {
 	pub name: String,
 	/// The Mojang UUID in online mode, or the offline UUID in offline mode.
 	pub uuid: Uuid,
-	/// Profile properties from login. The `textures` property holds the skin.
+	/// Profile properties from login. The `textures` property holds the skin. Use `set_skin` to
+	/// change the skin: a change here is not sent to the clients.
 	pub properties: Vec<ProfileProperty>,
 
 	/// The instance that the player is in. Use `GameContext::transfer` to change it.
@@ -127,6 +129,10 @@ pub struct Player {
 	pub(crate) visible: HashMap<EntityRef, i32>,
 	/// The players and entities that this player must not see.
 	hidden: HashSet<EntityRef>,
+	/// The player list entries of the NPCs (player-type entities) that the client has.
+	pub(crate) npc_infos: HashMap<EntityId, Uuid>,
+	/// The skin changed. The sync pass shows the new skin to all clients.
+	pub(crate) skin_changed: bool,
 	attachments: Attachments,
 }
 
@@ -166,8 +172,31 @@ impl Player {
 			tracked,
 			visible: HashMap::new(),
 			hidden: HashSet::new(),
+			npc_infos: HashMap::new(),
+			skin_changed: false,
 			attachments: Attachments::new(),
 		}
+	}
+
+	/// The skin (the `textures` profile property). `None` shows a default skin.
+	pub fn skin(&self) -> Option<Skin> {
+		Skin::from_properties(&self.properties)
+	}
+
+	/// Change the skin. `None` shows a default skin. At the end of the tick, the other clients
+	/// see the new skin, and this player gets a Respawn in the same place, because a client reads
+	/// its own skin only when it makes the player.
+	pub fn set_skin(&mut self, skin: Option<Skin>) {
+		if self.skin() == skin {
+			return;
+		}
+		set_skin_property(&mut self.properties, skin.as_ref());
+		self.skin_changed = true;
+	}
+
+	/// The address of the client. `None` for a test connection.
+	pub fn address(&self) -> Option<std::net::SocketAddr> {
+		self.connection.address()
 	}
 
 	/// The entity ID of the protocol. Other players see this player with this ID.

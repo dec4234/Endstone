@@ -57,7 +57,9 @@ impl Server {
 		let (game_tx, game_rx) = mpsc::unbounded_channel();
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
-		let game = Game::new(self.config, shared.clone(), self.plugins);
+		let mut game = Game::new(self.config, shared.clone(), self.plugins);
+		// Before the first accept, so the login hooks of the plugins are ready.
+		game.enable_plugins();
 		let mut game_task = tokio::spawn(game.run(game_rx, shutdown_rx));
 		spawn_console(game_tx.clone());
 

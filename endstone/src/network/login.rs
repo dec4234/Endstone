@@ -1,31 +1,41 @@
 //! The Endstone login sequence: LOGIN and CONFIGURATION states.
 //!
-//! The LOGIN state uses the steps of sandstone's `DefaultServerLoginHandler`. Between
-//! `begin_login` and `finish_login`, Endstone refuses banned players, players not on the
-//! whitelist, duplicate logins and logins when the server is full, with a Login Disconnect packet.
+//! The LOGIN state uses the steps of sandstone's `DefaultServerLoginHandler`. With no
+//! `Authenticator` in `ctx.login`, the server is in offline mode (`begin_login` with no Mojang
+//! check). With an authenticator, Endstone does the encryption handshake and gives the server ID
+//! hash to the authenticator (see `network::auth`).
+//!
+//! Before `finish_login`, Endstone refuses banned players, players not on the whitelist,
+//! duplicate logins, logins when the server is full and logins that a `LoginCheck` refuses, with
+//! a Login Disconnect packet.
 //!
 //! The CONFIGURATION state is Endstone's own copy (`configure`), because sandstone's
 //! `handle_configuration` does not return the Client Information of the client.
 
 use crate::config::ServerConfig;
 use crate::network::ConnectionId;
+use crate::network::auth::{Authenticator, LoginAttempt};
 use crate::network::connection::SharedState;
 use log::{debug, info};
+use sandstone::mojang_api::generate_server_id;
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_login_impl::{DefaultServerLoginHandler, LoginProfile};
 use sandstone::protocol::game::info::registry::registry_generator;
 use sandstone::protocol::game::info::registry::vanilla_registries::{VANILLA_TAGS, VANILLA_VERSION};
 use sandstone::protocol::packets::packet_definer::PacketState;
-use sandstone::protocol::packets::packet_parts::{ResourcePackEntry, Tag};
+use sandstone::protocol::packets::packet_parts::{ProtocolPropertyElement, ResourcePackEntry, Tag};
 use sandstone::protocol::packets::{
-	ClientInformationPlayPacket, ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, FinishConfigurationPacket, LoginDisconnectPacket, Packet, UpdateTagsPacket,
+	ClientInformationPlayPacket, ClientboundKnownPacksPacket, ClientboundPluginMessagePacket, EncryptionRequestPacket, FinishConfigurationPacket, LoginDisconnectPacket, Packet, UpdateTagsPacket,
 };
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol::serialization::{McSerialize, McSerializer};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 use sandstone::protocol_types::datatypes::internal_types::{Identifier, Mapping};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
+use sandstone::util::encryption::EncryptionError;
+use sandstone::util::encryption::rsa::{decrypt_with_private_key, encode_public_key, generate_key_pair, generate_verify_token};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -89,6 +99,39 @@ pub struct GameProfile {
 	pub properties: Vec<ProfileProperty>,
 }
 
+impl GameProfile {
+	/// The profile that a vanilla offline-mode server gives: the offline UUID and no properties.
+	pub fn offline(name: impl Into<String>) -> Self {
+		let name = name.into();
+		Self {
+			uuid: offline_uuid(&name),
+			name,
+			properties: Vec::new(),
+		}
+	}
+
+	/// The property with this name, for example `textures`.
+	pub fn property(&self, name: &str) -> Option<&ProfileProperty> {
+		self.properties.iter().find(|p| p.name == name)
+	}
+}
+
+fn to_login_profile(profile: &GameProfile) -> LoginProfile {
+	LoginProfile {
+		uuid: profile.uuid,
+		username: profile.name.clone(),
+		properties: profile
+			.properties
+			.iter()
+			.map(|p| ProtocolPropertyElement {
+				name: p.name.clone(),
+				value: p.value.clone(),
+				signature: p.signature.clone().into(),
+			})
+			.collect(),
+	}
+}
+
 impl From<LoginProfile> for GameProfile {
 	fn from(profile: LoginProfile) -> Self {
 		Self {
@@ -138,9 +181,9 @@ pub enum LoginResult {
 	Refused,
 }
 
-/// Check the profile against the bans, the whitelist, the open sessions and `max_players`.
-/// If the player can join, reserve a session for the UUID.
-fn admit(shared: &Arc<SharedState>, profile: &GameProfile) -> Result<SessionGuard, String> {
+/// Check the profile against the bans, the whitelist, the login checks of the plugins, the open
+/// sessions and `max_players`. If the player can join, reserve a session for the UUID.
+fn admit(shared: &Arc<SharedState>, profile: &GameProfile, address: SocketAddr) -> Result<SessionGuard, String> {
 	let config = &shared.config;
 	if ServerConfig::list_contains(&config.banned_players, &profile.name, &profile.uuid) {
 		return Err("You are banned from this server.".to_string());
@@ -148,6 +191,7 @@ fn admit(shared: &Arc<SharedState>, profile: &GameProfile) -> Result<SessionGuar
 	if config.whitelist_enabled && !ServerConfig::list_contains(&config.whitelist, &profile.name, &profile.uuid) {
 		return Err("You are not whitelisted on this server.".to_string());
 	}
+	shared.login.run_checks(profile, address)?;
 
 	// One lock for the duplicate check and the full check, so two logins at the same time
 	// cannot both get the last slot or the same UUID.
@@ -169,17 +213,27 @@ fn admit(shared: &Arc<SharedState>, profile: &GameProfile) -> Result<SessionGuar
 /// game loop sends Login (play) and the rest of the join packets (see `game::join`).
 pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<SharedState>) -> Result<LoginResult, NetworkError> {
 	let config = &shared.config;
+	let address = conn.socket_addr;
 	let handler = DefaultServerLoginHandler {
-		should_authenticate_with_mojang: config.online_mode,
+		should_authenticate_with_mojang: false,
 		compression_threshold: config.compression_threshold,
 		..Default::default()
 	};
 
-	// Login Start, encryption and Mojang authentication. Nothing lets the player in yet.
-	let login_profile = handler.begin_login(conn).await?;
-	let profile = GameProfile::from(login_profile.clone());
+	// Login Start, encryption and the account check. Nothing lets the player in yet.
+	let profile = match shared.login.authenticator() {
+		None => GameProfile::from(handler.begin_login(conn).await?),
+		Some(authenticator) => match authenticate(conn, authenticator.as_ref(), address).await? {
+			Ok(profile) => profile,
+			Err(reason) => {
+				info!("Refused login on connection {id} ({address}): {reason}");
+				conn.send_packet(LoginDisconnectPacket::new(TextComponent::new(reason).into())).await?;
+				return Ok(LoginResult::Refused);
+			}
+		},
+	};
 
-	let guard = match admit(shared, &profile) {
+	let guard = match admit(shared, &profile, address) {
 		Ok(guard) => guard,
 		Err(reason) => {
 			info!("Refused login of {} ({}) on connection {id}: {reason}", profile.name, profile.uuid);
@@ -188,8 +242,10 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 		}
 	};
 
+	let profile = shared.login.run_filters(profile).await;
+
 	// Set Compression, Login Success and Login Acknowledged.
-	handler.finish_login(conn, &login_profile).await?;
+	handler.finish_login(conn, &to_login_profile(&profile)).await?;
 	debug!("Connection {id} is in the configuration state");
 
 	let client_information = configure(conn).await?;
@@ -199,6 +255,51 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 		guard,
 		client_information,
 	})
+}
+
+/// Login Start and the encryption handshake that tells the client to post a join to the Mojang
+/// session server, then the authenticator. The outer error is a network error; the inner error
+/// is a refusal.
+async fn authenticate(conn: &mut CraftConnection, authenticator: &dyn Authenticator, address: SocketAddr) -> Result<Result<GameProfile, String>, NetworkError> {
+	let username = match conn.receive_packet().await? {
+		Packet::LoginStart(packet) => packet.username,
+		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected login start packet, got {other:?}"))),
+	};
+
+	let pair = generate_key_pair()?;
+	let public_key = encode_public_key(pair.as_public_key())?;
+	let verify_token = generate_verify_token();
+	conn.send_packet(Packet::EncryptionRequest(EncryptionRequestPacket {
+		server_id: String::new(),
+		public_key: public_key.clone().into(),
+		verify_token: verify_token.to_vec().into(),
+		should_authenticate_with_mojang: true,
+	}))
+	.await?;
+
+	let response = match conn.receive_packet().await? {
+		Packet::EncryptionResponse(packet) => packet,
+		other => return Err(NetworkError::ExpectedDifferentPacket(format!("Expected encryption response packet, got {other:?}"))),
+	};
+	let shared_secret = decrypt_with_private_key(&pair, response.shared_secret.slice())?;
+	let token = decrypt_with_private_key(&pair, response.verify_token.slice())?;
+	if token != verify_token {
+		return Err(NetworkError::EncryptionError(EncryptionError::MismatchedVerifyToken {
+			expected: verify_token.to_vec(),
+			actual: token,
+		}));
+	}
+	conn.set_shared_secret(&shared_secret)?;
+
+	let server_id = generate_server_id("", &public_key, &shared_secret);
+	debug!("Authenticating {username} ({address})");
+	Ok(authenticator
+		.authenticate(LoginAttempt {
+			username,
+			address,
+			server_id,
+		})
+		.await)
 }
 
 /// The CONFIGURATION state: brand, known packs, registries, tags. Returns the Client Information
@@ -319,6 +420,8 @@ mod tests {
 		assert_eq!(offline_uuid("Notch").to_string(), "b50ad385-829d-3141-a216-7e7d7539ba7f");
 	}
 
+	const ADDRESS: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 1));
+
 	fn profile(name: &str) -> GameProfile {
 		GameProfile {
 			name: name.to_string(),
@@ -337,9 +440,9 @@ mod tests {
 			banned_players: vec!["alice".into(), offline_uuid("Bob").to_string()],
 			..Default::default()
 		});
-		assert!(admit(&shared, &profile("Alice")).unwrap_err().contains("banned"));
-		assert!(admit(&shared, &profile("Bob")).unwrap_err().contains("banned"));
-		assert!(admit(&shared, &profile("Carol")).is_ok());
+		assert!(admit(&shared, &profile("Alice"), ADDRESS).unwrap_err().contains("banned"));
+		assert!(admit(&shared, &profile("Bob"), ADDRESS).unwrap_err().contains("banned"));
+		assert!(admit(&shared, &profile("Carol"), ADDRESS).is_ok());
 	}
 
 	#[test]
@@ -349,8 +452,8 @@ mod tests {
 			whitelist: vec!["Alice".into()],
 			..Default::default()
 		});
-		assert!(admit(&shared, &profile("Alice")).is_ok());
-		assert!(admit(&shared, &profile("Bob")).unwrap_err().contains("whitelisted"));
+		assert!(admit(&shared, &profile("Alice"), ADDRESS).is_ok());
+		assert!(admit(&shared, &profile("Bob"), ADDRESS).unwrap_err().contains("whitelisted"));
 	}
 
 	#[test]
@@ -359,11 +462,11 @@ mod tests {
 			max_players: 1,
 			..Default::default()
 		});
-		let guard = admit(&shared, &profile("Alice")).unwrap();
-		assert!(admit(&shared, &profile("Alice")).unwrap_err().contains("already connected"));
-		assert!(admit(&shared, &profile("Bob")).unwrap_err().contains("full"));
+		let guard = admit(&shared, &profile("Alice"), ADDRESS).unwrap();
+		assert!(admit(&shared, &profile("Alice"), ADDRESS).unwrap_err().contains("already connected"));
+		assert!(admit(&shared, &profile("Bob"), ADDRESS).unwrap_err().contains("full"));
 		// Drop frees the session.
 		drop(guard);
-		assert!(admit(&shared, &profile("Bob")).is_ok());
+		assert!(admit(&shared, &profile("Bob"), ADDRESS).is_ok());
 	}
 }

@@ -23,6 +23,7 @@ use crate::instance::InstanceId;
 use crate::instance::chunk::ChunkPos;
 use crate::item::ItemStack;
 use crate::player::{Hand, PlayerId, Vec3};
+use crate::skin::{EntityProfile, Skin, set_skin_property};
 use meta::Metadata;
 use sandstone::protocol::game::world::block_state_table::ENTITY_TYPES;
 use sandstone::protocol::packets::packet_parts::{EquipmentEntry, EquipmentList};
@@ -303,6 +304,10 @@ pub struct Entity {
 	velocity: Vec3,
 	on_ground: bool,
 	data: i32,
+	/// The name and skin of a `player` entity (an NPC).
+	profile: Option<Box<EntityProfile>>,
+	/// The profile changed. The sync pass spawns the entity again for its viewers.
+	pub(crate) profile_changed: bool,
 	pub(crate) tracked: Tracked,
 	pub(crate) behavior: Option<Box<dyn EntityBehavior>>,
 	attachments: Attachments,
@@ -337,6 +342,8 @@ impl Entity {
 			velocity: Vec3::default(),
 			on_ground: false,
 			data: 0,
+			profile: None,
+			profile_changed: false,
 			tracked: Tracked::new(DEFAULT_VIEW_DISTANCE),
 			behavior: None,
 			attachments: Attachments::new(),
@@ -366,6 +373,44 @@ impl Entity {
 	pub fn with_data(mut self, data: i32) -> Self {
 		self.data = data;
 		self
+	}
+
+	/// The name and skin of an entity of the `player` type (an NPC). It also shows all skin
+	/// parts (hat, jacket, sleeves). Other entity types do not use a profile.
+	///
+	/// ```ignore
+	/// let npc = Entity::new(EntityType::player(), position)
+	///     .with_profile(EntityProfile::new("Guide").with_skin(skin));
+	/// ctx.spawn_entity(instance, npc);
+	/// ```
+	pub fn with_profile(mut self, profile: EntityProfile) -> Self {
+		self.tracked.metadata.set(meta::index::SKIN_PARTS, meta::MetadataValue::Byte(0x7F));
+		self.profile = Some(Box::new(profile));
+		self
+	}
+
+	pub fn profile(&self) -> Option<&EntityProfile> {
+		self.profile.as_deref()
+	}
+
+	/// Change the profile. The viewers get the entity again with the new name and skin at the
+	/// end of the tick.
+	pub fn set_profile(&mut self, profile: Option<EntityProfile>) {
+		self.profile = profile.map(Box::new);
+		self.profile_changed = true;
+	}
+
+	/// The skin of a `player` entity.
+	pub fn skin(&self) -> Option<Skin> {
+		self.profile.as_ref().and_then(|p| p.skin())
+	}
+
+	/// Change the skin of a `player` entity. If the entity has no profile, it gets one with an
+	/// empty name. The viewers see the new skin at the end of the tick.
+	pub fn set_skin(&mut self, skin: Option<Skin>) {
+		let profile = self.profile.get_or_insert_with(|| Box::new(EntityProfile::new("")));
+		set_skin_property(&mut profile.properties, skin.as_ref());
+		self.profile_changed = true;
 	}
 
 	/// See `set_view_distance`.

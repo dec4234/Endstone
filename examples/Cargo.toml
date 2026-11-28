@@ -12,6 +12,9 @@ publish = false
 [dev-dependencies]
 endstone.workspace = true
 endstone-vanilla.workspace = true
+endstone-admin.workspace = true
+endstone-online.workspace = true
+endstone-skins.workspace = true
 tokio.workspace = true
 log.workspace = true
 simple_logger.workspace = true
@@ -52,3 +55,7 @@ path = "templates.rs"
 [[example]]
 name = "vanilla"
 path = "vanilla.rs"
+
+[[example]]
+name = "server_plugins"
+path = "server_plugins.rs"

@@ -465,15 +465,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "endstone-admin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "endstone",
+ "log",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "endstone-examples"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "endstone",
+ "endstone-admin",
+ "endstone-online",
+ "endstone-skins",
  "endstone-vanilla",
  "log",
  "simple_logger",
  "tokio",
+]
+
+[[package]]
+name = "endstone-online"
+version = "0.1.0"
+dependencies = [
+ "endstone",
+ "log",
+ "uuid",
+]
+
+[[package]]
+name = "endstone-skins"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "endstone",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -2419,6 +2458,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
 

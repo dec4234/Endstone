@@ -1,0 +1,409 @@
+# Endstone extended plan
+
+This file continues `PLAN.md`. Do the milestones in `PLAN.md` first. The milestone numbers here
+start at 13, after the last milestone in `PLAN.md`.
+
+The rules in `PLAN.md` also apply here:
+
+- The core (`endstone`) has no vanilla behavior. Vanilla mechanics go in `endstone-vanilla` as
+  plugins that a developer can add or leave out.
+- The public API has no ECS types. Plugins use IDs, events and attachments.
+- Each milestone has a "Done when" test. Do not start the next milestone until the test passes.
+
+## Order
+
+Some milestones need other milestones first. Do them in this order:
+
+| Order | Milestone | Needs |
+|---|---|---|
+| 1 | 13: Entity physics | Block collision (done) |
+| 2 | 14: Damage, survival and PvP | 13 |
+| 3 | 15: Entity AI | 13; 14 for attack goals |
+| 4 | 16: World generation | Nothing (can start at any time) |
+| 5 | 17: Remote administration (RCON and Query) | Milestone 8 (graceful shutdown) |
+| 6 | 18 and higher | See each milestone |
+| 7 | 23: Handling special blocks | Placement rules (done); 13 for pressure plates |
+
+Milestone 16 does not use the other milestones. Another person can do it at the same time as
+13 to 15.
+
+## Milestone 13: Entity physics
+
+Damage (knockback, fall damage) and AI (movement, jumps) both need physics. Put the physics
+engine in the core, but make it optional for each entity. A minigame NPC that stands still must
+not use physics time.
+
+1. Add a `Physics` component for each entity: velocity, gravity, drag, on-ground flag, and a
+   bounding box from the entity type.
+2. Move entities with the block collision shapes that the core already has. Use swept AABB
+   collision on each axis (Y first, then X and Z), the same order as the client, so that the
+   client and server agree.
+3. Add step-up (0.6 blocks for most mobs), so that entities can walk up slabs and stairs.
+4. Add entity to entity push (optional for each entity).
+5. Add `EntityMove` and `EntityLand { fall_distance }` events. Milestone 14 uses `EntityLand`
+   for fall damage.
+6. Add an API to apply an impulse: `entity.push(velocity)`. Knockback and explosions use it.
+7. Players: the client moves the player, not the server. Keep a server copy of the player
+   physics state (on ground, fall distance) from the movement packets, and send velocity to the
+   client (Set Entity Velocity) for knockback.
+
+Done when: 500 entities with physics fall onto uneven ground, stop on the blocks with no jitter,
+and the tick stays below 50 ms. An entity pushed into a wall stops at the wall.
+
+## Milestone 14: Damage, survival and PvP plugin
+
+Put this in `endstone-vanilla` as a group of plugins. A minigame can use only the parts that it
+needs (for example, PvP with no hunger).
+
+### 14.1 Health and damage (core API)
+
+The core gives the data and the events. It does not decide the rules.
+
+1. Add health, max health and absorption to players and to living entities. Send Set Health and
+   the entity metadata.
+2. Add `DamageSource`: a damage type (from the `minecraft:damage_type` registry), the attacker
+   (if there is one), the direct entity (for example, an arrow) and a position.
+3. Add `EntityDamage` (cancelable, the amount can change) and `EntityDeath` events.
+4. Add `entity.damage(amount, source)` and `entity.heal(amount)`. Send the hurt animation and
+   the damage event packet, so that the client shows the red flash and the tilt.
+5. Add custom damage types through the configuration phase registries, so that a plugin can give
+   its own death messages.
+
+### 14.2 Death and respawn
+
+1. Show the death screen (Combat Death packet) with a death message from the damage type.
+2. Handle the respawn request. Fire `PlayerRespawn`, where a plugin sets the instance and the
+   position.
+3. Add an option for instant respawn (game rule `doImmediateRespawn`) for minigames.
+4. Drop the inventory on death (optional, uses the item drop module from milestone 11).
+
+### 14.3 Survival module
+
+1. Fall damage, from `EntityLand`.
+2. Hunger, saturation and exhaustion. Natural regeneration when the food level is high.
+3. Eating and drinking (item use duration, food components).
+4. Drowning, fire, lava, suffocation, void, cactus and sweet berry damage.
+5. Status effects: add, remove, tick, send to the client. Start with the effects that change
+   damage (resistance, strength, weakness, regeneration, poison, instant health, instant damage).
+
+### 14.4 PvP module
+
+1. Melee attack: attack strength from the attack cooldown, critical hits (when the player falls),
+   sweep attacks, sprint knockback.
+2. Armor, armor toughness and the protection enchantments.
+3. Weapon damage from the item attribute modifiers.
+4. Shields: block from the front, axe disables the shield.
+5. Projectiles: bows, crossbows, tridents, snowballs, eggs, ender pearls. Use the physics from
+   milestone 13.
+6. Totem of undying.
+7. A config option for the combat style: modern (1.9+ cooldown) or legacy (1.8 style, no
+   cooldown, fast clicks). Many PvP servers want the legacy style. Legacy style changes the
+   attack speed attribute and the knockback values only.
+8. Optional helpers for minigames: combat tag (a player in combat cannot leave or teleport), kill
+   credit (the last attacker in the last 10 seconds gets the kill), friendly fire off for teams.
+
+### 14.5 Anti-cheat hooks (optional)
+
+Do not build a full anti-cheat. Give the data that an anti-cheat plugin needs:
+
+1. A reach check helper (distance from the eyes to the target hit box).
+2. An attack rate counter for each player.
+3. Movement checks that use the server physics copy (speed, fly, no-fall).
+
+Done when: two players fight with swords and armor. Damage, knockback, crits and death match
+vanilla within a small error. A player falls 10 blocks and takes 7 damage. The legacy PvP option
+removes the attack cooldown.
+
+## Milestone 15: Entity AI
+
+Put the AI framework in the core (it is not vanilla behavior: a minigame needs it for NPCs and
+custom mobs). Put the vanilla mob behaviors in `endstone-vanilla`.
+
+### 15.1 Pathfinding
+
+1. Make a node grid from the block collision shapes: a node is walkable when the block below is
+   solid and there is space for the entity bounding box.
+2. Use A* with a node limit and a distance limit. Add jumps (1 block up), falls (a safe fall
+   distance) and doors.
+3. Run a long path search off the game thread. Use a snapshot of the chunks near the path, and
+   return the result on the game loop (the scheduler already does async results). A short path
+   search can run on the game thread.
+4. Give each instance a path budget for each tick (node count), so that 200 mobs that search at
+   the same time do not make a tick too long.
+5. Cache paths. Recalculate only when the target moves far or a block on the path changes.
+6. Later: flying and swimming path types.
+
+### 15.2 Goals and control
+
+Use the same model as vanilla (goal selector), because it is simple and it works without ECS:
+
+1. `Goal` trait: `can_start`, `can_continue`, `start`, `tick`, `stop`, and a set of flags
+   (move, look, jump, target).
+2. `GoalSelector`: a list of goals with priorities. Each tick, the goal with the highest
+   priority that can start takes the flags that it needs. Goals with other flags run at the same
+   time.
+3. Two selectors on each AI entity: one for actions, one for targets.
+4. Controls: `MoveControl` (walk to a point with physics), `LookControl` (turn the head and body
+   smoothly), `JumpControl`.
+5. Add `AiBehavior`: an `EntityBehavior` that holds the selectors and the controls, so that a
+   plugin can add AI with one line.
+6. Sensors: find the nearest player or entity in a range with the spatial grid. Run sensors
+   every N ticks, not every tick.
+
+### 15.3 Standard goals
+
+Put these in the core, because NPCs and minigames use them:
+
+- Stand still and look at the nearest player (lobby NPCs).
+- Random stroll inside an area.
+- Follow an entity or a player.
+- Move to a position, then call a closure.
+- Melee attack target (needs milestone 14).
+- Ranged attack target (needs milestone 14 projectiles).
+- Flee from an entity.
+- Nearest attackable target, hurt-by target.
+
+### 15.4 Vanilla mobs (in `endstone-vanilla`)
+
+Add the vanilla goal sets for the common mobs, one at a time: zombie, skeleton, creeper, spider,
+cow, pig, sheep, chicken. Then natural spawning rules (light level, biome, mob cap). Each mob is a
+small task when 15.1 to 15.3 are done.
+
+### 15.5 Fake player NPCs
+
+Add a `PlayerNpc` helper: a player entity with a custom skin (texture and signature), a name tag,
+and an option to hide it from the tab list. Lobbies use these as menus. It can use the AI goals.
+
+Done when: 200 zombies with AI follow a player through a maze and around walls, the tick stays
+below 50 ms, and no mob walks through a block. A lobby NPC with a custom skin looks at the
+nearest player and opens a menu on a click.
+
+## Milestone 16: World generation plugin
+
+The core has `ChunkGenerator` and `FlatGenerator`. Add a real terrain generator as an optional
+crate or module (for example `endstone-worldgen`). It does not need to match vanilla. Most
+custom servers want good-looking terrain that is fast, not the same seeds as vanilla.
+
+### 16.1 Generation off the game thread
+
+1. Generate chunks on a thread pool (rayon or tokio blocking tasks). The game loop receives the
+   finished chunks through a channel, as the chunk loader already does for disk loads.
+2. Generators must be `Send + Sync` and deterministic for a seed and a chunk position.
+3. Add a pre-generation command (`/pregen <radius>`) with progress output.
+
+### 16.2 Noise terrain
+
+1. Add a noise library (for example `noise` or `fastnoise-lite`). Use 2D noise for height and 3D
+   noise for overhangs and caves.
+2. Use a density function model: a tree of noise, math and spline nodes. This model is the same
+   idea as vanilla, so a developer can build terrain from parts.
+3. Add a biome source (noise for temperature and humidity, then a lookup table). Blend the
+   height at biome borders.
+4. Surface rules for each biome (grass and dirt, sand, snow, stone).
+5. Caves (3D noise "cheese" and "spaghetti" caves) and aquifers (water level).
+
+### 16.3 Features and structures
+
+1. Ores (veins and blobs), with a height range for each ore.
+2. Trees and plants, placed in a second pass so that they can cross chunk borders. Use a
+   "feature can write to neighbor chunks" step, or generate a chunk with a margin.
+3. Structures from schematics (milestone 7 already reads Sponge schematics): a plugin gives a
+   list of schematics, a spacing and a biome filter.
+4. Jigsaw-style structures (rooms joined at connectors) for dungeons. This is optional and can
+   come later.
+
+### 16.4 Presets and tools
+
+1. Presets: flat, void, islands, plains, normal.
+2. A preview tool that writes a top-down PNG of a generator, so that terrain changes are fast to
+   check without a client.
+3. Later (optional, large): read the vanilla worldgen JSON from the data reports and run vanilla
+   density functions, for servers that want the same terrain as a seed. Write down the cost
+   before you start.
+
+Done when: a player flies over generated terrain at sprint speed with view distance 12, and the
+chunks load with no holes and no tick spikes. The same seed gives the same chunks after a
+restart. Trees across chunk borders are not cut.
+
+## Milestone 17: Remote administration (RCON and Query)
+
+RCON is useful because many hosting panels (Pterodactyl and others) and tools use it. It is
+small. Make it an optional plugin, off by default.
+
+1. RCON server: TCP, the Source RCON protocol (login, command, response, fragments for long
+   responses).
+2. Send RCON commands through the same command system as the console. Add a
+   `CommandSender::Remote` so that a command can see where it came from and permission checks
+   work.
+3. Capture the command output (the messages that the command sends to the sender) and return it
+   in the response.
+4. Security: password required (refuse to start with an empty password), bind to localhost by
+   default, limit failed logins for each IP address, log each command.
+5. Query protocol (UDP, GameSpy 4) for server lists: MOTD, player count, player names, plugins.
+   Off by default.
+6. Optional: a small HTTP admin API (JSON) as an alternative to RCON, for web panels. Do this
+   only if a user asks for it.
+
+Done when: `mcrcon` connects with the password, runs `/list`, and gets the output. A wrong
+password is refused, and five wrong passwords block the IP address for a time.
+
+## Milestone 18: Player UI API
+
+Minigames use these each second. Some parts exist (`debug_scoreboard`). Make them a full API in
+the core.
+
+1. Scoreboards: sidebar with no flicker (update only the changed lines), below-name and tab list
+   objectives, number formats.
+2. Teams: name tag color, prefix and suffix, collision rules, friendly fire, nametag visibility.
+3. Boss bars: create, show to a set of players, change progress, color and style.
+4. Titles, subtitles and the action bar, with fade times.
+5. Tab list: header and footer, custom entries, player list order, latency icons.
+6. Sounds (named and registry sounds, at a position or on an entity) and particles (all particle
+   types with their options).
+7. Dialogs (the 1.21.6+ server dialog screens): notices, confirmations, forms with text inputs.
+   These replace many uses of sign and anvil input.
+8. Display entities (text, block and item displays) for holograms, with an easy API.
+
+Done when: an example shows a sidebar that updates each tick with no flicker, a boss bar
+countdown, a hologram and a dialog form that returns the text to a handler.
+
+## Milestone 19: Custom content and registries
+
+1. Let a plugin add to the registries sent in the configuration phase: dimension types, biomes,
+   damage types, chat types, enchantments, painting variants, wolf and cat variants, trim
+   materials and patterns.
+2. Resource pack API: send one or more packs, require a pack, read the result (accepted, loaded,
+   failed). Optional: a small HTTP server that hosts a pack from a folder.
+3. Custom items: a helper that sets the item model, the components and a custom data ID, and
+   finds the custom item again on use.
+4. Server links (the pause menu links) and the server brand.
+
+Done when: a plugin adds a custom biome with a custom sky color and a custom item with its own
+model from a required resource pack.
+
+## Milestone 20: Permissions
+
+1. A small permission API in the core: `sender.has_permission("node")`, with wildcards.
+2. A default provider: groups and players in a TOML file, op levels for the vanilla commands.
+3. A trait so that a plugin can replace the provider (for example, with a database or LuckPerms
+   over a proxy).
+4. Send only the commands that a player can use in the Commands packet.
+
+Done when: a player with no permission does not see or run `/gamemode`, and a group change
+updates the command list with no rejoin.
+
+## Milestone 21: Minigame toolkit (optional crate)
+
+This shows the value of Endstone. Put it in an optional crate (for example `endstone-minigame`),
+not in the core.
+
+1. Arenas from templates (milestone 7): make an instance for each game, reset or remove it at
+   the end.
+2. Queues and matchmaking: join a queue, start when there are enough players, countdown.
+3. Game states: waiting, starting, running, ending. Events for each change.
+4. Teams with colors, spawn points and team chat.
+5. Kits (from menus, milestone 6).
+6. Spectator mode for dead players.
+7. A full example game (for example, a small team PvP or a parkour race) that uses all of these.
+
+Done when: the example game runs three matches at the same time on one server, and each arena
+resets after its match.
+
+## Milestone 22: Performance and scale
+
+1. One thread for each instance (from the target architecture in `PLAN.md`). Instances do not
+   share state, so this is safe. Transfers between instances go through a queue.
+2. A load test: 100 to 500 headless bots (from milestone 10) that move, chat and break blocks.
+   Record the tick time and memory.
+3. Metrics: a Prometheus endpoint (tick time, TPS, players, entities, loaded chunks, packets in
+   and out). Optional, off by default.
+4. A `/timings` style command that shows the time for each plugin listener and each system.
+5. Packet batching and compression level options.
+
+Done when: 300 bots in 10 instances keep 20 TPS on a normal desktop CPU.
+
+## Milestone 23: Handling special blocks
+
+The core has `BlockPlacementRule` (`block_place` and `block_update`), but only test rules use it
+(logs and glass). Many blocks need more than one state from the item. Put the vanilla rules in
+`endstone-vanilla` as one plugin. Add to the core only what the trait cannot do now.
+
+### 23.1 Core API changes
+
+1. Multi-block placement: let `block_place` return more than one block (for example, the lower
+   and upper half of a door, the head and foot of a bed). Refuse the placement if a block in the
+   group cannot be placed. Fire one `BlockPlace` for the group.
+2. Multi-block break: when a player breaks one part, remove the other parts too (door, bed, tall
+   grass, tall flowers).
+3. Block interaction: add a `block_use` method (or a separate `BlockUseRule` trait) for a right
+   click on a block. Fire a cancelable `BlockUse` event first. If a rule changes the block, do
+   not place the item in the hand.
+4. Scheduled block ticks: let a rule ask for a tick after a delay (a button turns off after 20 or
+   30 ticks). Use the scheduler for each instance.
+5. Give `PlacementState` the player sneak state, so that a sneaking player can place a block on
+   a block that has a `block_use` rule.
+
+### 23.2 Facing and directional blocks
+
+1. A helper that finds the facing from the yaw and pitch of the player (horizontal only, or all
+   six directions).
+2. Horizontal facing, opposite to the player: furnaces, chests, crafters, carved pumpkins,
+   stairs (also `half` from the clicked face and the cursor Y).
+3. Six-direction facing, to the player: pistons, sticky pistons, dispensers, droppers.
+   Observers face away from the player.
+4. Facing from the clicked face: end rods, lightning rods, amethyst buds, hoppers (down or the
+   opposite of the face), wall torches and signs (the face sets wall or floor type).
+5. Axis from the clicked face: logs, pillars, chains, basalt (move the test `LogRule` here).
+6. Rotation (16 steps) from the yaw: standing signs, banners, skulls.
+
+### 23.3 Doors, gates, trapdoors and buttons
+
+1. Doors: `facing` from the player, `hinge` from the neighbor blocks and the cursor, `half` for
+   the two blocks. Use opens and closes both halves. Iron doors do not open on use.
+2. Fence gates: `facing` from the player, `in_wall` when next to a wall. Use opens the gate
+   away from the player.
+3. Trapdoors: `facing` from the player, `half` (top or bottom) from the clicked face and cursor
+   Y. Use opens and closes. Iron trapdoors do not open on use.
+4. Buttons and levers: `face` (floor, wall, ceiling) and `facing` from the clicked face. Use
+   sets `powered`. A button turns off after its delay (stone 20 ticks, wood 30 ticks).
+5. Pressure plates: on top of a solid block only. Entity contact sets `powered` (needs
+   milestone 13 for entity positions).
+6. Support checks: break a door, button, torch or sign when the block under it or behind it is
+   removed (`block_update`).
+7. Sounds for open, close and click (needs milestone 18 item 6).
+
+### 23.4 Other special blocks
+
+1. Slabs: top or bottom from the cursor Y, and a second slab of the same type makes a double
+   slab.
+2. Beds: two blocks, the foot at the clicked position, the head in the facing direction.
+3. Waterlogging: set `waterlogged` when the block is placed in water.
+4. Connections: fences, walls, glass panes, iron bars (move the test `GlassRule` here).
+5. Redstone power output from buttons, levers and plates. Do this with redstone (milestone 11),
+   not in this milestone.
+
+Done when: a player places doors, fence gates, trapdoors and buttons in all directions and they
+look the same as in vanilla. Use opens and closes them, and a button turns off after its
+delay. A piston placed while the player looks down faces up, and a furnace faces the player.
+Breaking the block under a door removes both halves with no ghost block.
+
+## Other ideas (no milestone yet)
+
+Write down an idea here before it becomes a milestone.
+
+- **Redstone** (in milestone 11 now). A minimal version (wires, torches, repeaters, pistons) is
+  useful for puzzle maps.
+- **Map items**: draw custom images and dynamic data on in-game maps (map canvas API).
+- **Books and signs**: open a book, read sign edits as text input.
+- **Chat**: formatting API with MiniMessage-style tags, chat channels, secure chat (signed
+  messages) option.
+- **Bedrock players**: test with Geyser behind the proxy. Write down what breaks.
+- **Hot reload**: reload script plugins (milestone 12) with no restart.
+- **Storage helpers**: a simple key-value store for player data in plugins (SQLite), so that
+  each plugin does not write its own.
+- **Replays**: record the packets of an instance and play them back to a spectator.
+- **Documentation site**: an mdBook guide with a tutorial (first plugin, first minigame) and
+  publish to crates.io when sandstone is on crates.io.
+- **World border, time and weather** API in the core (the vanilla cycles stay in
+  `endstone-vanilla`).
+- **Vehicles and riding**: boats, minecarts and horses with player control (needs milestone 13).

@@ -67,7 +67,7 @@ fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result
 		None,
 		VarInt(0),
 		VarInt(instance.dimension_type.sea_level),
-		config.online_mode,
+		ctx.login.authenticator().is_some_and(|a| a.enforces_secure_chat()),
 		false,
 	));
 	Ok(())
@@ -120,6 +120,45 @@ fn send_view(view_distance: i32, player: &mut Player, instance: &mut Instance, a
 	let view = ChunkView::around(player.position, view_distance);
 	player.chunks.set_view(&player.connection, view);
 	player.chunks.send_all(&player.connection, instance);
+}
+
+/// Send Respawn, then the position, the chunks and the inventory again. The player must be in
+/// `instance` already.
+fn respawn(view_distance: i32, player: &mut Player, instance: &mut Instance, position: Vec3, yaw: f32, pitch: f32) -> Result<(), SerializingErr> {
+	send_respawn(player, instance)?;
+	// The client makes a new player with an empty inventory and permission level 0, and it can
+	// remove all chunks and entities (a new level), like vanilla.
+	player.chunks.reset();
+	player.resync_window();
+	GameContext::forget_visible(player);
+	player.teleport(position, yaw, pitch);
+	send_view(view_distance, player, instance, true);
+	player.send_permission_level();
+	Ok(())
+}
+
+/// Make the client make the player again, in the same place. The client reads its own skin only
+/// when it makes the player, so a skin change needs this.
+pub(crate) fn respawn_in_place(ctx: &mut GameContext, player_id: PlayerId) {
+	ctx.unmount_all(player_id.into());
+	// The client closes its screens when it makes the player.
+	ctx.close_menu(player_id);
+	let GameContext {
+		config,
+		players,
+		instances,
+		..
+	} = ctx;
+	let Some(player) = players.get_mut(player_id) else { return };
+	let Some(instance) = instances.get_mut(player.instance) else { return };
+	let (position, yaw, pitch) = (player.position, player.yaw, player.pitch);
+	if let Err(e) = respawn(config.view_distance, player, instance, position, yaw, pitch) {
+		warn!("Cannot respawn {}: {e}", player.name);
+		return;
+	}
+	if let Err(e) = send_spawn_point(player, instance) {
+		warn!("Cannot send the spawn point to {}: {e}", player.name);
+	}
 }
 
 /// Move a player to a position in an instance (the same instance or a different one).
@@ -175,18 +214,11 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 			player.connection.send(Packet::UnloadChunk(UnloadChunkPacket::new(pos.z, pos.x)));
 		}
 	} else {
-		if let Err(e) = send_respawn(player, target) {
+		player.instance = instance_id;
+		if let Err(e) = respawn(config.view_distance, player, target, position, yaw, pitch) {
 			warn!("Cannot move {} to instance {instance_id:?}: {e}", player.name);
 			return;
 		}
-		// The client removes all chunks and entities when it makes the new level, and it makes a
-		// new player with an empty inventory, like vanilla.
-		player.chunks.reset();
-		player.resync_window();
-		GameContext::forget_visible(player);
-		player.instance = instance_id;
-		player.teleport(position, yaw, pitch);
-		send_view(config.view_distance, player, target, true);
 	}
 
 	if let Err(e) = send_spawn_point(player, target) {

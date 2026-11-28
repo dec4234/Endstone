@@ -13,8 +13,6 @@ pub struct ServerConfig {
 	/// The text in the server list.
 	pub motd: String,
 	pub max_players: i32,
-	/// If true, players must have a Mojang account (online mode).
-	pub online_mode: bool,
 	/// Packets larger than this many bytes are compressed. `None` turns compression off.
 	pub compression_threshold: Option<i32>,
 	pub view_distance: i32,
@@ -46,7 +44,6 @@ impl Default for ServerConfig {
 			bind_address: "0.0.0.0:25565".to_string(),
 			motd: "&aAn Endstone server".to_string(),
 			max_players: 20,
-			online_mode: true,
 			compression_threshold: Some(256),
 			view_distance: 10,
 			simulation_distance: 10,

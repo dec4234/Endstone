@@ -1,6 +1,7 @@
 //! The task for one client connection: handshake, status or login, then the PLAY packet loop.
 
 use crate::config::ServerConfig;
+use crate::network::auth::LoginHooks;
 use crate::network::login::{LoginResult, login};
 use crate::network::{ConnectionHandle, ConnectionId, Inbound, Outbound};
 use log::{debug, info};
@@ -27,6 +28,8 @@ pub struct SharedState {
 	/// The UUIDs of all players that passed the login checks and are still connected. The login
 	/// uses it to refuse duplicate logins and to enforce `max_players`.
 	pub sessions: Mutex<HashSet<Uuid>>,
+	/// The login hooks of the plugins. The game loop has the same hooks in `ctx.login`.
+	pub login: LoginHooks,
 }
 
 impl SharedState {
@@ -35,6 +38,7 @@ impl SharedState {
 			config,
 			online_players: AtomicUsize::new(0),
 			sessions: Mutex::new(HashSet::new()),
+			login: LoginHooks::default(),
 		}
 	}
 }
@@ -71,7 +75,7 @@ pub async fn handle_connection(socket: TcpStream, id: ConnectionId, shared: Arc<
 	let (out_tx, out_rx) = mpsc::unbounded_channel();
 	if game_tx
 		.send(Inbound::Joined {
-			handle: ConnectionHandle::new(id, out_tx),
+			handle: ConnectionHandle::new(id, out_tx).with_address(conn.socket_addr),
 			profile,
 		})
 		.is_err()
