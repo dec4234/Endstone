@@ -13,6 +13,7 @@ pub mod block;
 pub mod chunk;
 pub mod dimension;
 pub mod generator;
+pub mod light;
 pub mod loader;
 pub mod map;
 pub mod placement;
@@ -23,15 +24,15 @@ pub mod view;
 use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::SpatialGrid;
 use crate::instance::block::{BlockPos, is_valid_state};
-use crate::instance::chunk::{Chunk, ChunkPos, full_light};
+use crate::instance::chunk::{Chunk, ChunkPos};
 use crate::instance::dimension::{DimensionKey, DimensionType};
 use crate::instance::generator::{ChunkGenerator, VoidGenerator};
+use crate::instance::light::{Engine, LightStore, Lighting, full_bright};
 use crate::instance::loader::ChunkLoader;
 use crate::instance::template::InstanceTemplate;
 use crate::player::Vec3;
 use log::error;
-use sandstone::protocol::game::world::chunk::LightData;
-use sandstone::protocol::packets::{BlockUpdatePacket, ChunkDataUpdateLightPacket, Packet, SectionBlocksUpdatePacket};
+use sandstone::protocol::packets::{BlockUpdatePacket, ChunkDataUpdateLightPacket, Packet, SectionBlocksUpdatePacket, UpdateLightPacket};
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::game_types::{ChunkSectionPosition, SectionBlockEntry};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -121,8 +122,10 @@ pub struct Instance {
 	pending_saves: HashMap<ChunkPos, PendingSave>,
 	next_save: u64,
 	save_lock: Arc<tokio::sync::Mutex<()>>,
-	/// The light of every chunk. TODO(plan milestone 9): light for each chunk.
-	light: LightData,
+	lighting: Lighting,
+	/// The light of the lit chunks (`Lighting::Calculated` only). A chunk becomes lit just before
+	/// its first send.
+	light: LightStore,
 	/// The players and entities in this instance, by chunk. See `entity_grid()`.
 	pub(crate) entity_grid: SpatialGrid,
 	attachments: Attachments,
@@ -154,7 +157,8 @@ impl Instance {
 			pending_saves: HashMap::new(),
 			next_save: 0,
 			save_lock: Arc::new(tokio::sync::Mutex::new(())),
-			light: full_light(&dimension_type),
+			lighting: Lighting::default(),
+			light: LightStore::default(),
 			entity_grid: SpatialGrid::default(),
 			attachments: Attachments::new(),
 		}
@@ -187,6 +191,78 @@ impl Instance {
 		);
 		self.template = Some(template);
 		self
+	}
+
+	/// Set how the instance gets the light of its blocks. The default is
+	/// `Lighting::Calculated`. Set this before players join: the clients get the new light only
+	/// with the chunks that they get after the change.
+	pub fn with_lighting(mut self, lighting: Lighting) -> Self {
+		self.set_lighting(lighting);
+		self
+	}
+
+	/// See `with_lighting`.
+	pub fn set_lighting(&mut self, lighting: Lighting) {
+		self.lighting = lighting;
+		self.light.clear();
+	}
+
+	pub fn lighting(&self) -> Lighting {
+		self.lighting
+	}
+
+	/// The sky light (0 to 15) at a block. `None` if the chunk is not lit (the instance lights a
+	/// chunk just before its first send) or `y` is outside the dimension. With
+	/// `Lighting::FullBright`, this is 15 in a dimension with a sky and 0 in others.
+	pub fn sky_light(&self, pos: BlockPos) -> Option<u8> {
+		self.light_level(true, pos)
+	}
+
+	/// The block light (0 to 15) at a block: the light from torches, lava and other blocks that
+	/// give light. `None` in the same cases as `sky_light`. With `Lighting::FullBright`, this is
+	/// 0 in a dimension with a sky and 15 in others.
+	pub fn block_light(&self, pos: BlockPos) -> Option<u8> {
+		self.light_level(false, pos)
+	}
+
+	fn light_level(&self, sky: bool, pos: BlockPos) -> Option<u8> {
+		let dimension = &self.dimension_type;
+		if pos.y < dimension.min_y || pos.y >= dimension.min_y + dimension.height {
+			return None;
+		}
+		match self.lighting {
+			Lighting::Calculated => self.light.level(sky, pos.x, pos.y, pos.z, dimension.min_y),
+			Lighting::FullBright => self.is_chunk_loaded(ChunkPos::of_block(pos.x, pos.z)).then_some(if sky == dimension.has_skylight {
+				15
+			} else {
+				0
+			}),
+		}
+	}
+
+	/// Update the light for the blocks that changed in lit chunks.
+	pub(crate) fn update_light(&mut self) {
+		let mut changed = Vec::new();
+		for (pos, chunk) in self.chunks.iter_mut().filter(|(_, c)| c.has_light_changes()) {
+			let changes = chunk.take_light_changes();
+			if self.lighting == Lighting::Calculated && self.light.is_lit(*pos) {
+				changed.extend(changes);
+			}
+		}
+		if !changed.is_empty() {
+			Engine::new(&self.chunks, &mut self.light, &self.dimension_type).update(&changed);
+		}
+	}
+
+	/// The Update Light packets of the lit chunks with light changes that the clients do not
+	/// have. This updates the light for the changed blocks first.
+	pub(crate) fn take_light_updates(&mut self) -> Vec<(ChunkPos, Packet)> {
+		self.update_light();
+		self.light
+			.take_updates(&self.dimension_type)
+			.into_iter()
+			.map(|(pos, data)| (pos, Packet::from(UpdateLightPacket::new(VarInt(pos.x), VarInt(pos.z), data))))
+			.collect()
 	}
 
 	/// The template of this instance.
@@ -360,6 +436,7 @@ impl Instance {
 	/// Remove a chunk from memory, and return it. It is not saved (the changes are lost). The
 	/// clients that have the chunk keep it, so use this only for chunks that no player sees.
 	pub fn unload_chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
+		self.light.remove(pos);
 		self.chunks.remove(&pos)
 	}
 
@@ -385,7 +462,26 @@ impl Instance {
 	/// The Chunk Data and Update Light packet of a chunk. This loads the chunk if necessary.
 	pub(crate) fn chunk_packet(&mut self, pos: ChunkPos) -> Packet {
 		let data = self.load_chunk(pos).to_packet_data();
-		Packet::from(ChunkDataUpdateLightPacket::new(pos.x, pos.z, data, self.light.clone()))
+		let light = match self.lighting {
+			Lighting::FullBright => full_bright(&self.dimension_type),
+			Lighting::Calculated => {
+				// The light of the other chunks must be up to date before their light goes into
+				// this chunk.
+				self.update_light();
+				self.light_chunk(pos);
+				self.light.chunk_data(pos, &self.dimension_type).expect("the chunk is lit")
+			}
+		};
+		Packet::from(ChunkDataUpdateLightPacket::new(pos.x, pos.z, data, light))
+	}
+
+	/// Calculate the light of a chunk, if it is not lit. This loads the chunk if necessary.
+	pub(crate) fn light_chunk(&mut self, pos: ChunkPos) {
+		if self.lighting == Lighting::Calculated && !self.light.is_lit(pos) {
+			// Changes before the light are in the new light.
+			self.load_chunk(pos).take_light_changes();
+			Engine::new(&self.chunks, &mut self.light, &self.dimension_type).light_chunk(pos);
+		}
 	}
 
 	/// The block change packets since the last call, for each chunk with changes. One change in
@@ -424,6 +520,7 @@ impl Instance {
 			.collect();
 		let mut to_save = Vec::new();
 		for pos in unload {
+			self.light.remove(pos);
 			let chunk = self.chunks.remove(&pos).expect("the position is from the map");
 			if chunk.needs_save() {
 				to_save.push(self.add_pending(chunk.save_copy()));

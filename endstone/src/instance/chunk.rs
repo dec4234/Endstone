@@ -3,11 +3,11 @@
 
 use crate::instance::block::{is_air, is_fluid, is_valid_state};
 use crate::instance::dimension::DimensionType;
+use sandstone::protocol::game::world::block_state_table::{STATE_LIGHT, STATE_LIGHT_OCCLUSION};
 use sandstone::protocol::game::world::block_states::AIR;
-use sandstone::protocol::game::world::chunk::{ChunkByteData, ChunkData, ChunkSection, LightArray, LightData, PaletteFormatType, PalletedContainer};
+use sandstone::protocol::game::world::chunk::{ChunkByteData, ChunkData, ChunkSection, PaletteFormatType, PalletedContainer};
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::var_types::VarInt;
-use sandstone::util::java::bitset::BitSet;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -226,6 +226,9 @@ pub struct Chunk {
 	/// True if the loader could not read the saved chunk, so the generator made it. The instance
 	/// never saves this chunk, so the saved data stays on disk.
 	save_blocked: bool,
+	/// The blocks (`section << 12 | index`) that changed to a state with other light properties,
+	/// since the light engine read them. Only kept while `track` is true.
+	light_changes: Vec<u32>,
 }
 
 impl Chunk {
@@ -240,6 +243,7 @@ impl Chunk {
 			track: false,
 			needs_save: false,
 			save_blocked: false,
+			light_changes: Vec::new(),
 		}
 	}
 
@@ -285,6 +289,7 @@ impl Chunk {
 			track: false,
 			needs_save: false,
 			save_blocked: false,
+			light_changes: Vec::new(),
 		}
 	}
 
@@ -304,10 +309,14 @@ impl Chunk {
 		for (i, (section, from)) in self.sections.iter_mut().zip(&base.sections).enumerate() {
 			if !section.same_blocks(from) {
 				for index in 0..SECTION_BLOCKS {
-					if section.get(index) != from.get(index) {
+					let (old, new) = (section.get(index), from.get(index));
+					if old != new {
 						changed += 1;
 						if self.track {
 							self.changes[i].push(index as u16);
+							if light_differs(old, new) {
+								self.light_changes.push((i as u32) << 12 | index as u32);
+							}
 						}
 					}
 				}
@@ -342,6 +351,9 @@ impl Chunk {
 		if old != state && self.track {
 			self.changes[section].push(index as u16);
 			self.needs_save = true;
+			if light_differs(old, state) {
+				self.light_changes.push((section as u32) << 12 | index as u32);
+			}
 		}
 		Some(old)
 	}
@@ -409,6 +421,7 @@ impl Chunk {
 			track: false,
 			needs_save: false,
 			save_blocked: false,
+			light_changes: Vec::new(),
 		}
 	}
 
@@ -416,6 +429,23 @@ impl Chunk {
 	/// is generated or loaded.
 	pub(crate) fn start_tracking(&mut self) {
 		self.track = true;
+	}
+
+	/// The world positions of the blocks that changed to a state with other light properties
+	/// since the last call. A block can be in the list more than one time.
+	pub(crate) fn take_light_changes(&mut self) -> Vec<(i32, i32, i32)> {
+		let (bx, bz) = (self.pos.x * 16, self.pos.z * 16);
+		self.light_changes
+			.drain(..)
+			.map(|change| {
+				let (section, index) = ((change >> 12) as i32, (change & 0xFFF) as i32);
+				(bx + (index & 15), self.min_y + section * 16 + (index >> 8), bz + ((index >> 4) & 15))
+			})
+			.collect()
+	}
+
+	pub(crate) fn has_light_changes(&self) -> bool {
+		!self.light_changes.is_empty()
 	}
 
 	pub(crate) fn has_changes(&self) -> bool {
@@ -462,39 +492,10 @@ impl Chunk {
 	}
 }
 
-/// Full sky light in a dimension with a sky, and no light in other dimensions.
-///
-/// TODO(plan milestone 9): calculate light from the blocks.
-pub fn full_light(dimension: &DimensionType) -> LightData {
-	// The light arrays have one more section below and above the world.
-	let count = dimension.section_count() + 2;
-	let mut all = BitSet::new(count);
-	for i in 0..count {
-		all.set_bit(i, true);
-	}
-
-	let (sky_light_mask, empty_light_mask, sky_light) = if dimension.has_skylight {
-		(
-			all.clone(),
-			BitSet::new(count),
-			(0..count)
-				.map(|_| LightArray {
-					data: PrefixedArray::new(vec![0xFF; 2048]),
-				})
-				.collect(),
-		)
-	} else {
-		(BitSet::new(count), all.clone(), Vec::new())
-	};
-
-	LightData {
-		sky_light_mask,
-		block_light_mask: BitSet::new(count),
-		empty_light_mask,
-		empty_block_light_mask: all,
-		sky_light: PrefixedArray::new(sky_light),
-		block_light: PrefixedArray::new(vec![]),
-	}
+/// True if two states have other light properties (emission, dampening or faces), so that a
+/// change between them can change the light.
+fn light_differs(a: i32, b: i32) -> bool {
+	STATE_LIGHT[a as usize] != STATE_LIGHT[b as usize] || STATE_LIGHT_OCCLUSION[a as usize] != STATE_LIGHT_OCCLUSION[b as usize]
 }
 
 #[cfg(test)]

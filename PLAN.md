@@ -162,8 +162,9 @@ Game loop (one thread now; one thread for each instance later)
 | `endstone/src/inventory/menu.rs` | `Menu` (chest 1 to 6 rows, 3x3, hopper; read-only; click and close handlers), `MenuKind`, `MenuClick`. |
 | `endstone/src/inventory/sync.rs` | The slots that the client has (vanilla remote slots), state IDs, full and partial window sync. |
 | `endstone/src/player/store.rs` | `PlayerStore` trait, `SavedPlayer`, `SavedAttachment` and `SavedAttachments` (the attachment types that the store saves). |
-| `endstone/src/instance/mod.rs` | `Instance` (with its `entity_grid`), `InstanceId`, `Instances` (`SlotMap`, `by_name`), `SpawnPoint`, `SavePolicy`. Loaded chunks, `load_chunk` (pending saves first, then the loader, then the generator), `get_block`, `set_block`, block change packets, unload of unused chunks into a save batch. |
-| `endstone/src/instance/chunk.rs` | `ChunkPos`, `Chunk` and `Section` (the block model), changed-block tracking, the save flag, chunk packet data (to and from), full sky light. |
+| `endstone/src/instance/mod.rs` | `Instance` (with its `entity_grid`), `InstanceId`, `Instances` (`SlotMap`, `by_name`), `SpawnPoint`, `SavePolicy`. Loaded chunks, `load_chunk` (pending saves first, then the loader, then the generator), `get_block`, `set_block`, block change packets, unload of unused chunks into a save batch. `with_lighting`, `sky_light`, `block_light`, the light of a chunk before its first send, Update Light packets. |
+| `endstone/src/instance/chunk.rs` | `ChunkPos`, `Chunk` and `Section` (the block model), changed-block tracking (also the changes that can change the light), the save flag, chunk packet data (to and from). |
+| `endstone/src/instance/light.rs` | The light engine: `Lighting` (`Calculated`, `FullBright`), the sky and block light of each lit chunk (`LightStore`), the first light of a chunk (sky columns, emitters, borders with lit neighbors), updates after block changes (remove, then add), the light data of chunk and Update Light packets. |
 | `endstone/src/instance/block.rs` | `BlockPos`, faces, block state lookup (name, properties, `with_property`), item names and `block_for_item`. |
 | `endstone/src/instance/view.rs` | `ChunkView` and `ChunkTracker`: the chunks of each client, and the vanilla chunk send speed (Chunk Batch Received). |
 | `endstone/src/instance/map.rs` | The Endstone map format (`.emap`): a single file with block and biome palettes by name, zlib compressed. `encode`, `decode` (other dimension heights are cut or filled with air). |
@@ -202,6 +203,7 @@ Game loop (one thread now; one thread for each instance later)
 | `testbeds/entities.rs` | Milestone 5 test: a zombie with a behavior (walks in a circle, glows on right-click, critical hit particles on hit), a named armor stand, a chicken on a pig, `/spawn <type>`, `/ride`, `/dismount` (and sneak), `/hide`, `/show`, `/entities`. |
 | `testbeds/menus.rs` | Milestone 6 test: a compass that opens a read-only game selector (a click moves the player to another instance, also one with another dimension type), `/kits` (a read-only menu that gives copies), `/box` (an editable hopper menu that keeps its items for each player), a compass that cannot move or drop. |
 | `testbeds/templates.rs` | Milestone 7 test: builds an arena template, writes and reads `maps/arena.emap` (and pastes `maps/arena.schem` if it is there), 50 instances, `/arena <1-50>`, `/reset`, `/paste <file>`, `/savemap <name>`, `/where`. |
+| `testbeds/lighting.rs` | Milestone 9 test: a closed stone room, a stone roof and a glass roof, `/room`, `/out`, `/torch`, `/light` (the server light at your feet), `/go calc|bright` (the same map with `Lighting::FullBright`). |
 | `testbeds/walker_bot.rs` | A headless offline test client (sandstone): joins, walks in a circle, sneaks and punches, and logs the players that it sees and their movement packets. |
 | `testbeds/status_ping.rs` | Pings a server and prints the status. |
 | `testbeds/network.rs` | Milestone 8 test server: `/info` (address, UUID, skin, transferred), `/send <host> <port>`, `/cookie set|get`, `/lag <ms>`. Port and `--no-transfers` from the arguments. |
@@ -384,6 +386,31 @@ Game loop (one thread now; one thread for each instance later)
   kicked client that still sends can lose the kick message (the server closes with unread data, so
   the OS resets the connection).
 
+- **Milestone 9: Lighting.** Done 2026-11-28. Sandstone has the light data of each block state
+  now: `BlockPhysics.java` reads the light emission, the light dampening, the sky flag and the
+  faces that stop light (16 x 16 cells for each face) from the vanilla classes, and the generator
+  writes `STATE_LIGHT`, `LIGHT_OCCLUSION_SHAPES` and `STATE_LIGHT_OCCLUSION`
+  (`block_physics::light_emission`, `light_dampening`, `propagates_skylight_down`,
+  `light_occlusion`). The engine (`instance::light`) uses the vanilla rules: one level less for each
+  step (`max(1, dampening)`), sky light 15 goes down with no loss through blocks with dampening 0,
+  and two faces that together cover the face stop the light (slabs, stairs). `Lighting::Calculated`
+  is the default; `Lighting::FullBright` calculates nothing (sky light 15, or block light 15 in a
+  dimension with no sky). A chunk gets its light just before its first send; light goes only into
+  lit chunks, and the light at the borders goes across when a neighbor gets its light. Block
+  changes (also `reset`) are collected and processed together at the end of the tick; the changed
+  sections go to the viewers in Update Light packets after the block packets. Unit tests: a dark
+  room lit by a torch and dark again, shadows, glass, leaves, slabs, chunk borders in any order,
+  and 1000 random changes in 40 batches give the same light as a full calculation (overworld and
+  nether). 441 chunks get their light in 17 ms (flat) and 97 ms (caves with torches) in release.
+  Tested with a real 26.3 client (`lighting` testbed): the room had 0 light on the server and on
+  the client (F3); with a torch, both had block light 14 and the room was lit; after F3 + A and
+  after a rejoin, the screenshots were the same (0 changed pixels); after the torch was broken by
+  hand, the server had 0 again; `FullBright` showed the room at full light. No warnings in the
+  client log. Open: two faces that each cover only part of one cell are not combined (the vanilla
+  engine combines the exact shapes); light that a chunk gave to a neighbor stays after the chunk
+  unloads; a chunk that a loader or a template gives has no saved light, so it is calculated each
+  time; `set_lighting` after players joined changes only the chunks that they get later.
+
 ## Milestone 1: Core model (instances, IDs, attachments) (done)
 
 1. Change the package into a Cargo workspace with `endstone` and `endstone-vanilla`. Move
@@ -543,7 +570,7 @@ removes all block changes.
 Done when: the server works behind Velocity, and a test client that sends invalid or too many
 packets is kicked and does not affect other players.
 
-## Milestone 9: Lighting
+## Milestone 9: Lighting (done; see "Done work")
 
 1. Add an optional light engine (sky light and block light) that updates light when blocks
    change.

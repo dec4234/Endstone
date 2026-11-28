@@ -242,14 +242,15 @@ impl GameContext {
 	}
 
 	/// The end of the tick: send the block changes to the players that have the chunks, then
-	/// the block change acknowledgements.
+	/// the light changes, then the block change acknowledgements.
 	pub(crate) fn sync_blocks(&mut self) {
 		for (instance_id, instance) in self.instances.iter_mut() {
-			for (pos, packets) in instance.take_block_changes() {
+			let blocks = instance.take_block_changes();
+			let light = instance.take_light_updates();
+			let packets = blocks.into_iter().flat_map(|(pos, packets)| packets.into_iter().map(move |p| (pos, p)));
+			for (pos, packet) in packets.chain(light) {
 				for player in self.players.values().filter(|p| p.instance == instance_id && p.chunks.has(pos)) {
-					for packet in &packets {
-						player.connection.send(packet.clone());
-					}
+					player.connection.send(packet.clone());
 				}
 			}
 		}
@@ -431,6 +432,26 @@ mod tests {
 		let sent = packets(&mut other_rx);
 		assert_eq!(block_updates(&sent), [(pos, AIR)]);
 		assert_eq!(ack(&sent), None);
+	}
+
+	#[test]
+	fn viewers_get_the_light_after_the_block() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		let pos = BlockPos::new(2, -60, 2);
+		ctx.instances.get_mut(a).unwrap().set_block(pos, default_state("torch").unwrap());
+		ctx.sync_blocks();
+
+		let sent = packets(&mut rx);
+		let update = sent.iter().position(|p| matches!(p, Packet::BlockUpdate(_))).expect("the block");
+		let light = sent
+			.iter()
+			.position(|p| matches!(p, Packet::UpdateLight(p) if p.x_chunk.0 == 0 && p.y_chunk.0 == 0))
+			.expect("the light of the chunk");
+		assert!(update < light, "the client gets the block before its light");
+		assert_eq!(ctx.instances.get(a).unwrap().block_light(pos), Some(14));
+		ctx.sync_blocks();
+		assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::UpdateLight(_))), 0, "the light is sent one time");
 	}
 
 	#[test]

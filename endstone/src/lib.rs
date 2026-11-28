@@ -29,6 +29,7 @@ pub use event::{Cancellable, Event, EventBus, Priority};
 pub use game::GameContext;
 pub use instance::block::BlockPos;
 pub use instance::chunk::{Chunk, ChunkPos};
+pub use instance::light::Lighting;
 pub use instance::loader::{ChunkLoader, MemoryChunkLoader};
 pub use instance::schematic::{PasteOptions, Schematic};
 pub use instance::template::InstanceTemplate;
