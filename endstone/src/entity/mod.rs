@@ -22,7 +22,11 @@
 //!
 //! Pathfinding (`path`) finds a way for an entity through the blocks. A `Navigator` keeps a path
 //! to a goal for an `EntityBehavior`.
+//!
+//! AI (`ai`) gives an entity goals with priorities, like vanilla mobs: `Entity::with_ai` with an
+//! `ai::AiBehavior`.
 
+pub mod ai;
 pub mod damage;
 pub mod meta;
 pub mod path;
@@ -230,6 +234,32 @@ pub enum Animation {
 /// The vanilla time of an arm swing, in ticks.
 pub const SWING_DURATION: i32 = 6;
 
+/// A client-side facing override. Each viewer in range sees the entity face their eyes.
+/// Viewers outside the range see its spawn rotation or the configured snapback rotation.
+#[derive(Debug, Clone, Copy)]
+pub struct PerViewerFacing {
+	pub(crate) range: f64,
+	pub(crate) snapback: Option<(f32, f32)>,
+}
+
+impl PerViewerFacing {
+	/// Use a range in blocks and the entity's spawn rotation as the idle facing.
+	pub fn new(range: f64) -> Self {
+		Self {
+			range: range.max(0.0),
+			snapback: None,
+		}
+	}
+
+	/// Set the idle yaw and pitch in degrees.
+	pub fn with_snapback(mut self, yaw: f32, pitch: f32) -> Self {
+		if yaw.is_finite() && pitch.is_finite() {
+			self.snapback = Some((ai::wrap_degrees(yaw), pitch.clamp(-90.0, 90.0)));
+		}
+		self
+	}
+}
+
 /// The last state that the viewers got (position, look direction).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SentState {
@@ -310,6 +340,12 @@ pub trait EntityBehavior: Send + 'static {
 	/// A player left-clicked (attacked) the entity, and no listener cancelled
 	/// `PlayerAttackEntity`.
 	fn attack(&mut self, _ctx: &mut GameContext, _entity: EntityId, _player: PlayerId) {}
+
+	/// The behavior as `Any`, so that `Entity::behavior_mut` can give the concrete type.
+	/// Implement it as `Some(self)` to allow that. The default is `None`.
+	fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+		None
+	}
 }
 
 pub struct Entity {
@@ -321,6 +357,8 @@ pub struct Entity {
 	yaw: f32,
 	pitch: f32,
 	head_yaw: f32,
+	pub(crate) spawn_rotation: (f32, f32),
+	pub(crate) per_viewer_facing: Option<PerViewerFacing>,
 	velocity: Vec3,
 	on_ground: bool,
 	data: i32,
@@ -368,6 +406,8 @@ impl Entity {
 			yaw: 0.0,
 			pitch: 0.0,
 			head_yaw: 0.0,
+			spawn_rotation: (0.0, 0.0),
+			per_viewer_facing: None,
 			velocity: Vec3::default(),
 			on_ground: false,
 			data: 0,
@@ -455,6 +495,13 @@ impl Entity {
 		self.yaw = yaw;
 		self.pitch = pitch;
 		self.head_yaw = yaw;
+		self
+	}
+
+	/// The NPC should always look at each player independently (client side viewing). When the viewer is out of range,
+	/// it shows the NPC looking at the nearest other player.
+	pub fn with_per_viewer_facing(mut self, facing: PerViewerFacing) -> Self {
+		self.per_viewer_facing = Some(facing);
 		self
 	}
 
@@ -676,6 +723,34 @@ impl Entity {
 	pub fn has_behavior(&self) -> bool {
 		self.behavior.is_some()
 	}
+
+	/// The behavior as its concrete type, if it is a `T` and it implements
+	/// `EntityBehavior::as_any_mut`. `None` while the behavior runs (the game loop takes it out
+	/// of the entity).
+	pub fn behavior_mut<T: EntityBehavior>(&mut self) -> Option<&mut T> {
+		self.behavior.as_mut()?.as_any_mut()?.downcast_mut::<T>()
+	}
+
+	/// Give the entity AI (see `ai::AiBehavior`). An entity with no physics gets the vanilla
+	/// physics of its type, because the move control walks with physics.
+	///
+	/// ```ignore
+	/// let ty = EntityType::from_name("zombie").unwrap();
+	/// let ai = AiBehavior::new(ty).goal(1, MeleeAttack::new(1.0, 3.0)).goal(7, RandomStroll::new(1.0)).target_goal(2, NearestAttackableTarget::players());
+	/// ctx.spawn_entity(instance, Entity::new(ty, position).with_ai(ai));
+	/// ```
+	pub fn with_ai(mut self, ai: ai::AiBehavior) -> Self {
+		if self.physics.is_none() {
+			self.physics = Some(Box::new(Physics::for_type(self.entity_type)));
+		}
+		self.behavior = Some(Box::new(ai));
+		self
+	}
+
+	/// The AI of the entity, if its behavior is an `ai::AiBehavior` (see `behavior_mut`).
+	pub fn ai_mut(&mut self) -> Option<&mut ai::AiBehavior> {
+		self.behavior_mut()
+	}
 }
 
 /// All entities of the server, in all instances.
@@ -732,6 +807,7 @@ impl Entities {
 
 	pub(crate) fn insert(&mut self, mut entity: Entity, instance: InstanceId, network_id: i32) -> EntityId {
 		entity.instance = instance;
+		entity.spawn_rotation = (entity.yaw, entity.pitch);
 		entity.tracked.network_id = network_id;
 		let id = self.map.insert_with_key(|id| {
 			entity.id = id;

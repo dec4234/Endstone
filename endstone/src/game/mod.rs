@@ -6,7 +6,7 @@ pub(crate) mod entity;
 mod inventory;
 pub(crate) mod join;
 pub mod metrics;
-mod path;
+pub(crate) mod path;
 mod physics;
 mod save;
 

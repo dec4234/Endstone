@@ -133,7 +133,7 @@ impl GameContext {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use crate::config::ServerConfig;
 	use crate::entity::path::tests::{at, check, wall, world};
 	use crate::entity::path::{Navigator, NodeKind, PathOptions, PathPoll};
@@ -308,7 +308,7 @@ mod tests {
 	}
 
 	/// A maze of 15 x 15 cells (31 x 31 blocks) with walls of 3 blocks.
-	fn maze(ctx: &mut GameContext, instance: InstanceId) -> Vec<(i32, i32)> {
+	pub(crate) fn maze(ctx: &mut GameContext, instance: InstanceId) -> Vec<(i32, i32)> {
 		const N: i32 = 15;
 		let inst = ctx.instances.get_mut(instance).unwrap();
 		for x in 0..=2 * N {

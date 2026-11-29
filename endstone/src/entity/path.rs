@@ -1129,6 +1129,12 @@ pub fn wants_jump(view: &(impl BlockView + ?Sized), position: Vec3, target: Vec3
 		.is_some_and(|c| c.top > 0.0 && c.flags & NO_JUMP == 0 && position.y < y as f64 + c.top)
 }
 
+/// The floor height of the node at the block `pos`: the Y where an entity with these options can
+/// stand in this block. `None` if it cannot stand there (no floor, no space, or danger).
+pub fn node_floor(view: &(impl BlockView + ?Sized), pos: BlockPos, options: &PathOptions) -> Option<f64> {
+	Grid::new(view, options).node(pos.x, pos.y, pos.z).map(|n| n.floor)
+}
+
 /// Keeps a path from an entity to a goal, for an `EntityBehavior`. Call `tick` each tick: it
 /// gives the next point to walk to, and searches again only when it must (the path cache):
 ///
@@ -1226,6 +1232,22 @@ impl Navigator {
 	/// True if the entity is at the end of a path that reaches the goal.
 	pub fn has_arrived(&self) -> bool {
 		self.path.as_ref().is_some_and(|p| p.reached && self.next >= p.nodes.len())
+	}
+
+	/// True if the navigator has nothing more to do for its goal: no goal, the entity is at the
+	/// end of the path to the goal, or no path was found. A search that runs is not done.
+	pub fn is_done(&self) -> bool {
+		let Some(goal) = self.goal else { return true };
+		if self.failed {
+			return true;
+		}
+		if self.pending.is_some() {
+			return false;
+		}
+		self.path.as_ref().is_some_and(|p| {
+			let (dx, dy, dz) = (goal.x - p.goal.x, goal.y - p.goal.y, goal.z - p.goal.z);
+			self.next >= p.nodes.len() && (dx * dx + dy * dy + dz * dz).sqrt() <= self.repath_distance
+		})
 	}
 
 	/// Update the path for the entity, and return the point to walk to (`None`: stand still).

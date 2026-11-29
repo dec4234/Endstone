@@ -2,8 +2,9 @@
 //! player list (Player Info), the entity packets from clients, and the sync pass at the end of
 //! the tick that shows each player the players and entities near it.
 
-use crate::entity::track::{Placement, SpawnInfo, Updates, spawn_packets, take_updates};
-use crate::entity::{Entity, EntityId, EntityRef, EntityType, Tracked};
+use crate::entity::ai::{distance_sq, eye_height, yaw_of};
+use crate::entity::track::{Placement, SpawnInfo, Updates, push_movement, spawn_packets, take_shared_updates, take_updates};
+use crate::entity::{Entity, EntityId, EntityRef, EntityType, PerViewerFacing, SentState, Tracked};
 use crate::event::{EntityEnterView, EntityLeaveView, Event, PlayerAttackEntity, PlayerInteractEntity, PlayerSwing, PlayerToggleSneak, PlayerToggleSprint};
 use crate::game::GameContext;
 use crate::instance::chunk::ChunkPos;
@@ -56,6 +57,28 @@ fn entity_placement(e: &Entity) -> Placement {
 	}
 }
 
+fn viewer_placement(entity: &Entity, viewer: &Player, facing: PerViewerFacing) -> Placement {
+	let mut placement = entity_placement(entity);
+	let (mut yaw, mut pitch) = facing.snapback.unwrap_or(entity.spawn_rotation);
+	if facing.range > 0.0 && distance_sq(placement.position, viewer.position) <= facing.range * facing.range {
+		let eye = viewer.eye_position();
+		let dx = eye.x - placement.position.x;
+		let dy = eye.y - (placement.position.y + eye_height(entity.entity_type()));
+		let dz = eye.z - placement.position.z;
+		let horizontal = dx.hypot(dz);
+		if horizontal > 1.0e-5 {
+			yaw = yaw_of(dx, dz);
+		}
+		if horizontal > 1.0e-5 || dy.abs() > 1.0e-5 {
+			pitch = -dy.atan2(horizontal).to_degrees() as f32;
+		}
+	}
+	placement.yaw = yaw;
+	placement.pitch = pitch;
+	placement.head_yaw = yaw;
+	placement
+}
+
 /// What the sync pass needs to know about each player and entity, so that it can read them
 /// while it changes the viewers.
 struct Target {
@@ -65,6 +88,7 @@ struct Target {
 	view_distance: i32,
 	vehicle: Option<EntityRef>,
 	has_passengers: bool,
+	per_viewer_sync: Option<bool>,
 }
 
 impl GameContext {
@@ -305,6 +329,7 @@ impl GameContext {
 			let mut entity_ids = Vec::new();
 			let mut infos = Vec::new();
 			for npc in &npcs {
+				viewer.per_viewer_sent.remove(&EntityRef::Entity(*npc));
 				if let Some(network_id) = viewer.visible.remove(&EntityRef::Entity(*npc)) {
 					entity_ids.push(VarInt(network_id));
 				}
@@ -390,6 +415,7 @@ impl GameContext {
 	/// end of the tick, with its current state (for example a player after a respawn).
 	pub(crate) fn hide_from_viewers(&mut self, target: EntityRef) {
 		for (_, viewer) in self.players.iter_mut() {
+			viewer.per_viewer_sent.remove(&target);
 			if let Some(network_id) = viewer.visible.remove(&target) {
 				viewer.connection.send(Packet::RemoveEntities(RemoveEntitiesPacket::new(PrefixedArray::new(vec![VarInt(network_id)]))));
 			}
@@ -399,6 +425,7 @@ impl GameContext {
 	/// The client made a new level (Respawn), so it has no entities now.
 	pub(crate) fn forget_visible(player: &mut Player) {
 		player.visible.clear();
+		player.per_viewer_sent.clear();
 	}
 
 	/// Send the changed player list values (game mode, latency, list name) to all players.
@@ -458,10 +485,10 @@ impl GameContext {
 		Packet::SetPassengers(SetPassengersPacket::new(VarInt(vehicle.network_id), PrefixedArray::new(ids)))
 	}
 
-	fn push_spawn(&self, target: EntityRef, out: &mut Vec<Packet>) {
+	fn push_spawn(&self, target: EntityRef, viewer: &Player, out: &mut Vec<Packet>) -> Option<SentState> {
 		match target {
 			EntityRef::Player(id) => {
-				let Some(p) = self.players.get(id) else { return };
+				let p = self.players.get(id)?;
 				let info = SpawnInfo {
 					uuid: p.uuid,
 					type_id: EntityType::player().id(),
@@ -469,16 +496,19 @@ impl GameContext {
 					velocity: Vec3::default(),
 				};
 				spawn_packets(&p.tracked, &info, &player_placement(p), out);
+				None
 			}
 			EntityRef::Entity(id) => {
-				let Some(e) = self.entities.get(id) else { return };
+				let e = self.entities.get(id)?;
 				let info = SpawnInfo {
 					uuid: e.uuid(),
 					type_id: e.entity_type().id(),
 					data: e.spawn_data(),
 					velocity: e.velocity(),
 				};
-				spawn_packets(&e.tracked, &info, &entity_placement(e), out);
+				let placement = e.per_viewer_facing.map_or_else(|| entity_placement(e), |facing| viewer_placement(e, viewer, facing));
+				spawn_packets(&e.tracked, &info, &placement, out);
+				e.per_viewer_facing.map(|_| placement.sent_state())
 			}
 		}
 	}
@@ -514,15 +544,21 @@ impl GameContext {
 		}
 		for (id, e) in self.entities.iter_mut() {
 			let r = EntityRef::Entity(id);
-			let placement = entity_placement(e);
-			let u = take_updates(&mut e.tracked, &placement, false);
+			let mut target = target_of(&e.tracked, e.instance);
+			let u = if e.per_viewer_facing.is_some() {
+				target.per_viewer_sync = Some(e.tracked.force_sync);
+				take_shared_updates(&mut e.tracked, false, Updates::default())
+			} else {
+				let placement = entity_placement(e);
+				take_updates(&mut e.tracked, &placement, false)
+			};
 			if !u.viewers.is_empty() {
 				updates.insert(r, u);
 			}
 			if std::mem::take(&mut e.tracked.passengers_dirty) {
 				passengers_changed.push(r);
 			}
-			targets.insert(r, target_of(&e.tracked, e.instance));
+			targets.insert(r, target);
 		}
 		for r in passengers_changed {
 			let packet = self.passengers_packet(self.tracked(r).expect("from the maps"));
@@ -579,7 +615,22 @@ impl GameContext {
 					removed_infos.iter().map(|(_, uuid)| *uuid).collect(),
 				))));
 			}
+			let mut per_viewer_sent = Vec::new();
 			for r in viewer.visible.keys().filter(|r| desired.contains(r)) {
+				let target = &targets[r];
+				if let Some(force_sync) = target.per_viewer_sync
+					&& let EntityRef::Entity(id) = *r
+					&& let Some(entity) = self.entities.get(id)
+					&& let Some(facing) = entity.per_viewer_facing
+				{
+					let placement = viewer_placement(entity, viewer, facing);
+					let now = placement.sent_state();
+					let old = viewer.per_viewer_sent.get(r).copied();
+					push_movement(&mut out, target.network_id, &placement, old.unwrap_or(now), now, force_sync || old.is_none());
+					if old != Some(now) {
+						per_viewer_sent.push((*r, now));
+					}
+				}
 				if let Some(u) = updates.get(r) {
 					out.extend(u.viewers.iter().cloned());
 				}
@@ -598,7 +649,9 @@ impl GameContext {
 				}
 				// A bundle, so the client shows the entity with all its data at once.
 				out.push(Packet::BundleDelimiter(BundleDelimiterPacket::new()));
-				self.push_spawn(*r, &mut out);
+				if let Some(sent) = self.push_spawn(*r, viewer, &mut out) {
+					per_viewer_sent.push((*r, sent));
+				}
 				out.push(Packet::BundleDelimiter(BundleDelimiterPacket::new()));
 			}
 			// Passengers: the new vehicles, and the vehicles of the new passengers.
@@ -632,7 +685,9 @@ impl GameContext {
 			}
 			for (r, _) in &removed {
 				viewer.visible.remove(r);
+				viewer.per_viewer_sent.remove(r);
 			}
+			viewer.per_viewer_sent.extend(per_viewer_sent);
 			for (id, _) in &removed_infos {
 				viewer.npc_infos.remove(id);
 			}
@@ -766,6 +821,7 @@ fn target_of(tracked: &Tracked, instance: InstanceId) -> Target {
 		view_distance: tracked.view_distance,
 		vehicle: tracked.vehicle,
 		has_passengers: !tracked.passengers.is_empty(),
+		per_viewer_sync: None,
 	}
 }
 
@@ -1109,6 +1165,55 @@ mod tests {
 		ctx.sync_entities();
 		assert!(matches!(&packets(&mut rx)[..], [Packet::RemoveEntities(_), Packet::PlayerInfoRemove(_)]));
 		assert!(ctx.players.get(a).unwrap().npc_infos.is_empty());
+	}
+
+	#[test]
+	fn npc_facing_is_sent_per_viewer_on_spawn_and_range_changes() {
+		use crate::entity::track::angle;
+
+		let (mut ctx, a, [inst, ..], mut rx_a) = setup(2);
+		ctx.players.get_mut(a).unwrap().position = Vec3::new(6.0, -60.0, 4.0);
+		let (b, mut rx_b) = add_player(&mut ctx, a, 1, Vec3::new(2.0, -60.0, 4.0));
+		let (far, mut rx_far) = add_player(&mut ctx, a, 2, Vec3::new(12.0, -60.0, 4.0));
+		ready(&mut ctx, a, &mut rx_a);
+		ready(&mut ctx, b, &mut rx_b);
+		ready(&mut ctx, far, &mut rx_far);
+		let npc = ctx
+			.spawn_entity(
+				inst,
+				npc(4.0, 4.0, "one")
+					.with_rotation(180.0, 0.0)
+					.with_per_viewer_facing(PerViewerFacing::new(5.0).with_snapback(45.0, 20.0)),
+			)
+			.unwrap();
+		let network_id = ctx.entities.get(npc).unwrap().tracked.network_id;
+
+		ctx.sync_entities();
+		for (rx, yaw, pitch) in [(&mut rx_a, -90.0, 0.0), (&mut rx_b, 90.0, 0.0), (&mut rx_far, 45.0, 20.0)] {
+			let sent = packets(rx);
+			let spawn = sent
+				.iter()
+				.find_map(|p| match p {
+					Packet::SpawnEntity(p) if p.entity_id.0 == network_id => Some(p),
+					_ => None,
+				})
+				.unwrap();
+			assert_eq!((spawn.yaw.angle, spawn.head_yaw.angle, spawn.pitch.angle), (angle(yaw), angle(yaw), angle(pitch)));
+		}
+
+		walk(&mut ctx, a, 12.0, 4.0);
+		ctx.sync_entities();
+		let sent = packets(&mut rx_a);
+		assert!(sent.iter().any(|p| matches!(p, Packet::UpdateEntityRotation(p)
+			if p.entity_id.0 == network_id && p.yaw.angle == angle(45.0) && p.pitch.angle == angle(20.0))));
+		assert!(sent.iter().any(|p| matches!(p, Packet::SetHeadRotation(p)
+			if p.entity_id.0 == network_id && p.head_yaw.angle == angle(45.0))));
+		for rx in [&mut rx_b, &mut rx_far] {
+			assert!(!packets(rx).iter().any(|p| matches!(p, Packet::UpdateEntityRotation(p) if p.entity_id.0 == network_id)));
+		}
+
+		let e = ctx.entities.get(npc).unwrap();
+		assert_eq!((e.yaw(), e.head_yaw(), e.pitch()), (180.0, 180.0, 0.0));
 	}
 
 	#[test]

@@ -43,7 +43,7 @@ pub(crate) struct Placement {
 }
 
 impl Placement {
-	fn sent_state(&self) -> SentState {
+	pub(crate) fn sent_state(&self) -> SentState {
 		SentState {
 			pos: [quantize(self.position.x), quantize(self.position.y), quantize(self.position.z)],
 			yaw: angle(self.yaw),
@@ -107,61 +107,70 @@ pub(crate) struct Updates {
 /// `is_player`: the target is a player, so it gets its own velocity (knockback) too.
 pub(crate) fn take_updates(tracked: &mut Tracked, placement: &Placement, is_player: bool) -> Updates {
 	let mut updates = Updates::default();
-	let id = VarInt(tracked.network_id);
 	let now = placement.sent_state();
 
 	if let Some(old) = tracked.sent.replace(now) {
-		let delta = [now.pos[0] - old.pos[0], now.pos[1] - old.pos[1], now.pos[2] - old.pos[2]];
-		let moved = delta != [0, 0, 0] || now.on_ground != old.on_ground;
-		let rotated = now.yaw != old.yaw || now.pitch != old.pitch;
-		let short = delta.iter().all(|d| i16::try_from(*d).is_ok());
-		let (yaw, pitch) = (
-			Angle {
-				angle: now.yaw,
-			},
-			Angle {
-				angle: now.pitch,
-			},
-		);
-
-		if tracked.force_sync || (moved && !short) {
-			updates.viewers.push(Packet::EntityPositionSync(EntityPositionSyncPacket::new(
-				id,
-				PositionPath::Linear(TripleDouble {
-					x: placement.position.x,
-					y: placement.position.y,
-					z: placement.position.z,
-				}),
-				placement.yaw,
-				placement.pitch,
-				placement.on_ground,
-			)));
-		} else if moved {
-			let delta = EntityPositionDelta {
-				on_ground: now.on_ground,
-				movement: EntityDeltaMovement::Linear {
-					delta_x: delta[0] as i16,
-					delta_y: delta[1] as i16,
-					delta_z: delta[2] as i16,
-				},
-			};
-			updates.viewers.push(if rotated {
-				Packet::UpdateEntityPostitionRotation(UpdateEntityPostitionRotationPacket::new(id, delta, yaw, pitch))
-			} else {
-				Packet::UpdateEntityPosition(UpdateEntityPositionPacket::new(id, delta))
-			});
-		} else if rotated {
-			updates.viewers.push(Packet::UpdateEntityRotation(UpdateEntityRotationPacket::new(id, now.on_ground, yaw, pitch)));
-		}
-		if now.head_yaw != old.head_yaw || tracked.force_sync {
-			updates.viewers.push(Packet::SetHeadRotation(SetHeadRotationPacket::new(
-				id,
-				Angle {
-					angle: now.head_yaw,
-				},
-			)));
-		}
+		push_movement(&mut updates.viewers, tracked.network_id, placement, old, now, tracked.force_sync);
 	}
+	take_shared_updates(tracked, is_player, updates)
+}
+
+pub(crate) fn push_movement(out: &mut Vec<Packet>, network_id: i32, placement: &Placement, old: SentState, now: SentState, force_sync: bool) {
+	let id = VarInt(network_id);
+	let delta = [now.pos[0] - old.pos[0], now.pos[1] - old.pos[1], now.pos[2] - old.pos[2]];
+	let moved = delta != [0, 0, 0] || now.on_ground != old.on_ground;
+	let rotated = now.yaw != old.yaw || now.pitch != old.pitch;
+	let short = delta.iter().all(|d| i16::try_from(*d).is_ok());
+	let (yaw, pitch) = (
+		Angle {
+			angle: now.yaw,
+		},
+		Angle {
+			angle: now.pitch,
+		},
+	);
+
+	if force_sync || (moved && !short) {
+		out.push(Packet::EntityPositionSync(EntityPositionSyncPacket::new(
+			id,
+			PositionPath::Linear(TripleDouble {
+				x: placement.position.x,
+				y: placement.position.y,
+				z: placement.position.z,
+			}),
+			placement.yaw,
+			placement.pitch,
+			placement.on_ground,
+		)));
+	} else if moved {
+		let delta = EntityPositionDelta {
+			on_ground: now.on_ground,
+			movement: EntityDeltaMovement::Linear {
+				delta_x: delta[0] as i16,
+				delta_y: delta[1] as i16,
+				delta_z: delta[2] as i16,
+			},
+		};
+		out.push(if rotated {
+			Packet::UpdateEntityPostitionRotation(UpdateEntityPostitionRotationPacket::new(id, delta, yaw, pitch))
+		} else {
+			Packet::UpdateEntityPosition(UpdateEntityPositionPacket::new(id, delta))
+		});
+	} else if rotated {
+		out.push(Packet::UpdateEntityRotation(UpdateEntityRotationPacket::new(id, now.on_ground, yaw, pitch)));
+	}
+	if now.head_yaw != old.head_yaw || force_sync {
+		out.push(Packet::SetHeadRotation(SetHeadRotationPacket::new(
+			id,
+			Angle {
+				angle: now.head_yaw,
+			},
+		)));
+	}
+}
+
+pub(crate) fn take_shared_updates(tracked: &mut Tracked, is_player: bool, mut updates: Updates) -> Updates {
+	let id = VarInt(tracked.network_id);
 	tracked.force_sync = false;
 
 	if let Some(velocity) = tracked.velocity.take() {

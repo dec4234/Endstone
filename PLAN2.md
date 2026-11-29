@@ -265,6 +265,27 @@ Use the same model as vanilla (goal selector), because it is simple and it works
 6. Sensors: find the nearest player or entity in a range with the spatial grid. Run sensors
    every N ticks, not every tick.
 
+**Done 2026-11-29.** `entity::ai`: `Goal` (`flags`, `can_start`, `can_continue`, `start`,
+`tick`, `stop`, `is_interruptible`, `is_finished`, `sensor_range`), `GoalFlags` (move, look,
+jump, target) and `GoalSelector` (a lower number is a higher priority; a goal takes its flags
+from interruptible goals with a lower priority; `remove`, `clear`, `is_running`, `running`,
+`set_disabled`; a finished goal goes away). `AiBehavior` (`Entity::with_ai`, which adds the
+physics of the type if there is none; `Entity::ai_mut`): `goals` and `targets` selectors and a
+`Mob` (navigator, controls, sensor, a random generator, `movement_speed` from
+`EntityType::movement_speed`, the target). Each tick: the sensor, the target goals, the goals, the
+navigator (it opens doors with `open_doors`), then the controls. A target that died, left or
+went to another instance is cleared; a mob that rides has no move or jump goals. `MoveControl`
+(the vanilla walk input: `speed * speed * 0.216 / friction^3` on the ground, `speed * 0.02` in the
+air, a body turn of at most 90 degrees in each tick, the jump rule of `path::wants_jump`, and
+strafe), `LookControl` (head yaw 10 and pitch 40 degrees in each tick, the head turns back to the
+body after 2 ticks, at most 75 degrees from the body while it walks) and `JumpControl` (0.42, a
+delay of 10 ticks). `Sensor`: the players and the living entities in range from the spatial
+grid each 10 ticks (the first scan in a different tick for each mob), and a line of sight cache
+for one tick (`ai::line_of_sight`, a voxel walk through the collision shapes). `Ai` (what a goal
+gets): `walk_to`, `look_at`, `can_see`, `nearest`, `nearest_player`, the target. Also
+`EntityBehavior::as_any_mut` and `Entity::behavior_mut`, `path::node_floor` and
+`Navigator::is_done`. A zombie walks at 0.1165 blocks in each tick, the same as vanilla.
+
 ### 15.3 Standard goals
 
 Put these in the core, because NPCs and minigames use them:
@@ -277,6 +298,38 @@ Put these in the core, because NPCs and minigames use them:
 - Ranged attack target (needs milestone 14 projectiles).
 - Flee from an entity.
 - Nearest attackable target, hurt-by target.
+
+The `LookAtPlayer` goal keeps the head within 90 degrees of the body on either side.
+Use `LookAtPlayer::always(range).with_body_turn()` to let a stationary NPC turn its body
+while tracking a player behind it. Add `with_snapback(yaw, pitch)` or
+`with_spawn_snapback()` to restore its idle rotation when no player is in range.
+Use `Entity::with_per_viewer_facing(PerViewerFacing::new(range))` to show the NPC
+facing each nearby viewer on their own client. Viewers outside the range see the
+spawn rotation or the rotation configured with `PerViewerFacing::with_snapback`.
+
+**Done 2026-11-29.** `entity::ai::goals`: `LookAtPlayer` (`new`: the vanilla chance and time;
+`always`: a lobby NPC), `RandomLookAround`, `RandomStroll` (`within` an area: the mob never leaves
+it, and a mob outside walks back), `Follow` (start and stop distances, an optional teleport for
+pets), `MoveTo` (`on_arrive`, `on_fail`, a reach and a timeout; then the goal goes away),
+`MeleeAttack` (the vanilla attack reach, one hit in 20 ticks, a `mob_attack` source, an arm swing
+and vanilla knockback 0.4), `RangedAttack` (the vanilla `RangedAttackGoal`: it stops in range
+after it saw the target for 5 ticks; a `shoot` closure makes the projectile, because the vanilla
+projectiles of milestone 14.4 are for players only), `Flee` (from a `TargetFilter`, walk and sprint
+speeds), `NearestAttackableTarget` and `HurtByTarget` (`alerting_others`), with the vanilla rule to
+keep a target (in range, seen in the last 60 ticks). `TargetFilter` (players, types, all living
+entities, a test closure); creative and spectator players are not targets. Tests in
+`entity::ai::tests` (16), with the "done when" test of milestone 15: 200 zombies with AI follow a
+player through a maze, all get to the player, no zombie is ever in a block, and the slowest tick
+is 5.5 ms in release (mean 0.39 ms). `testbeds/ai.rs` (a lobby NPC that looks at the nearest
+player and answers a click, `/zombies`, `/skeletons` with snowballs, `/pet`, `/pen`, `/come`,
+`/mode`, `/heal`, `/ai`, `/clearmobs`) with `SurvivalPlugin` and `PvpPlugin`, and
+`testbeds/pathfinding.rs` now uses `AiBehavior` with a custom goal. Checked with a client
+(Gravel): the NPC head follows the player, the zombies find, hit and kill the player ("was slain
+by Zombie"), the wolf follows, the sheep stay in the pen, `/come` brings the mobs (the sheep in the
+fenced pen fail, correctly), the skeletons keep 10 blocks away and hit with snowballs, and 200 AI
+zombies come out of the maze with a mean tick of 1.1 ms. Note: the vanilla client sends one
+interact for each hand, so a click handler must check the hand. Not done yet: swimming (a float
+goal), door closing, and an event when a mob changes its target.
 
 ### 15.4 Vanilla mobs (in `endstone-vanilla`)
 

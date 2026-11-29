@@ -1,11 +1,11 @@
-//! Manual test for pathfinding (milestone 15.1).
+//! Manual test for pathfinding (milestone 15.1), with the AI controls of milestone 15.2.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin pathfinding`, then in the game (creative mode):
 //! - East of the spawn (x 5 to 35, z 5 to 35) is a maze with walls of 3 blocks. West of the spawn
 //!   (x -6 to -30) is a course: a step of one block, slabs up to a platform, a fall of 3, a strip
 //!   of lava with a bridge, and a wall with an oak door.
 //! - `/mobs [count]`: spawn `count` zombies (200 by default) in the maze. Each zombie has a
-//!   `Navigator` and follows the nearest player. They must go around the walls, never walk through
+//!   custom goal (`Chase`) and follows the nearest player. They must go around the walls, never walk through
 //!   a block, and jump only one block. Watch `/paths`: the tick must stay below 50 ms.
 //! - `/course`: spawn 5 zombies at the start of the course. Stand at the end (x = -30): the
 //!   zombies jump the step, walk up the slabs, use the bridge (not the lava), and open the door.
@@ -17,17 +17,16 @@
 //! - `/clearmobs`: remove all zombies.
 
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
-use endstone::entity::path::{NodeKind, wants_jump};
-use endstone::entity::{Navigator, Physics};
+use endstone::entity::ai::{Ai, AiBehavior, Goal, GoalFlags};
 use endstone::event::{PlayerJoin, PlayerPreJoin};
-use endstone::instance::block::{block_name, property, with_property};
+use endstone::instance::block::with_property;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
 use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, GRASS_BLOCK, LAVA, OAK_DOOR, OAK_PLANKS, OAK_SLAB, STONE, STONE_BRICKS};
-use endstone::{BlockPos, Entity, EntityBehavior, EntityId, EntityType, GameContext, Instance, InstanceId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone::{BlockPos, Entity, EntityId, EntityType, GameContext, Instance, InstanceId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
 
 /// The top of the ground: the first block above the grass.
 const TOP: i32 = -60;
@@ -35,8 +34,6 @@ const TOP: i32 = -60;
 const CELLS: i32 = 15;
 const MAZE_X: i32 = 5;
 const MAZE_Z: i32 = 5;
-/// The walk speed of the zombies, in blocks for each tick.
-const SPEED: f64 = 0.18;
 
 /// Where the zombies go.
 #[derive(Clone, Copy, PartialEq)]
@@ -49,63 +46,43 @@ struct Settings {
 	mode: Mode,
 }
 
-/// Follow the nearest player with a navigator, and walk to the next node with physics. This is
-/// a simple mover for the test: milestone 15.2 adds the move, look and jump controls.
-struct Follower {
-	nav: Navigator,
+/// Walk to the nearest player, or to the stay point. A custom goal: `AiBehavior` runs it, and
+/// the navigator and the move, look and jump controls (milestone 15.2) do the walk.
+struct Chase;
+
+impl Chase {
+	fn goal(ai: &Ai) -> Option<Vec3> {
+		if let Some(Mode::Stay(goal)) = ai.ctx.resources.get::<Settings>().map(|s| s.mode) {
+			return Some(goal);
+		}
+		let (position, instance) = (ai.position(), ai.instance());
+		ai.ctx
+			.players
+			.iter()
+			.filter(|(_, p)| p.instance() == instance)
+			.map(|(_, p)| p.position)
+			.min_by(|a, b| distance_sq(*a, position).total_cmp(&distance_sq(*b, position)))
+	}
 }
 
-impl EntityBehavior for Follower {
-	fn tick(&mut self, ctx: &mut GameContext, entity: EntityId) {
-		let Some(e) = ctx.entities.get(entity) else { return };
-		let (position, instance) = (e.position(), e.instance());
-		let goal = match ctx.resources.get::<Settings>().map(|s| s.mode) {
-			Some(Mode::Stay(goal)) => Some(goal),
-			_ => ctx
-				.players
-				.iter()
-				.filter(|(_, p)| p.instance() == instance)
-				.map(|(_, p)| p.position)
-				.min_by(|a, b| distance_sq(*a, position).total_cmp(&distance_sq(*b, position))),
-		};
-		match goal {
-			Some(goal) => self.nav.set_goal(goal),
-			None => self.nav.stop(),
-		}
-		let target = self.nav.tick(ctx, entity);
-		let next = self.nav.next_node().copied();
-		if let Some(node) = next
-			&& node.kind == NodeKind::Door
-		{
-			open_door(ctx, instance, node.pos, position);
-		}
+impl Goal for Chase {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::MOVE | GoalFlags::LOOK
+	}
 
-		let wants_jump = match (target, ctx.instances.get(instance)) {
-			(Some(t), Some(inst)) => wants_jump(inst, position, t, &self.nav.options),
-			_ => false,
-		};
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		Self::goal(ai).is_some()
+	}
 
-		let Some(e) = ctx.entities.get_mut(entity) else { return };
-		let v = e.velocity();
-		let Some(t) = target else {
-			e.set_velocity(Vec3::new(0.0, v.y, 0.0));
-			return;
-		};
-		let (dx, dz) = (t.x - position.x, t.z - position.z);
-		let d = (dx * dx + dz * dz).sqrt();
-		if d < 1e-3 {
-			return;
+	fn tick(&mut self, ai: &mut Ai) {
+		if let Some(goal) = Self::goal(ai) {
+			ai.walk_to(goal, 1.0);
+			ai.look_at(Vec3::new(goal.x, goal.y + 1.62, goal.z));
 		}
-		let speed = SPEED.min(d);
-		let vy = if e.on_ground() && wants_jump {
-			0.42
-		} else {
-			v.y
-		};
-		e.set_velocity(Vec3::new(dx / d * speed, vy, dz / d * speed));
-		let yaw = (-dx).atan2(dz).to_degrees() as f32;
-		e.set_rotation(yaw, 0.0);
-		e.set_head_yaw(yaw);
+	}
+
+	fn stop(&mut self, ai: &mut Ai) {
+		ai.stop_walking();
 	}
 }
 
@@ -113,34 +90,11 @@ fn distance_sq(a: Vec3, b: Vec3) -> f64 {
 	(a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)
 }
 
-/// Open the two halves of a closed door when the zombie is near it.
-fn open_door(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, position: Vec3) {
-	let center = Vec3::new(pos.x as f64 + 0.5, pos.y as f64, pos.z as f64 + 0.5);
-	if distance_sq(center, position) > 2.5 * 2.5 {
-		return;
-	}
-	let Some(inst) = ctx.instances.get_mut(instance) else { return };
-	for y in [pos.y, pos.y + 1] {
-		let at = BlockPos::new(pos.x, y, pos.z);
-		if let Some(state) = inst.get_block(at)
-			&& block_name(state).is_some_and(|n| n.ends_with("_door"))
-			&& property(state, "open") == Some("false")
-			&& let Some(open) = with_property(state, "open", "true")
-		{
-			inst.set_block(at, open);
-		}
-	}
-}
-
 fn zombie(position: Vec3) -> Entity {
 	let ty = EntityType::from_name("zombie").expect("vanilla type");
-	let physics = Physics::for_type(ty);
-	let mut nav = Navigator::for_type(ty);
-	nav.options.open_doors = true;
-	nav.options.reach = 1.5;
-	Entity::new(ty, position).with_physics(physics).with_behavior(Follower {
-		nav,
-	})
+	let mut ai = AiBehavior::new(ty).with_open_doors(true).goal(1, Chase);
+	ai.mob.navigator.options.reach = 1.5;
+	Entity::new(ty, position).with_ai(ai)
 }
 
 fn set_box(instance: &mut Instance, from: BlockPos, to: BlockPos, state: i32) {

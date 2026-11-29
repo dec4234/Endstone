@@ -7,7 +7,7 @@ pub mod store;
 use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::damage::{CHANGED_HEALTH, Health};
 use crate::entity::meta::{EntityFlag, MetadataValue, Pose, index};
-use crate::entity::{Animation, EntityId, EntityRef, Equipment, PLAYER_VIEW_DISTANCE, Tracked};
+use crate::entity::{Animation, EntityId, EntityRef, Equipment, PLAYER_VIEW_DISTANCE, SentState, Tracked};
 use crate::instance::view::ChunkTracker;
 use crate::instance::{ChunkView, InstanceId};
 use crate::inventory::sync::WindowSync;
@@ -148,6 +148,7 @@ pub struct Player {
 	pub(crate) tracked: Tracked,
 	/// The players and entities that the client has, with their protocol entity IDs.
 	pub(crate) visible: HashMap<EntityRef, i32>,
+	pub(crate) per_viewer_sent: HashMap<EntityRef, SentState>,
 	/// The players and entities that this player must not see.
 	hidden: HashSet<EntityRef>,
 	/// The player list entries of the NPCs (player-type entities) that the client has.
@@ -199,6 +200,7 @@ impl Player {
 			info_changes: 0,
 			tracked,
 			visible: HashMap::new(),
+			per_viewer_sent: HashMap::new(),
 			hidden: HashSet::new(),
 			npc_infos: HashMap::new(),
 			skin_changed: false,

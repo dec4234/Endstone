@@ -76,3 +76,7 @@ path = "pvp.rs"
 [[bin]]
 name = "pathfinding"
 path = "pathfinding.rs"
+
+[[bin]]
+name = "ai"
+path = "ai.rs"
