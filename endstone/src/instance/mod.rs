@@ -132,6 +132,11 @@ pub struct Instance {
 	light: LightStore,
 	/// The players and entities in this instance, by chunk. See `entity_grid()`.
 	pub(crate) entity_grid: SpatialGrid,
+	/// The counter of the chunk stamps (see `block_stamp`).
+	block_stamp: u64,
+	/// The pathfinding budget: the largest number of path nodes that searches on the game
+	/// thread can visit in one tick, for all entities in this instance together.
+	path_budget: usize,
 	attachments: Attachments,
 }
 
@@ -165,6 +170,8 @@ impl Instance {
 			lighting: Lighting::default(),
 			light: LightStore::default(),
 			entity_grid: SpatialGrid::default(),
+			block_stamp: 0,
+			path_budget: crate::entity::path::DEFAULT_PATH_BUDGET,
 			attachments: Attachments::new(),
 		}
 	}
@@ -379,6 +386,36 @@ impl Instance {
 		&self.entity_grid
 	}
 
+	/// A counter that goes up each time a chunk loads, and each tick in which the blocks of a
+	/// chunk change (the sync pass). Compare it with `chunk_stamp` to find the chunks that
+	/// changed after a time.
+	pub fn block_stamp(&self) -> u64 {
+		self.block_stamp
+	}
+
+	/// The `block_stamp` of the last load or block change of a chunk, or `None` if the chunk is
+	/// not loaded. Block changes get a stamp in the sync pass at the end of the tick.
+	pub fn chunk_stamp(&self, pos: ChunkPos) -> Option<u64> {
+		self.chunks.get(&pos).map(|c| c.stamp)
+	}
+
+	/// The pathfinding budget for each tick: the largest number of path nodes that the path
+	/// searches on the game thread visit in one tick, for all entities in this instance. A
+	/// search that needs more continues in the next tick. The default is
+	/// `entity::path::DEFAULT_PATH_BUDGET`.
+	pub fn path_budget(&self) -> usize {
+		self.path_budget
+	}
+
+	pub fn set_path_budget(&mut self, nodes: usize) {
+		self.path_budget = nodes.max(1);
+	}
+
+	pub fn with_path_budget(mut self, nodes: usize) -> Self {
+		self.set_path_budget(nodes);
+		self
+	}
+
 	/// A loaded chunk.
 	pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
 		self.chunks.get(&pos)
@@ -407,6 +444,7 @@ impl Instance {
 			dimension_type,
 			pending_saves,
 			template,
+			block_stamp,
 			..
 		} = self;
 		chunks.entry(pos).or_insert_with(|| {
@@ -440,6 +478,8 @@ impl Instance {
 				chunk.block_save();
 			}
 			chunk.start_tracking();
+			*block_stamp += 1;
+			chunk.stamp = *block_stamp;
 			chunk
 		})
 	}
@@ -500,6 +540,8 @@ impl Instance {
 	pub(crate) fn take_block_changes(&mut self) -> Vec<(ChunkPos, Vec<Packet>)> {
 		let mut out = Vec::new();
 		for (pos, chunk) in self.chunks.iter_mut().filter(|(_, c)| c.has_changes()) {
+			self.block_stamp += 1;
+			chunk.stamp = self.block_stamp;
 			let base_y = chunk.min_y();
 			let mut packets = Vec::new();
 			for (section, blocks) in chunk.take_changes() {

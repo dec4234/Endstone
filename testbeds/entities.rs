@@ -327,7 +327,11 @@ impl Plugin for Entities {
 		ctx.commands.register(literal("tick").executes(|ctx, cmd| {
 			let m = ctx.metrics();
 			let physics = ctx.entities.iter().filter(|(_, e)| e.physics().is_some()).count();
-			let resting = ctx.entities.iter().filter(|(_, e)| e.physics().is_some() && e.on_ground() && e.velocity() == Vec3::default()).count();
+			let resting = ctx
+				.entities
+				.iter()
+				.filter(|(_, e)| e.physics().is_some() && e.on_ground() && e.velocity().x == 0.0 && e.velocity().z == 0.0)
+				.count();
 			let text = format!(
 				"Mean tick {:?}, longest {:?}, TPS {:.1}. {physics} entities with physics, {resting} at rest.",
 				m.mean_tick_time(),

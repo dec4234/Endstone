@@ -228,6 +228,9 @@ pub struct Chunk {
 	/// The blocks (`section << 12 | index`) that changed to a state with other light properties,
 	/// since the light engine read them. Only kept while `track` is true.
 	light_changes: Vec<u32>,
+	/// The block stamp of the instance when the chunk was loaded or last sent its block changes
+	/// (see `Instance::block_stamp`). The path cache uses it to find changed chunks.
+	pub(crate) stamp: u64,
 }
 
 impl Chunk {
@@ -243,6 +246,7 @@ impl Chunk {
 			needs_save: false,
 			save_blocked: false,
 			light_changes: Vec::new(),
+			stamp: 0,
 		}
 	}
 
@@ -289,6 +293,7 @@ impl Chunk {
 			needs_save: false,
 			save_blocked: false,
 			light_changes: Vec::new(),
+			stamp: 0,
 		}
 	}
 
@@ -421,6 +426,7 @@ impl Chunk {
 			needs_save: false,
 			save_blocked: false,
 			light_changes: Vec::new(),
+			stamp: 0,
 		}
 	}
 

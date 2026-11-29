@@ -6,6 +6,7 @@ pub(crate) mod entity;
 mod inventory;
 pub(crate) mod join;
 pub mod metrics;
+mod path;
 mod physics;
 mod save;
 
@@ -14,6 +15,7 @@ use crate::command::{CommandSender, Commands};
 use crate::config::ServerConfig;
 use crate::entity::Entities;
 use crate::entity::damage::DamageTypes;
+use crate::entity::path::Pathfinder;
 use crate::event::{CookieReceived, Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
 use crate::game::metrics::TickMetrics;
 use crate::instance::placement::PlacementRules;
@@ -81,6 +83,8 @@ pub struct GameContext {
 	/// The damage types: the vanilla types and the custom types of the plugins. Add custom types
 	/// in `Plugin::enable`.
 	pub damage_types: DamageTypes,
+	/// The queued path searches. Use `find_path` and `poll_path`.
+	pub paths: Pathfinder,
 	pub tick: u64,
 	/// The tick times and the packet counts. See `metrics`.
 	metrics: TickMetrics,
@@ -110,6 +114,7 @@ impl GameContext {
 			saved_attachments: SavedAttachments::new(),
 			login: LoginHooks::default(),
 			damage_types: DamageTypes::default(),
+			paths: Pathfinder::default(),
 			tick: 0,
 			metrics: TickMetrics::default(),
 			queue: Vec::new(),
@@ -592,7 +597,7 @@ impl Game {
 	}
 
 	/// One tick: keep-alive, the scheduler, `ServerTick`, `InstanceTick` for each instance, then
-	/// the entity behaviors, the entity physics and the removal of dead entities. At the end: the command queue, the commands, the block changes, the
+	/// the path searches, the entity behaviors, the entity physics and the removal of dead entities. At the end: the command queue, the commands, the block changes, the
 	/// chunks and the entities (the sync pass needs the chunks that the clients have).
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
@@ -643,6 +648,7 @@ impl GameContext {
 				});
 			}
 		}
+		ctx.tick_paths();
 		ctx.tick_entities();
 		ctx.tick_physics();
 		ctx.tick_deaths();

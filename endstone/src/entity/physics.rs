@@ -125,6 +125,11 @@ pub struct Physics {
 	pub collides: bool,
 	/// Other entities with physics and players push this entity away when they touch it.
 	pub pushable: bool,
+	/// The order of gravity and move in a tick. True (mobs, the vanilla order for living
+	/// entities): move with the velocity, then subtract the gravity, so that a jump with a
+	/// velocity of 0.42 goes up 1.25 blocks. False (items, falling blocks, projectiles): subtract
+	/// the gravity, then move.
+	pub gravity_after_move: bool,
 	fall_distance: f64,
 	horizontal_collision: bool,
 }
@@ -142,6 +147,7 @@ impl Physics {
 			step_height: 0.6,
 			collides: true,
 			pushable: true,
+			gravity_after_move: true,
 			fall_distance: 0.0,
 			horizontal_collision: false,
 		}
@@ -152,6 +158,7 @@ impl Physics {
 		let (width, height) = entity_type.size();
 		let mut physics = Self::new(width, height);
 		let name = entity_type.name().trim_start_matches("minecraft:");
+		physics.gravity_after_move = entity_type.is_living();
 		match name {
 			"item" | "falling_block" | "tnt" => {
 				physics.gravity = 0.04;
@@ -373,7 +380,9 @@ fn clamp_speed(v: Vec3) -> Vec3 {
 /// (then the entity does not move).
 pub(crate) fn step(instance: &Instance, physics: &mut Physics, position: Vec3, velocity: Vec3, on_ground: bool, boxes: &mut Vec<Aabb>) -> Option<Step> {
 	let mut velocity = velocity;
-	velocity.y -= physics.gravity;
+	if !physics.gravity_after_move {
+		velocity.y -= physics.gravity;
+	}
 	let movement = clamp_speed(velocity);
 	let aabb = physics.bounding_box(position);
 
@@ -422,6 +431,9 @@ pub(crate) fn step(instance: &Instance, physics: &mut Physics, position: Vec3, v
 		} else {
 			1.0
 		};
+	if physics.gravity_after_move {
+		velocity.y -= physics.gravity;
+	}
 	velocity.x *= horizontal;
 	velocity.z *= horizontal;
 	velocity.y *= physics.vertical_drag;
@@ -603,6 +615,29 @@ mod tests {
 		assert!(push.x < 0.0 && push.z == 0.0);
 		let far = Vec3::new(2.0, 0.0, 0.0);
 		assert!(push_between((a, &Aabb::of_entity(a, 0.6, 1.8)), (far, &Aabb::of_entity(far, 0.6, 1.8))).is_none());
+	}
+
+	/// A mob jump (velocity 0.42) goes up more than one block, like vanilla (about 1.25).
+	#[test]
+	fn a_mob_jump_clears_one_block() {
+		use crate::instance::dimension::DimensionType;
+		use crate::instance::generator::{FlatGenerator, FlatLayer};
+		use sandstone::protocol::game::world::block_states::STONE;
+		let dim = DimensionType::OVERWORLD;
+		let mut instance = Instance::new(dim, FlatGenerator::new(&dim, &[FlatLayer::new(STONE, 64)], "minecraft:plains"));
+		instance.load_chunk(ChunkPos::new(0, 0));
+		let mut physics = Physics::for_type(EntityType::from_name("zombie").unwrap());
+		assert!(physics.gravity_after_move);
+		let (mut position, mut velocity, mut on_ground, mut boxes) = (Vec3::new(8.5, 0.0, 8.5), Vec3::new(0.0, 0.42, 0.0), true, Vec::new());
+		let mut peak: f64 = 0.0;
+		for _ in 0..30 {
+			let s = step(&instance, &mut physics, position, velocity, on_ground, &mut boxes).unwrap();
+			(position, velocity, on_ground) = (s.position, s.velocity, s.on_ground);
+			peak = peak.max(position.y);
+		}
+		assert!(peak > 1.2 && peak < 1.3, "{peak}");
+		assert!(on_ground && position.y == 0.0);
+		assert!(!Physics::for_type(EntityType::from_name("item").unwrap()).gravity_after_move);
 	}
 
 	#[test]

@@ -72,3 +72,7 @@ path = "lighting.rs"
 [[bin]]
 name = "pvp"
 path = "pvp.rs"
+
+[[bin]]
+name = "pathfinding"
+path = "pathfinding.rs"

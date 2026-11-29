@@ -19,9 +19,13 @@
 //!
 //! Physics is optional: an entity with a `Physics` component (see `Entity::with_physics`) falls,
 //! stops at blocks, walks up steps and gets pushed. Other entities use no physics time.
+//!
+//! Pathfinding (`path`) finds a way for an entity through the blocks. A `Navigator` keeps a path
+//! to a goal for an `EntityBehavior`.
 
 pub mod damage;
 pub mod meta;
+pub mod path;
 pub mod physics;
 pub(crate) mod track;
 
@@ -34,6 +38,7 @@ use crate::player::{Hand, PlayerId, Vec3};
 use crate::skin::{EntityProfile, Skin, set_skin_property};
 pub use damage::{DamageSource, DamageType, Health};
 use meta::Metadata;
+pub use path::{Navigator, Path, PathNode, PathOptions, PathPoll, PathTicket};
 pub use physics::{Aabb, Physics};
 use sandstone::protocol::game::world::block_state_table::ENTITY_TYPES;
 use sandstone::protocol::packets::Packet;

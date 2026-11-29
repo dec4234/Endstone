@@ -213,6 +213,41 @@ custom mobs). Put the vanilla mob behaviors in `endstone-vanilla`.
 5. Cache paths. Recalculate only when the target moves far or a block on the path changes.
 6. Later: flying and swimming path types.
 
+**Done 2026-11-29.** `entity::path`: a node grid from the sandstone collision shapes (one class
+table for all block states: the shape, its top, and flags for danger, water and doors). A node
+has a floor (a block below with a top of 1 or more, or a low block such as a slab in the node
+block) and space for the bounding box. Moves: walk and step (up to `step_height`), jump (up to
+`jump_height`, 1.125, with head room at the start), fall (up to `max_fall`, 3, through free
+space), diagonals that do not cut corners, and doors (a closed door is a full block, an open
+door is space; with `open_doors`, closed doors that are not iron give `NodeKind::Door`). Lava,
+fire, cactus, magma, sweet berry bushes, wither roses, powder snow and lit campfires are not in
+paths, and water has an added cost. A* with `PathOptions` (`max_nodes`, `max_distance`,
+`reach`); a search that cannot get to the goal gives the path to the nearest node
+(`Path::reached_goal`, and `Path::has_no_way` if it visited all nodes that it could get to).
+`find_path` searches at once on any `BlockView`. `GameContext::find_path`, `poll_path` and
+`cancel_path` queue a search (`ctx.paths`): a long search (`async_distance`, 24 blocks) runs
+with `spawn_blocking` on a `ChunkSnapshot` (copy-on-write chunk copies) and comes back through the
+scheduler; the others run on the game thread in the path budget of their instance
+(`Instance::path_budget`, 20000 nodes for each tick; a search continues in the next tick). The
+path cache: `Instance::block_stamp` and `chunk_stamp` (a chunk gets a new stamp when it loads and
+in the sync pass after a block change); `Path::is_walkable` checks the nodes again only if a chunk
+of the path changed. `Navigator` (for an `EntityBehavior`) keeps a path to a goal and gives the
+next point; it searches again when the goal moves more than `max(1, distance / 8)`, a node of
+the path is not a node now, the entity is stuck for 60 ticks, or it is at the end of a partial
+path (after 200 ticks if there is no way). Milestone 13 fix: mobs now move first and then get the
+gravity, like vanilla living entities (`Physics::gravity_after_move`), so a jump (0.42) goes up
+1.25 blocks; before, it went up only 0.85 blocks, so a mob could not jump one block. Items,
+falling blocks, projectiles and vehicles keep the old order. Tests in `entity::path`,
+`game::path` and `physics` (200 searches in a maze: slowest tick 5.4 ms in release).
+`testbeds/pathfinding.rs` (a maze, a course with a step, slabs, a fall, lava with a bridge and an
+oak door; `/mobs`, `/course`, `/stay`, `/paths`, `/budget`, `/clearmobs`), checked with a client
+(Gravel): 200 zombies come out of the maze to the player with a mean tick of 1 ms, and 5 zombies go
+through the course and open the door. The testbed moves the zombies with a simple mover; the move,
+look and jump controls are 15.2. `path::wants_jump` is the vanilla `MoveControl` jump rule: jump
+only when the next point is higher than the step height and less than 1 block away, or when the
+feet are in a block (not a door or a fence). A mob does not jump when it touches a wall (the stuck
+check repaths). Not done yet: flying and swimming paths (6), and ladders, vines and scaffolding.
+
 ### 15.2 Goals and control
 
 Use the same model as vanilla (goal selector), because it is simple and it works without ECS:
