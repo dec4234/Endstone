@@ -52,6 +52,7 @@ enum Login {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+	simple_logger::SimpleLogger::new().with_level(log::LevelFilter::Info).init()?;
 	let mut args = std::env::args().skip(1);
 	let args = Args {
 		mode: args.next().unwrap_or_else(|| "good".to_string()),

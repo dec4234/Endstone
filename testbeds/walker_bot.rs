@@ -24,6 +24,7 @@ async fn receive(conn: &mut CraftConnection) -> anyhow::Result<Packet> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+	simple_logger::SimpleLogger::new().with_level(log::LevelFilter::Info).init()?;
 	let address = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:25565".to_string());
 	let name = std::env::args().nth(2).unwrap_or_else(|| "Walker".to_string());
 	let (host, port) = address.rsplit_once(':').unwrap_or((&address, "25565"));

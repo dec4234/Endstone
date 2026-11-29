@@ -55,6 +55,9 @@ fn name(ctx: &GameContext, player: PlayerId) -> Result<String, CommandError> {
 }
 
 fn teleport_to_position(ctx: &mut GameContext, cmd: &CommandContext, target: PlayerId) -> CommandResult {
+	if crate::pvp::combat_tagged(ctx, target) {
+		return Err("That player is in combat".into());
+	}
 	let position = cmd.args.position("location").expect("checked by the parse");
 	let instance = ctx.players.get(target).ok_or("The player is not online")?.instance();
 	ctx.transfer(target, instance, position);
@@ -68,6 +71,9 @@ fn teleport_to_player(ctx: &mut GameContext, cmd: &CommandContext, target: Playe
 }
 
 fn teleport(ctx: &mut GameContext, cmd: &CommandContext, target: PlayerId, to: PlayerId) -> CommandResult {
+	if crate::pvp::combat_tagged(ctx, target) {
+		return Err("That player is in combat".into());
+	}
 	let destination = ctx.players.get(to).ok_or("The player is not online")?;
 	let (instance, position, yaw, pitch) = (destination.instance(), destination.position, destination.yaw, destination.pitch);
 	ctx.transfer_with_rotation(target, instance, position, yaw, pitch);

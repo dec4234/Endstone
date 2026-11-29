@@ -68,3 +68,7 @@ path = "bad_client.rs"
 [[bin]]
 name = "lighting"
 path = "lighting.rs"
+
+[[bin]]
+name = "pvp"
+path = "pvp.rs"
