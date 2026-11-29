@@ -30,7 +30,7 @@ use std::f64::consts::TAU;
 
 /// Find a point where the mob can stand, near the block column `(x, z)`: the nearest floor to
 /// `y` within `vertical` blocks up or down.
-fn standable(ai: &Ai, x: i32, y: i32, z: i32, vertical: i32) -> Option<Vec3> {
+pub fn standable(ai: &Ai, x: i32, y: i32, z: i32, vertical: i32) -> Option<Vec3> {
 	let inst = ai.ctx.instances.get(ai.instance())?;
 	let options = &ai.mob.navigator.options;
 	(0..=vertical.max(0)).flat_map(|d| [d, -d]).take(2 * vertical.max(0) as usize + 1).find_map(|dy| {

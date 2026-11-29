@@ -128,6 +128,11 @@ fn class_of(state: i32) -> BlockClass {
 pub trait BlockView {
 	fn view_chunk(&self, pos: ChunkPos) -> Option<&Chunk>;
 
+	/// Sky light at a block, when available to this view.
+	fn view_sky_light(&self, _pos: BlockPos) -> Option<u8> {
+		None
+	}
+
 	/// The `Instance::block_stamp` of the blocks in the view. A path keeps it, to find later
 	/// block changes.
 	fn view_stamp(&self) -> u64 {
@@ -138,6 +143,10 @@ pub trait BlockView {
 impl BlockView for Instance {
 	fn view_chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
 		self.chunk(pos)
+	}
+
+	fn view_sky_light(&self, pos: BlockPos) -> Option<u8> {
+		self.sky_light(pos)
 	}
 
 	fn view_stamp(&self) -> u64 {
@@ -255,6 +264,9 @@ pub struct PathOptions {
 	pub diagonal: bool,
 	/// The added cost of a node in water. Higher values keep the entity out of water.
 	pub water_cost: f64,
+	/// When set, keep paths out of direct sunlight at this height above the feet.
+	/// These searches use the live light map and run within the instance's path budget.
+	pub shade_eye_height: Option<f64>,
 	/// A queued search (`GameContext::find_path`) with a distance from the start to the goal of
 	/// at least this value runs off the game thread. `None`: always on the game thread.
 	pub async_distance: Option<f64>,
@@ -275,8 +287,16 @@ impl PathOptions {
 			open_doors: false,
 			diagonal: true,
 			water_cost: 4.0,
+			shade_eye_height: None,
 			async_distance: Some(24.0),
 		}
+	}
+
+	pub(crate) fn permits_light_at(&self, view: &(impl BlockView + ?Sized), feet: Vec3) -> bool {
+		self.shade_eye_height.is_none_or(|height| {
+			let eye = BlockPos::new(feet.x.floor() as i32, (feet.y + height).floor() as i32, feet.z.floor() as i32);
+			view.view_sky_light(eye).is_some_and(|light| light < 15)
+		})
 	}
 
 	/// The options for an entity with this physics: its bounding box and its step height.
@@ -935,7 +955,9 @@ impl Search {
 
 			let mut straight = [None; 4];
 			for (i, (dx, dz)) in CARDINALS.into_iter().enumerate() {
-				if let Some((pos, info, kind)) = self.neighbor(&grid, &record, record.pos.x + dx, record.pos.z + dz) {
+				if let Some((pos, info, kind)) = self.neighbor(&grid, &record, record.pos.x + dx, record.pos.z + dz)
+					&& options.permits_light_at(view, Vec3::new(pos.x as f64 + 0.5, info.floor, pos.z as f64 + 0.5))
+				{
 					straight[i] = Some((pos, info, kind));
 					self.add_neighbor(index, pos, info, kind, 1.0);
 				}
@@ -955,6 +977,7 @@ impl Search {
 					if let Some(info) = self.node(&grid, x, record.pos.y, z)
 						&& !info.door
 						&& (info.floor - record.floor).abs() <= options.step_height + EPSILON
+						&& options.permits_light_at(view, Vec3::new(x as f64 + 0.5, info.floor, z as f64 + 0.5))
 					{
 						self.add_neighbor(index, BlockPos::new(x, record.pos.y, z), info, NodeKind::Walk, std::f64::consts::SQRT_2);
 					}
@@ -1124,9 +1147,7 @@ pub fn wants_jump(view: &(impl BlockView + ?Sized), position: Vec3, target: Vec3
 		return true;
 	}
 	let (x, y, z) = (position.x.floor() as i32, position.y.floor() as i32, position.z.floor() as i32);
-	Reader::new(view)
-		.class(x, y, z)
-		.is_some_and(|c| c.top > 0.0 && c.flags & NO_JUMP == 0 && position.y < y as f64 + c.top)
+	Reader::new(view).class(x, y, z).is_some_and(|c| c.top > 0.0 && c.flags & NO_JUMP == 0 && position.y < y as f64 + c.top)
 }
 
 /// The floor height of the node at the block `pos`: the Y where an entity with these options can
@@ -1190,6 +1211,20 @@ impl Navigator {
 	/// Walk to a goal. A small change of the goal keeps the path (see the type documentation).
 	pub fn set_goal(&mut self, goal: Vec3) {
 		self.goal = goal.is_finite().then_some(goal);
+	}
+
+	/// Change the sunlight restriction and refresh the route to the current goal.
+	pub fn set_shade_eye_height(&mut self, ctx: &mut GameContext, height: Option<f64>) {
+		if self.options.shade_eye_height == height {
+			return;
+		}
+		self.options.shade_eye_height = height;
+		if let Some((ticket, _)) = self.pending.take() {
+			ctx.cancel_path(ticket);
+		}
+		self.path = None;
+		self.last_search = None;
+		self.failed = false;
 	}
 
 	/// Stop: no goal and no path.
@@ -1283,6 +1318,11 @@ impl Navigator {
 			must_search = true;
 		}
 		self.advance(position, now);
+		// Light can change independently of collision and while a search is pending.
+		if self.next_node().is_some_and(|node| !self.options.permits_light_at(inst, node.position())) {
+			self.path = None;
+			must_search = true;
+		}
 
 		let since_search = self.last_search.map_or(u64::MAX, |t| now.saturating_sub(t));
 		let wants_search = match &self.path {
@@ -1398,6 +1438,29 @@ pub(crate) mod tests {
 		assert_eq!(path.end().pos, BlockPos::new(10, 0, 0));
 		assert!(path.nodes()[1..].iter().all(|n| n.kind == NodeKind::Walk && n.floor == 0.0));
 		check(&instance, &path);
+	}
+
+	#[test]
+	fn a_shade_restricted_path_routes_around_a_sunlit_gap() {
+		let mut instance = world();
+		for x in 1..=7 {
+			for z in 1..=3 {
+				if (x, z) != (4, 1) {
+					instance.set_block(BlockPos::new(x, 3, z), STONE);
+				}
+			}
+		}
+		instance.light_chunk(ChunkPos::new(0, 0));
+		let start = at(1, 1);
+		let goal = at(7, 1);
+		let mut options = options();
+		let direct = find_path(&instance, start, goal, &options).unwrap();
+		assert!(direct.nodes().iter().any(|node| node.pos == BlockPos::new(4, 0, 1)));
+
+		options.shade_eye_height = Some(1.65);
+		let shaded = find_path(&instance, start, goal, &options).unwrap();
+		assert!(shaded.reached_goal());
+		assert!(shaded.nodes().iter().all(|node| options.permits_light_at(&instance, node.position())));
 	}
 
 	#[test]

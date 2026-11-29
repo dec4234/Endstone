@@ -337,6 +337,33 @@ Add the vanilla goal sets for the common mobs, one at a time: zombie, skeleton, 
 cow, pig, sheep, chicken. Then natural spawning rules (light level, biome, mob cap). Each mob is a
 small task when 15.1 to 15.3 are done.
 
+**Done 2026-11-29.** `endstone-vanilla::mobs`: `MobKind` (the 8 mobs, `MobCategory`), `create`,
+`create_baby` and `spawn` (the vanilla goals, physics, metadata and a `MobState` attachment: age,
+love, wool, eggs, the creeper fuse, `persistent`). Goals in `mobs::goals`: `MobTick` (no flags:
+baby age and growth, love hearts (status 18), raised arms with a target, the burn in the sun,
+chicken eggs and slow fall, the spider climb, the creeper fuse), `Float`, `Panic`, `Tempt`,
+`Breed`, `FollowParent`, `EatGrass` (grass to dirt, status 10, the wool grows), `Swell`,
+`ChaseTarget`, `LeapAtTarget`, `MobMelee` (difficulty damage against players), `SpiderAttack`,
+`WhenDark` (the spider targets), `FleeSun` and `BowAttack` (vanilla aim and inaccuracy, 40 ticks,
+20 in hard). Interactions: food (love mode, babies grow faster), shears, milk, flint and steel.
+`explosion::explode` (the vanilla rays and blast resistance from a name table, the vanilla entity
+damage with the seen part, knockback, the Explosion packet). `MobsPlugin` and `MobRules`
+(`mob_griefing`, `sky_darkness`, `drops`, `natural_spawning`, mob caps 70 and 10): the vanilla
+loot (cooked meat when on fire, nothing from babies), and `mobs::spawning` (each tick for monsters,
+each 400 ticks for creatures; chunks in 8 of a player; cap times chunks / 289; 3 groups of up to 4;
+24 to 128 blocks from players; a full floor and free feet and head; the vanilla monster light test
+and grass with light more than 8 for creatures; biome lists; despawn of far monsters; peaceful
+removes monsters). Core: `Instance::biome`, `Chunk::biome`, `generator::biome_name`,
+`Entity::send_status`, `EntityRef::as_player` and `as_entity`, and `ai::goals::standable` is
+public. PvP: a projectile owner can be an entity (`projectile::shoot_arrow`), and projectiles hit
+a box 0.3 larger (vanilla). Tests in `mobs::tests` (22). `testbeds/mobs.rs` (`/zombie` and the
+other kinds, `/kit`, `/babies`, `/night`, `/day`, `/spawning`, `/difficulty`, `/count`), checked
+with a client (Gravel): all 8 mobs and the babies show with no disconnect, sheep colors, eaten
+grass, undead burn in the sun, and monsters spawn in the dark shelter. Not done yet: a day and
+night cycle (the sky darkness is a rule), other mobs and biome mobs (husk, stray, slime,
+enderman, witch), block drops from explosions, experience, zombie door breaking and villager
+conversion, the charged creeper (lightning), mob armor and items, and saving mobs.
+
 ### 15.5 Fake player NPCs
 
 Add a `PlayerNpc` helper: a player entity with a custom skin (texture and signature), a name tag,

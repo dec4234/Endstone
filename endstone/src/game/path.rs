@@ -88,7 +88,8 @@ impl GameContext {
 				continue;
 			};
 
-			let long = search.options().async_distance.is_some_and(|d| search.distance() >= d);
+			let options = search.options();
+			let long = options.shade_eye_height.is_none() && options.async_distance.is_some_and(|d| search.distance() >= d);
 			if can_spawn && long && search.visited() == 0 && self.paths.running < self.paths.max_async {
 				let (min, max) = search.chunk_area();
 				let snapshot = ChunkSnapshot::new(instance, min, max);

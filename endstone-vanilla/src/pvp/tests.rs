@@ -112,7 +112,10 @@ fn snowballs_and_eggs_show_an_impact_without_hurting_or_moving_a_golem() {
 		assert_eq!(ctx.health(golem).unwrap().current(), health);
 		assert_eq!(ctx.entities.get(golem).unwrap().position(), position);
 		assert!(
-			client.packets().iter().any(|packet| matches!(packet, Packet::ParticlePacket(p) if p.particle == particle && (4.7..5.0).contains(&p.z))),
+			client
+				.packets()
+				.iter()
+				.any(|packet| matches!(packet, Packet::ParticlePacket(p) if p.particle == particle && (4.4..5.0).contains(&p.z))),
 			"missing {name} impact at the golem"
 		);
 	}

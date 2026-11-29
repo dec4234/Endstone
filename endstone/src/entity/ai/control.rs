@@ -93,7 +93,7 @@ impl MoveControl {
 		}
 		let (position, mut yaw, on_ground, instance) = (e.position(), e.yaw(), e.on_ground(), e.instance());
 		let Some(inst) = ctx.instances.get(instance) else { return };
-		let (forward, right, speed) = match operation {
+		let (forward, right, speed, should_jump) = match operation {
 			MoveOperation::Wait => return,
 			MoveOperation::MoveTo {
 				target,
@@ -106,11 +106,8 @@ impl MoveControl {
 				if dx * dx + dz * dz > 2.5e-7 {
 					yaw = rotate_towards(yaw, yaw_of(dx, dz), self.max_turn);
 				}
-				if wants_jump(inst, position, target, options) {
-					jump.jump();
-				}
 				let speed = speed * movement_speed;
-				(speed, 0.0, speed)
+				(speed, 0.0, speed, options.permits_light_at(inst, target) && wants_jump(inst, position, target, options))
 			}
 			MoveOperation::Strafe {
 				forward,
@@ -119,7 +116,7 @@ impl MoveControl {
 			} => {
 				let speed = speed * movement_speed;
 				let k = speed / (forward * forward + right * right).sqrt().max(1.0);
-				(forward * k, right * k, speed)
+				(forward * k, right * k, speed, false)
 			}
 		};
 		// The vanilla `travel` input: the input vector (normalized if longer than 1) times the
@@ -131,16 +128,25 @@ impl MoveControl {
 			0.02
 		};
 		let length_sq = forward * forward + right * right;
-		if length_sq < 1.0e-7 {
-			return;
-		}
 		let scale = accel / length_sq.sqrt().max(1.0);
 		let (x, z) = (right * scale, forward * scale);
 		let (sin, cos) = (yaw as f64).to_radians().sin_cos();
+		let v = e.velocity();
+		let next_velocity = Vec3::new(v.x + x * cos - z * sin, v.y, v.z + z * cos + x * sin);
+		// Direct move input and turns between waypoints can aim outside the shaded route.
+		let next = Vec3::new(position.x + next_velocity.x, position.y, position.z + next_velocity.z);
+		if !options.permits_light_at(inst, next) {
+			return;
+		}
+		if should_jump {
+			jump.jump();
+		}
+		if length_sq < 1.0e-7 {
+			return;
+		}
 		self.input = (forward, right);
 		let e = ctx.entities.get_mut(entity).expect("checked");
-		let v = e.velocity();
-		e.set_velocity_silent(Vec3::new(v.x + x * cos - z * sin, v.y, v.z + z * cos + x * sin));
+		e.set_velocity_silent(next_velocity);
 		let pitch = e.pitch();
 		e.set_rotation(yaw, pitch);
 	}
@@ -260,8 +266,7 @@ impl LookControl {
 					let target = yaw_of(dx, dz);
 					if self.yaw_mode != LookYaw::Free {
 						let limit = limit.unwrap_or(90.0);
-						let turn_body = self.yaw_mode == LookYaw::TurnBody && !moving
-							&& (self.turning_body || wrap_degrees(target - body).abs() > limit);
+						let turn_body = self.yaw_mode == LookYaw::TurnBody && !moving && (self.turning_body || wrap_degrees(target - body).abs() > limit);
 						(body, head) = turn_head_and_body(body, head, target, turn_body, limit, self.yaw_speed);
 						self.turning_body = turn_body && wrap_degrees(target - body) != 0.0;
 					} else {

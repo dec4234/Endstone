@@ -67,6 +67,24 @@ pub enum EntityRef {
 	Entity(EntityId),
 }
 
+impl EntityRef {
+	/// The player, if this is a player.
+	pub fn as_player(self) -> Option<PlayerId> {
+		match self {
+			EntityRef::Player(id) => Some(id),
+			EntityRef::Entity(_) => None,
+		}
+	}
+
+	/// The entity, if this is an entity (not a player).
+	pub fn as_entity(self) -> Option<EntityId> {
+		match self {
+			EntityRef::Entity(id) => Some(id),
+			EntityRef::Player(_) => None,
+		}
+	}
+}
+
 impl From<PlayerId> for EntityRef {
 	fn from(id: PlayerId) -> Self {
 		EntityRef::Player(id)
@@ -688,6 +706,13 @@ impl Entity {
 	/// Play an animation for the viewers.
 	pub fn play_animation(&mut self, animation: Animation) {
 		self.tracked.animations.push(animation);
+	}
+
+	/// Send an entity event (the "entity status", for example 18 for the hearts of an animal in
+	/// love) to the viewers. The meaning of each status depends on the entity type.
+	pub fn send_status(&mut self, status: sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum) {
+		let packet = Packet::EntityEvent(sandstone::protocol::packets::EntityEventPacket::new(self.tracked.network_id, status));
+		self.tracked.events.push(packet);
 	}
 
 	/// Swing an arm for the viewers.

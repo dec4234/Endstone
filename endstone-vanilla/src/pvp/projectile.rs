@@ -22,7 +22,7 @@ enum Kind {
 }
 
 struct Flight {
-	owner: PlayerId,
+	owner: EntityRef,
 	kind: Kind,
 	damage: f32,
 	expires: u64,
@@ -33,10 +33,44 @@ struct Flight {
 struct Flights(Vec<EntityId>);
 
 pub(super) fn listen(ctx: &mut GameContext) {
-	ctx.resources.insert(Flights::default());
+	start_flights(ctx);
 	ctx.events.listen::<ItemUse>().priority(Priority::MONITOR).ignore_cancelled().handle(use_item);
 	ctx.events.on(release);
-	ctx.events.on(|ctx, _: &mut ServerTick| tick(ctx));
+}
+
+/// Start the projectile step in each tick, once (`PvpPlugin` and `MobsPlugin` both use it).
+pub(crate) fn start_flights(ctx: &mut GameContext) {
+	if ctx.resources.get::<Flights>().is_none() {
+		ctx.resources.insert(Flights::default());
+		ctx.events.on(|ctx, _: &mut ServerTick| tick(ctx));
+	}
+}
+
+/// Shoot an arrow from a mob (for example a skeleton): an arrow entity at `from` with the
+/// velocity `velocity`. On a hit, the damage is `damage` times the speed (rounded up), like a
+/// player arrow. The arrow moves only while `PvpPlugin` or `MobsPlugin` is enabled.
+pub fn shoot_arrow(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity: Vec3, damage: f32) -> Option<EntityId> {
+	let instance = ctx.entities.get(owner)?.instance();
+	let ty = EntityType::from_name("arrow")?;
+	let horizontal = velocity.x.hypot(velocity.z);
+	let yaw = (velocity.z.atan2(velocity.x).to_degrees() - 90.0) as f32;
+	let pitch = -(velocity.y.atan2(horizontal).to_degrees() as f32);
+	let network_id = ctx.entities.get(owner)?.network_id();
+	let mut entity = Entity::new(ty, from)
+		.with_rotation(yaw, pitch)
+		.with_data(network_id)
+		.with_physics(Physics::for_type(ty).with_pushable(false).with_step_height(0.0));
+	entity.set_velocity(velocity);
+	let id = ctx.spawn_entity(instance, entity)?;
+	ctx.entities.get_mut(id)?.attach(Flight {
+		owner: owner.into(),
+		kind: Kind::Arrow,
+		damage,
+		expires: ctx.tick.saturating_add(1200),
+		item: ItemStack::of("arrow")?,
+	});
+	ctx.resources.get_or_insert_with(Flights::default).0.push(id);
+	Some(id)
 }
 
 fn ammo(ctx: &GameContext, id: PlayerId) -> Option<(usize, ItemStack)> {
@@ -189,7 +223,7 @@ fn launch(ctx: &mut GameContext, owner: PlayerId, kind: Kind, item: ItemStack, s
 	entity.set_velocity(velocity);
 	let Some(id) = ctx.spawn_entity(instance, entity) else { return false };
 	ctx.entities.get_mut(id).unwrap().attach(Flight {
-		owner,
+		owner: owner.into(),
 		kind,
 		damage,
 		expires: ctx.tick.saturating_add(1200),
@@ -297,11 +331,26 @@ fn tick(ctx: &mut GameContext) {
 
 fn impact_particles(ctx: &GameContext, instance: InstanceId, impact: Vec3, particle: Particle) {
 	let packet = Packet::ParticlePacket(ParticlePacketPacket::new(
-		particle, false, false, impact.x, impact.y, impact.z, 0.0, 0.0, 0.0, 0.08, 0.08, 0.08, VarInt(8), ParticleRandomizationType::Default,
+		particle,
+		false,
+		false,
+		impact.x,
+		impact.y,
+		impact.z,
+		0.0,
+		0.0,
+		0.0,
+		0.08,
+		0.08,
+		0.08,
+		VarInt(8),
+		ParticleRandomizationType::Default,
 	));
-	for p in ctx.players.in_instance(instance).filter(|p| {
-		(p.position.x - impact.x).powi(2) + (p.position.y - impact.y).powi(2) + (p.position.z - impact.z).powi(2) <= 32.0_f64.powi(2)
-	}) {
+	for p in ctx
+		.players
+		.in_instance(instance)
+		.filter(|p| (p.position.x - impact.x).powi(2) + (p.position.y - impact.y).powi(2) + (p.position.z - impact.z).powi(2) <= 32.0_f64.powi(2))
+	{
 		p.connection.send(packet.clone());
 	}
 }
@@ -310,7 +359,7 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 	let Some(e) = ctx.entities.get(id) else { return false };
 	let Some(flight) = e.get::<Flight>() else { return false };
 	let (from, instance, owner, kind) = (e.position(), e.instance(), flight.owner, flight.kind);
-	if ctx.tick >= flight.expires || ctx.players.get(owner).is_none_or(|p| p.instance() != instance) {
+	if ctx.tick >= flight.expires || ctx.position_of(owner).is_none_or(|(i, _)| i != instance) {
 		ctx.remove_entity(id);
 		return false;
 	}
@@ -318,9 +367,12 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 	delta.y -= e.physics().map_or(0.0, |p| p.gravity);
 	let block = block_hit(ctx, instance, from, delta);
 	let target = targets(ctx, instance)
-		.filter(|&target| target != owner.into())
+		.filter(|&target| target != owner)
 		.filter_map(|target| {
-			let time = ray(from, delta, bounds(ctx, target)?)?;
+			// Vanilla: a projectile hits a box that is larger by 0.3 on each side.
+			let b = bounds(ctx, target)?;
+			let b = Aabb::new(Vec3::new(b.min.x - 0.3, b.min.y - 0.3, b.min.z - 0.3), Vec3::new(b.max.x + 0.3, b.max.y + 0.3, b.max.z + 0.3));
+			let time = ray(from, delta, b)?;
 			(block.is_none_or(|block| time < block)).then_some((time, target))
 		})
 		.min_by(|a, b| a.0.total_cmp(&b.0));
@@ -331,8 +383,9 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 	let item = flight.item.clone();
 	let damage = flight.damage;
 	match kind {
-		Kind::Pearl if super::combat_tagged(ctx, owner) => {}
+		Kind::Pearl if owner.as_player().is_none_or(|owner| super::combat_tagged(ctx, owner)) => {}
 		Kind::Pearl => {
+			let owner = owner.as_player().expect("checked above");
 			if let Some(p) = ctx.players.get_mut(owner).filter(|p| !p.is_dead()) {
 				p.teleport(impact, p.yaw, p.pitch);
 				p.set_fall_distance(0.0);
@@ -346,9 +399,9 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 				} else {
 					(DamageType::TRIDENT, damage)
 				};
-				ctx.damage(victim, amount, DamageSource::indirect(ty, id, Some(owner.into())).with_position(from));
+				ctx.damage(victim, amount, DamageSource::indirect(ty, id, Some(owner)).with_position(from));
 			}
-			if kind == Kind::Trident && ctx.players.get(owner).is_some_and(|p| p.game_mode != GameMode::Creative) {
+			if kind == Kind::Trident && owner.as_player().and_then(|owner| ctx.players.get(owner)).is_some_and(|p| p.game_mode != GameMode::Creative) {
 				crate::death::spawn_item(ctx, instance, impact, item, Vec3::default());
 			}
 		}
@@ -357,7 +410,7 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 			if let Some((_, EntityRef::Entity(victim))) = target
 				&& ctx.entities.get(victim).is_some_and(|e| e.entity_type().name() == "minecraft:blaze")
 			{
-				ctx.damage(victim, 3.0, DamageSource::indirect(DamageType::THROWN, id, Some(owner.into())).with_position(from));
+				ctx.damage(victim, 3.0, DamageSource::indirect(DamageType::THROWN, id, Some(owner)).with_position(from));
 			}
 		}
 		Kind::Egg => {

@@ -80,3 +80,7 @@ path = "pathfinding.rs"
 [[bin]]
 name = "ai"
 path = "ai.rs"
+
+[[bin]]
+name = "mobs"
+path = "mobs.rs"

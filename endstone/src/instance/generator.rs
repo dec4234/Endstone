@@ -91,6 +91,12 @@ pub fn biome_id(name: &str) -> i32 {
 	vanilla_biomes().iter().position(|b| *b == name).unwrap_or(0) as i32
 }
 
+/// The name of a biome from its index in the vanilla `minecraft:worldgen/biome` registry (the
+/// opposite of `biome_id`), or `None` for an index that is not in the registry.
+pub fn biome_name(id: i32) -> Option<&'static str> {
+	usize::try_from(id).ok().and_then(|i| vanilla_biomes().get(i).copied())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

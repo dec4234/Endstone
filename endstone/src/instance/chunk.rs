@@ -388,6 +388,15 @@ impl Chunk {
 		}
 	}
 
+	/// The biome (an index in the `minecraft:worldgen/biome` registry) of the 4 x 4 x 4 cell that
+	/// holds a local block position, or `None` if `y` is outside the dimension.
+	pub fn biome(&self, x: u8, y: i32, z: u8) -> Option<i32> {
+		let (section, _) = self.locate(x, y, z)?;
+		let rel = ((y - self.min_y) & 15) as usize;
+		let cell = ((rel >> 2) << 4) | (((z as usize) >> 2) << 2) | ((x as usize) >> 2);
+		Some(self.sections[section].biomes[cell] as i32)
+	}
+
 	/// Copy the blocks and biomes of another chunk of the same height (a template). Changes
 	/// are not recorded.
 	pub fn copy_from(&mut self, other: &Chunk) {

@@ -2,7 +2,7 @@
 //! cooldown and effect ticking. Select `CombatStyle::Legacy` for fast attacks and legacy
 //! knockback. Enable combat tagging with `PvpPlugin::combat_tag_ticks`.
 mod gear;
-mod projectile;
+pub(crate) mod projectile;
 
 use crate::effects::{self, Effect, EffectType};
 use endstone::entity::Animation;

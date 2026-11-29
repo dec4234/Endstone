@@ -11,11 +11,14 @@
 pub mod commands;
 pub mod death;
 pub mod effects;
+pub mod explosion;
+pub mod mobs;
 pub mod pvp;
 pub mod storage;
 pub mod survival;
 
 pub use death::DeathPlugin;
+pub use mobs::MobsPlugin;
 pub use pvp::{CombatStyle, PvpPlugin};
 pub use survival::SurvivalPlugin;
 

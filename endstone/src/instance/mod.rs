@@ -497,6 +497,13 @@ impl Instance {
 		self.chunks.get(&ChunkPos::of_block(pos.x, pos.z))?.block((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8)
 	}
 
+	/// The biome (an index in the `minecraft:worldgen/biome` registry, see
+	/// `generator::biome_name`) at `pos`, or `None` if its chunk is not loaded or `y` is outside the
+	/// dimension.
+	pub fn biome(&self, pos: BlockPos) -> Option<i32> {
+		self.chunks.get(&ChunkPos::of_block(pos.x, pos.z))?.biome((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8)
+	}
+
 	/// Set a block. This loads the chunk if necessary. At the end of the tick, the players that
 	/// have the chunk get the change.
 	///

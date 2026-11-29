@@ -334,7 +334,10 @@ impl Plugin for AiTestbed {
 		ctx.events.on(|ctx, e: &mut PlayerJoin| {
 			if let Some(p) = ctx.players.get_mut(e.player) {
 				p.inventory_mut().set(36, ItemStack::of("iron_sword"));
-				p.send_message(TextComponent::new("Talk to Guide, TurningGuide, or PersonalGuide near spawn. Commands: /zombies, /skeletons, /pet, /pen, /come, /mode, /heal, /ai, /clearmobs.").color(TextColor::Aqua));
+				p.send_message(
+					TextComponent::new("Talk to Guide, TurningGuide, or PersonalGuide near spawn. Commands: /zombies, /skeletons, /pet, /pen, /come, /mode, /heal, /ai, /clearmobs.")
+						.color(TextColor::Aqua),
+				);
 			}
 		});
 	}
