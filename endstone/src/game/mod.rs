@@ -437,7 +437,6 @@ impl Game {
 			let started = Instant::now();
 			self.ctx.metrics.start_tick();
 
-			// Handle all messages that came in since the last tick.
 			loop {
 				match rx.try_recv() {
 					Ok(msg) => {

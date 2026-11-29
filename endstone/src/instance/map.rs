@@ -67,7 +67,6 @@ pub fn encode<'a>(chunks: impl IntoIterator<Item = &'a Chunk>, spawn: Option<Spa
 		anyhow::bail!("chunk {}, {} has another height than the first chunk", bad.pos().x, bad.pos().z);
 	}
 
-	// The palettes have each state and biome that the chunks use.
 	let mut blocks = Palette::default();
 	let mut biomes = Palette::default();
 	let mut body = Writer::default();
@@ -426,7 +425,6 @@ mod tests {
 		a.set_block(4, 5, 7, with_property(OAK_STAIRS, "facing", "east").unwrap());
 		a.set_biome(0, 0, 0, biome_id("minecraft:plains"));
 		let mut b = Chunk::new(ChunkPos::new(-1, 2), &DimensionType::OVERWORLD);
-		// More than 256 states in one section.
 		for i in 0..4096 {
 			b.set_block((i & 15) as u8, -64 + (i >> 8), ((i >> 4) & 15) as u8, STONE + 1 + (i % 300));
 		}

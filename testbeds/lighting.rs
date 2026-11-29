@@ -1,4 +1,4 @@
-//! Milestone 9 test: lighting.
+//! Manual test for block light and skylight.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin lighting`, then in the game (creative mode):
 //! - `/room`: go into a closed stone room. It is dark (sky light 0).

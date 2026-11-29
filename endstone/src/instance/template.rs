@@ -129,7 +129,6 @@ impl InstanceTemplate {
 	/// The bytes of an Endstone map file. Chunks with only air are not written.
 	pub fn to_map_bytes(&self, compress: bool) -> anyhow::Result<Vec<u8>> {
 		let mut chunks: Vec<&Chunk> = self.chunks.values().filter(|c| !is_empty_chunk(c)).collect();
-		// The same template gives the same file.
 		chunks.sort_by_key(|c| c.pos());
 		map::encode(chunks, self.spawn, compress)
 	}
@@ -270,7 +269,6 @@ mod tests {
 			instance.set_block(pos, BEDROCK);
 			changed.insert(pos);
 		}
-		// A chunk outside the template, from the generator.
 		instance.set_block(BlockPos::new(1000, 0, 1000), STONE);
 		instance.take_block_changes();
 

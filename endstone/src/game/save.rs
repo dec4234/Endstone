@@ -69,7 +69,6 @@ impl GameContext {
 		self.fire(&mut InstanceSave {
 			instance: id,
 		});
-		// A listener can change the policy.
 		let Some(batch) = self.instances.get_mut(id).and_then(|i| i.take_save_batch()) else {
 			self.fire(&mut InstanceSaved {
 				instance: id,
@@ -348,7 +347,6 @@ mod tests {
 				interval: 100,
 			},
 		));
-		// 1024 changed chunks.
 		for x in 0..32 {
 			for z in 0..32 {
 				ctx.instances.get_mut(id).unwrap().set_block(BlockPos::new(x * 16, -60, z * 16), STONE);

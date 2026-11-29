@@ -261,7 +261,6 @@ mod tests {
 		loader.save(&chunk).unwrap();
 		assert!(dir.join("r.-2.0.mca").exists());
 
-		// A new loader reads the file again.
 		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
 		let back = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
 		assert_eq!(back.pos(), pos);
@@ -301,7 +300,6 @@ mod tests {
 		}
 		RegionFile::open(dir.join("r.0.0.mca")).unwrap().write_chunk(&vanilla, Compression::Zlib).unwrap();
 
-		// Endstone breaks one chest and saves.
 		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
 		let mut loaded = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
 		loaded.set_block(2, -60, 1, AIR);

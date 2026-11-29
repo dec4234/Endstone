@@ -1,4 +1,4 @@
-//! Milestone 8 test server: proxy forwarding, packet limits, transfers, cookies and tick metrics.
+//! Manual test for proxy forwarding, packet limits, transfers, cookies and tick metrics.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin network -- [port] [--no-transfers]`. The server
 //! reads `endstone.toml` (set `[proxy]` there to test Velocity or BungeeCord forwarding), then

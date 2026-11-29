@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 # Examples for users: each one shows one part of the API. Read them in this sequence.
-# The manual milestone test servers are in `testbeds/`.
+# Manual test servers are in `testbeds/`.
 
 [dev-dependencies]
 endstone.workspace = true

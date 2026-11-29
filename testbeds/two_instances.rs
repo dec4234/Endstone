@@ -1,5 +1,5 @@
-//! Milestone 1 and 3 test: two flat instances with the same dimension type, and a command that moves a player between
-//! them. A third instance with the end dimension type shows a move that needs a Respawn packet.
+//! Manual test for instance transfers. The two flat instances share a dimension type.
+//! A transfer to the End instance requires a Respawn packet.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin two_instances`, then in the game:
 //! - `/go a` and `/go b`: the two overworld-type instances (grass and stone).

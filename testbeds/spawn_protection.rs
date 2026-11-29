@@ -1,5 +1,5 @@
-//! Milestone 2 test. Keeps players in an area around the spawn point. It uses only the public API: listeners,
-//! priorities, cancel, a player filter, attachments and the scheduler.
+//! Manual test for event filters, priorities, cancellation, attachments and scheduling.
+//! Players stay within the protected area around spawn.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin spawn_protection`, then walk away from the spawn point. At
 //! `RADIUS` blocks the server puts you back, and you get a warning in the chat.

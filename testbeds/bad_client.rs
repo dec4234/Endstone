@@ -1,5 +1,4 @@
-//! Milestone 8 test client: a headless client that breaks the rules, to check that the server
-//! kicks it (and that other players stay connected).
+//! Headless client for checking that the server rejects invalid traffic and keeps other players connected.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin bad_client -- <mode> [address] [name] [secret]`
 //!

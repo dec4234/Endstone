@@ -543,12 +543,10 @@ mod tests {
 		assert!(block_updates(&sent).contains(&(target, STONE)));
 		assert_eq!(ack(&sent), Some(2));
 
-		// The target block is not air now.
 		hold(&mut ctx, player, "minecraft:dirt");
 		click(&mut ctx, player, BlockPos::new(1, -60, 0), BlockFace::East, 3);
 		assert_eq!(ctx.instances.get(a).unwrap().get_block(target), Some(STONE));
 
-		// A block cannot go in the player.
 		click(&mut ctx, player, BlockPos::new(0, -61, 0), BlockFace::Top, 4);
 		assert_eq!(ctx.instances.get(a).unwrap().get_block(BlockPos::new(0, -60, 0)), Some(AIR));
 	}

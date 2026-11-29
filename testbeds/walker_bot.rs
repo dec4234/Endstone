@@ -1,7 +1,6 @@
 //! A headless test client (offline mode only). It joins a server, walks in a circle around its
 //! spawn point, sneaks and punches from time to time, and logs the other players that it sees and
-//! how many movement packets it gets for them. Use it as the second client of the milestone 5
-//! test.
+//! how many movement packets it gets for them. Use it as a second client with the `entities` testbed.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin walker_bot -- 127.0.0.1:25565 Walker`
 
@@ -99,7 +98,6 @@ async fn main() -> anyhow::Result<()> {
 	let mut center = None;
 	let mut ticks = 0u64;
 	let mut angle = 0.0f64;
-	// The protocol entity IDs of the players that the bot sees, and the movement packets for each.
 	let mut seen: HashMap<i32, u32> = HashMap::new();
 	let mut names: HashMap<Uuid, String> = HashMap::new();
 	let mut interval = tokio::time::interval(Duration::from_millis(50));

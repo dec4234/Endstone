@@ -1,4 +1,4 @@
-//! Milestone 6 test: a read-only game selector menu, a kit menu and an editable menu.
+//! Manual test for read-only and editable menus.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin menus`, then in the game (the player is in adventure mode):
 //! - Right-click the compass in the first hotbar slot (or use `/menu`): a read-only menu with
@@ -155,7 +155,6 @@ impl Plugin for Menus {
 			p.set_held_slot(0);
 			p.send_message(TextComponent::new("Right-click the compass, or use /menu, /kits and /box").color(TextColor::Aqua));
 		});
-		// A right click with the compass opens the selector.
 		ctx.events.on(|ctx, e: &mut ItemUse| {
 			if is_selector(Some(&e.item)) {
 				e.cancel();

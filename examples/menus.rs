@@ -74,7 +74,6 @@ impl Plugin for Menus {
 			e.game_mode = GameMode::Adventure;
 		});
 
-		// Give the compass at join, and select its slot.
 		ctx.events.on(|ctx, e: &mut PlayerJoin| {
 			if let Some(p) = ctx.players.get_mut(e.player) {
 				p.inventory_mut().set(slot::hotbar(0), compass());
@@ -82,7 +81,6 @@ impl Plugin for Menus {
 			}
 		});
 
-		// A right-click with the compass opens the menu.
 		ctx.events.on(|ctx, e: &mut ItemUse| {
 			if is_compass(Some(&e.item)) {
 				e.cancel();

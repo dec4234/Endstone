@@ -10,12 +10,10 @@ pub fn register(commands: &mut Commands) {
 	commands.register(
 		literal("tp")
 			.permission(2)
-			// tp <position>
 			.then(argument("location", ArgumentType::Position).executes(|ctx, cmd| {
 				let target = cmd.player()?;
 				teleport_to_position(ctx, cmd, target)
 			}))
-			// tp <destination>
 			.then(
 				argument("destination", ArgumentType::Player)
 					.executes(|ctx, cmd| {

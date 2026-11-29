@@ -28,7 +28,7 @@ use std::collections::HashMap;
 pub const AUTOSAVE_INTERVAL_TICKS: u64 = 6000;
 
 /// The vanilla dimensions (overworld, the nether, the end) as flat instances.
-/// TODO(plan milestone 11): replace the flat generators with terrain generators.
+/// TODO: Replace the flat generators with terrain generators.
 pub fn vanilla_instances() -> Vec<Instance> {
 	vec![
 		Instance::new(

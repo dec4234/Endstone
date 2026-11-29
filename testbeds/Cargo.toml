@@ -1,6 +1,6 @@
 [package]
 name = "endstone-testbeds"
-description = "Test servers and headless clients for the manual milestone tests of Endstone"
+description = "Test servers and headless clients for manual Endstone tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,32 +20,26 @@ anyhow.workspace = true
 uuid = { workspace = true, features = ["v5"] }
 flate2.workspace = true
 
-# Milestone 1 and 3: instances, transfers, commands with suggestions.
 [[bin]]
 name = "two_instances"
 path = "two_instances.rs"
 
-# Milestone 2: events, priorities, cancel, filters, scheduler.
 [[bin]]
 name = "spawn_protection"
 path = "spawn_protection.rs"
 
-# Milestone 4: chunks, block break and place, placement rules.
 [[bin]]
 name = "blocks"
 path = "blocks.rs"
 
-# Milestone 5: entities and visibility.
 [[bin]]
 name = "entities"
 path = "entities.rs"
 
-# Milestone 6: inventories and menus.
 [[bin]]
 name = "menus"
 path = "menus.rs"
 
-# Headless client: the second player of the milestone 5 test.
 [[bin]]
 name = "walker_bot"
 path = "walker_bot.rs"
@@ -55,17 +49,14 @@ path = "walker_bot.rs"
 name = "status_ping"
 path = "status_ping.rs"
 
-# Milestone 7: map files, instance templates, reset and schematics.
 [[bin]]
 name = "templates"
 path = "templates.rs"
 
-# Milestone 8: proxy forwarding, transfers, cookies, tick metrics.
 [[bin]]
 name = "network"
 path = "network.rs"
 
-# Headless client: bad packets, floods, fake proxies (milestone 8).
 [[bin]]
 name = "bad_client"
 path = "bad_client.rs"

@@ -373,7 +373,6 @@ impl<'a> Engine<'a> {
 				}
 				let source = self.source(kind, ny, next.state());
 				if source >= level {
-					// The block has this light itself.
 					increase.push_back((nx, ny, nz));
 					continue;
 				}
@@ -411,7 +410,6 @@ impl<'a> Engine<'a> {
 					self.set(kind, &cell, source);
 				}
 				increase.push_back((x, y, z));
-				// The neighbors give their light to the changed block.
 				for (dx, dy, dz) in DIRECTIONS {
 					increase.push_back((x + dx, y + dy, z + dz));
 				}
@@ -531,7 +529,6 @@ impl<'a> Engine<'a> {
 		for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
 			let Some(&other) = self.store.keys.get(&ChunkPos::new(pos.x + dx, pos.z + dz)) else { continue };
 			for along in 0..16 {
-				// The block of the new chunk on the border and the block of the neighbor next to it.
 				let (x, z) = match (dx, dz) {
 					(0, -1) => (along, 0),
 					(0, 1) => (along, 15),
@@ -687,9 +684,6 @@ mod tests {
 		assert_eq!(instance.sky_light(BlockPos::new(0, 320, 0)), None);
 	}
 
-	/// The "Done when" test of milestone 9 on the server side: a closed room is dark, a torch lights
-	/// it with one level less for each block, the walls stop the light, and the room is dark again
-	/// when the torch is gone.
 	#[test]
 	fn torch_lights_a_dark_room() {
 		let mut instance = flat(DimensionType::OVERWORLD);

@@ -497,7 +497,6 @@ impl GameContext {
 		self.update_grids();
 		let view_distance = self.config.view_distance;
 
-		// The update packets of each target, and the state of each target.
 		let mut updates: HashMap<EntityRef, Updates> = HashMap::new();
 		let mut targets: HashMap<EntityRef, Target> = HashMap::with_capacity(self.players.len() + self.entities.len());
 		let mut passengers_changed = Vec::new();
@@ -545,7 +544,6 @@ impl GameContext {
 			let viewer = self.players.get(viewer_id).expect("from the map");
 			let me = EntityRef::Player(viewer_id);
 
-			// The targets that the player must see now.
 			let mut desired: HashSet<EntityRef> = HashSet::new();
 			if let (Some(view), Some(instance)) = (viewer.chunks.view(), self.instances.get(viewer.instance)) {
 				let center = chunk_of(viewer.position);
@@ -1104,7 +1102,6 @@ mod tests {
 		assert_eq!(info_skin(&sent[0]).as_deref(), Some("one"));
 		assert!(ctx.players.get(a).unwrap().npc_infos.contains_key(&id));
 
-		// No second entry while the NPC stays.
 		ctx.sync_entities();
 		assert!(packets(&mut rx).is_empty());
 
@@ -1178,7 +1175,6 @@ mod tests {
 		assert_eq!(count(&sent_b, |p| matches!(p, Packet::SyncPlayerPosition(_))), 1);
 		assert!(ctx.players.get(b).unwrap().can_see(a), "B sees A again after the Respawn");
 
-		// The same skin again changes nothing.
 		ctx.players.get_mut(b).unwrap().set_skin(Some(crate::Skin::new("new", Some("sig".into()))));
 		ctx.sync_entities();
 		assert!(packets(&mut rx_a).is_empty());
@@ -1206,8 +1202,7 @@ mod tests {
 		assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::RemoveEntities(_))), 0);
 	}
 
-	/// The milestone 5 benchmark: 1000 entities that move each tick in one instance, with 20
-	/// viewers. The game thread must keep 20 TPS (50 ms for each tick).
+	/// The game thread must sustain 20 TPS with 1,000 moving entities and 20 viewers in one instance.
 	#[test]
 	fn benchmark_1000_entities_20_viewers() {
 		struct Circle(f64);

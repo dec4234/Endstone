@@ -31,7 +31,6 @@ impl EntityBehavior for WalkInCircle {
 		self.angle += 0.03;
 		let Some(e) = ctx.entities.get_mut(entity) else { return };
 		let position = Vec3::new(self.center.x + 5.0 * self.angle.cos(), self.center.y, self.center.z + 5.0 * self.angle.sin());
-		// The entity looks in the direction that it walks.
 		let yaw = (self.angle.to_degrees() + 180.0) as f32 % 360.0;
 		// Setters mark the data as changed. At the end of the tick, the server sends only the
 		// changed data to the players that see the entity.
@@ -76,10 +75,8 @@ impl Plugin for Entities {
 		let dimension = DimensionType::OVERWORLD;
 		let world = ctx.instances.add(Instance::new(dimension, FlatGenerator::new(&dimension, &layers, "minecraft:plains")));
 		ctx.events.on(move |_, e: &mut PlayerPreJoin| e.set_instance(world));
-		// The top of the flat world.
 		let y = -60.0;
 
-		// 1. An entity with a behavior and equipment.
 		let center = Vec3::new(0.5, y, 10.5);
 		let zombie = Entity::new(EntityType::from_name("zombie").expect("a vanilla entity type"), center).with_behavior(WalkInCircle {
 			center,
@@ -91,13 +88,11 @@ impl Plugin for Entities {
 		zombie.set_equipment(EquipmentSlot::Head, ItemStack::of("golden_helmet"));
 		zombie.set_equipment(EquipmentSlot::MainHand, ItemStack::of("iron_sword"));
 
-		// 2. Metadata: a name that is always visible.
 		let stand = spawn(ctx, world, "armor_stand", Vec3::new(-3.5, y, 3.5));
 		let meta = ctx.entities.get_mut(stand).expect("just spawned").metadata_mut();
 		meta.set_custom_name(Some(TextComponent::new("Hello from Endstone").color(TextColor::Gold).bold(true)));
 		meta.set_custom_name_visible(true);
 
-		// 3. Passengers: the chicken rides the pig.
 		let pig = spawn(ctx, world, "pig", Vec3::new(4.5, y, 3.5));
 		let chicken = spawn(ctx, world, "chicken", Vec3::new(4.5, y, 3.5));
 		ctx.mount(pig, chicken);
@@ -108,7 +103,6 @@ impl Plugin for Entities {
 		let instance = ctx.instances.get_mut(world).expect("just added");
 		for x in -8..-2 {
 			for z in 8..14 {
-				// A small hill with slabs on the side.
 				let top = if (-7..-3).contains(&x) && (9..13).contains(&z) {
 					1
 				} else {
@@ -128,7 +122,6 @@ impl Plugin for Entities {
 			ctx.spawn_entity(world, Entity::new(cow, position).with_physics(Physics::for_type(cow)));
 		}
 
-		// Knockback: push an entity with physics away from the player that hits it.
 		ctx.events.on(|ctx, e: &mut PlayerAttackEntity| {
 			let EntityRef::Entity(target) = e.target else { return };
 			let Some(yaw) = ctx.players.get(e.player).map(|p| p.yaw.to_radians() as f64) else { return };

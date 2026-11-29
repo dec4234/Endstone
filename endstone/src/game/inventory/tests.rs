@@ -95,7 +95,6 @@ fn first_sync_sends_the_whole_inventory_and_the_held_slot() {
 	assert_eq!(content.slot_data.slice().len(), slot::COUNT);
 	assert_eq!(content.slot_data.slice()[slot::hotbar(0)].item_count.0, 3);
 	assert_eq!(count(&sent, |p| matches!(p, Packet::SetHeldItem(_))), 1);
-	// No change, no packets.
 	ctx.sync_inventories();
 	assert!(packets(&mut rx).is_empty());
 }
@@ -107,7 +106,6 @@ fn a_correct_prediction_sends_nothing_and_a_wrong_one_is_fixed() {
 	ctx.sync_inventories();
 	packets(&mut rx);
 
-	// A right click takes half of the stack.
 	click(&mut ctx, player, 0, 9, 1, InventoryOperationMode::Pickup, vec![(9, Some(stone(5)))], Some(stone(5)));
 	assert!(packets(&mut rx).is_empty(), "the client predicted the same result");
 	assert_eq!(ctx.players.get(player).unwrap().inventory().cursor(), Some(&stone(5)));
@@ -207,8 +205,6 @@ fn drag_over_three_slots() {
 	assert!(packets(&mut rx).is_empty());
 }
 
-/// The milestone 6 test: a read-only selector menu, where a click on an item moves the player to
-/// another instance. The menu keeps its items and the client gets its real inventory again.
 #[test]
 fn read_only_selector_moves_the_player_with_no_desync() {
 	let (mut ctx, player, [_, b, _], mut rx) = survival();

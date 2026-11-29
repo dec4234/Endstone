@@ -251,7 +251,6 @@ pub async fn login(conn: &mut CraftConnection, id: ConnectionId, shared: &Arc<Sh
 
 	let profile = shared.login.run_filters(profile).await;
 
-	// Set Compression, Login Success and Login Acknowledged.
 	handler.finish_login(conn, &to_login_profile(&profile)).await?;
 	debug!("Connection {id} is in the configuration state");
 
@@ -430,7 +429,6 @@ mod tests {
 		let guard = admit(&shared, &profile("Alice"), ADDRESS).unwrap();
 		assert!(admit(&shared, &profile("Alice"), ADDRESS).unwrap_err().contains("already connected"));
 		assert!(admit(&shared, &profile("Bob"), ADDRESS).unwrap_err().contains("full"));
-		// Drop frees the session.
 		drop(guard);
 		assert!(admit(&shared, &profile("Bob"), ADDRESS).is_ok());
 	}

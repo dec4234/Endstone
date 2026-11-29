@@ -81,7 +81,6 @@ impl Server {
 						}
 					});
 				}
-				// Remove tasks that ended, so the set does not grow.
 				Some(_) = connections.join_next(), if !connections.is_empty() => {}
 				// The game loop stopped by itself (the /stop command). It already disabled the
 				// plugins and kicked the players.

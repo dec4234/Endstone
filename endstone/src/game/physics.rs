@@ -86,7 +86,6 @@ impl GameContext {
 	/// Push apart the entities with pushable physics that touch each other or a player. The
 	/// spatial grid of the last sync pass finds the entities near each entity.
 	fn push_entities(&mut self) {
-		// The boxes of all targets that can push, by reference.
 		let mut boxes: HashMap<EntityRef, (InstanceId, Vec3, Aabb)> = HashMap::new();
 		for (id, e) in self.entities.iter() {
 			if let Some(p) = e.physics()
@@ -304,8 +303,7 @@ mod tests {
 		assert!(sent.iter().any(|p| matches!(p, Packet::SetEntityVelocity(_))), "the player gets its knockback");
 	}
 
-	/// The milestone 13 test: 500 entities with physics fall onto uneven ground, stop with no
-	/// jitter, and the tick stays below 50 ms.
+	/// With 500 entities settling on uneven ground, each tick must stay below 50 ms.
 	#[test]
 	fn benchmark_500_falling_entities() {
 		let (mut ctx, _, [a, ..], _) = setup(1);

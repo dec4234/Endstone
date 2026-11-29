@@ -1,5 +1,4 @@
-//! Milestone 5 test: entities and visibility. Milestone 13 test: entity physics. Milestone 14.1
-//! test: health and damage. Milestone 14.2 test: death and respawn.
+//! Manual test for entity visibility, physics, damage and respawning.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin entities`, then in the game (creative mode):
 //! - Two players see each other move, look, sneak, sprint, swing and hold items.
@@ -12,7 +11,7 @@
 //! - `/hide <player>` and `/show <player>`: hide a player from you.
 //! - `/entities`: the number of entities and the players and entities that you see.
 //!
-//! Physics (milestone 13). East of the spawn (x 10 to 30) is uneven ground with slabs, and a
+//! Physics. East of the spawn (x 10 to 30) is uneven ground with slabs, and a
 //! stone wall at x = 31:
 //! - `/spawn <type>` entities have physics: they fall and stop on the blocks.
 //! - `/rain [count]`: drop `count` zombies with physics (500 by default) onto the uneven ground.
@@ -24,7 +23,7 @@
 //! - Fall from a height: the chat shows the fall distance when you land (`EntityLand`).
 //! - `/clearmobs`: remove all entities with physics. `/tick`: the tick time and the TPS.
 //!
-//! Health and damage (milestone 14.1). This testbed has no vanilla rules (no armor, no
+//! Health and damage. This testbed has no vanilla rules (no armor, no
 //! invulnerability time), only the core API:
 //! - Hit a living entity or a player: 4 damage (`player_attack`). The target flashes red. At 0
 //!   health it dies: the death animation, then smoke, then it goes away. The chat shows the death
@@ -35,7 +34,7 @@
 //! - `/heal`, `/absorb <amount>` (yellow hearts), `/maxhealth <amount>`, `/hunger <food>`.
 //! - `/die`: kill yourself (`generic_kill`).
 //!
-//! Death and respawn (milestone 14.2), with `DeathPlugin` of `endstone-vanilla`:
+//! Death and respawn with `endstone-vanilla`'s `DeathPlugin`:
 //! - At 0 health you get the death screen with the death message, and the chat shows the
 //!   message. Your items fall on the ground (no pickup yet). "Respawn" puts you at the spawn
 //!   point with full health and full food. The other players see you stand up again.
@@ -70,7 +69,6 @@ impl EntityBehavior for WalkInCircle {
 		self.angle += 0.03;
 		let Some(e) = ctx.entities.get_mut(entity) else { return };
 		let (x, z) = (self.center.x + 5.0 * self.angle.cos(), self.center.z + 5.0 * self.angle.sin());
-		// The entity looks in the direction that it walks.
 		let yaw = (self.angle.to_degrees() + 180.0) as f32 % 360.0;
 		e.set_position(Vec3::new(x, self.center.y, z));
 		e.set_rotation(yaw, 0.0);
@@ -146,7 +144,6 @@ fn build_physics_area(instance: &mut Instance, top: i32) {
 fn rain(ctx: &mut GameContext, world: InstanceId, top: f64, count: usize) -> CommandResult {
 	let zombie = EntityType::from_name("zombie").ok_or("Unknown type")?;
 	for i in 0..count {
-		// A grid over the uneven ground, at different heights.
 		let (x, z) = (10.5 + (i % 20) as f64, -9.5 + ((i / 20) % 20) as f64);
 		let height = top + 10.0 + (i % 7) as f64 + (i / 400) as f64 * 3.0;
 		ctx.spawn_entity(world, with_physics(zombie, Vec3::new(x, height, z)).with_rotation((i * 37 % 360) as f32, 0.0));
@@ -408,7 +405,6 @@ impl Plugin for Entities {
 		});
 		ctx.events.on(|ctx, e: &mut PlayerAttackEntity| {
 			info!("{} hit {}", ctx.players.get(e.player).map_or("?", |p| p.name.as_str()), describe(ctx, e.target));
-			// Knockback for entities with physics.
 			let Some(yaw) = ctx.players.get(e.player).map(|p| p.yaw) else { return };
 			if let EntityRef::Entity(target) = e.target
 				&& ctx.entities.get(target).is_some_and(|t| t.physics().is_some())

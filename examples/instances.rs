@@ -58,7 +58,6 @@ impl Plugin for Instances {
 			join(ctx, cmd.player()?, name)
 		})));
 
-		// All players start in the lobby.
 		ctx.events.on(move |_, e: &mut PlayerPreJoin| e.set_instance(lobby));
 		ctx.events.on(|ctx, e: &mut PlayerJoin| {
 			if let Some(p) = ctx.players.get(e.player) {

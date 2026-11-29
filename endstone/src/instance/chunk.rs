@@ -107,7 +107,6 @@ impl Section {
 			self.blocks = Blocks::Full(Arc::new([fill; SECTION_BLOCKS]));
 		}
 		let Blocks::Full(blocks) = &mut self.blocks else { unreachable!() };
-		// Copy the array only if another chunk shares it.
 		Arc::make_mut(blocks)[index] = state as u16;
 		self.non_air = self.non_air + !is_air(state) as u16 - !is_air(old) as u16;
 		self.fluids = self.fluids + is_fluid(state) as u16 - is_fluid(old) as u16;

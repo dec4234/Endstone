@@ -1,4 +1,4 @@
-//! Milestone 4 test: chunks and blocks.
+//! Manual test for chunks and block interactions.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin blocks`, then in the game (creative mode):
 //! - Fly far in any direction. The chunks load in front of you and unload behind you.
@@ -68,7 +68,6 @@ impl Plugin for Blocks {
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		let layers = [FlatLayer::new(BEDROCK, 1), FlatLayer::new(STONE, 2), FlatLayer::new(DIRT, 2), FlatLayer::new(GRASS_BLOCK, 1)];
 		let mut instance = Instance::new(DimensionType::OVERWORLD, FlatGenerator::new(&DimensionType::OVERWORLD, &layers, "minecraft:plains"));
-		// Show the protected square with a stone border.
 		for i in -PROTECTED - 1..=PROTECTED + 1 {
 			for (x, z) in [(i, -PROTECTED - 1), (i, PROTECTED + 1), (-PROTECTED - 1, i), (PROTECTED + 1, i)] {
 				instance.set_block(BlockPos::new(x, -59, z), STONE);

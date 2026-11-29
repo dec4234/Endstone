@@ -22,8 +22,7 @@ pub const ITEM_LIFETIME_TICKS: u64 = 6000;
 /// - `keep_inventory` (vanilla game rule `keep_inventory`, default false): when it is false, the
 ///   items of the dead player fall on the ground as item entities, like vanilla.
 ///
-/// Note: the core has no item pickup yet (the item drop module of milestone 11), so a player
-/// cannot pick up the items. They despawn after `ITEM_LIFETIME_TICKS`.
+/// Dropped items despawn after `ITEM_LIFETIME_TICKS`. Item pickup is unavailable.
 ///
 /// For instant respawn, set `Instance::immediate_respawn` on each instance.
 #[derive(Debug, Clone)]

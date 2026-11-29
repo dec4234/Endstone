@@ -277,7 +277,6 @@ fn graph_marks_server_suggestions_and_executable_nodes() {
 	));
 	let go = graph.nodes().iter().find(|n| n.name() == Some("go")).unwrap();
 	assert!(!go.executable);
-	// The packet makes the same graph again.
 	assert_eq!(<CommandGraph>::from_packet(&graph.to_packet()).unwrap(), graph);
 }
 
@@ -302,7 +301,6 @@ fn suggestions() {
 	assert_eq!(suggest("/l").texts(), ["list"]);
 	// No suggestions for a level 0 player.
 	assert!(suggest("/st").texts().is_empty());
-	// Nothing after an unknown word.
 	assert!(suggest("/go moon ").texts().is_empty());
 }
 

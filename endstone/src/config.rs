@@ -31,7 +31,6 @@ pub struct ServerConfig {
 	/// Player names or UUIDs that can join when `whitelist_enabled` is true.
 	pub whitelist: Vec<String>,
 	/// Player names or UUIDs that cannot join.
-	/// TODO(plan milestone 8): move bans and the whitelist to data files that commands can change.
 	pub banned_players: Vec<String>,
 	/// Player names or UUIDs that get `op_permission_level` when they join.
 	pub operators: Vec<String>,

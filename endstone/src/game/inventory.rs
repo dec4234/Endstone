@@ -190,7 +190,6 @@ impl GameContext {
 		if window_id != player.window.window_id as i32 {
 			return;
 		}
-		// What the client has now: its prediction.
 		for changed in p.changed_slots.slice() {
 			if let Some(remote) = usize::try_from(changed.slot).ok().and_then(|s| player.window.remote.get_mut(s)) {
 				*remote = Remote::Hashed(changed.slot_data.clone());
@@ -227,7 +226,6 @@ impl GameContext {
 				let mut menu_click = MenuClick::new(id, menu_slot, click.clone(), item, cursor);
 				handler(self, &mut menu_click);
 				cancelled = menu_click.is_cancelled();
-				// Give the handler back to the menu, if the menu is still open.
 				if let Some(player) = self.players.get_mut(id)
 					&& player.window.window_id as i32 == window_id
 					&& let Some(menu) = player.menu.as_mut()

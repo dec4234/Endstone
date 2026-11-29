@@ -1,4 +1,4 @@
-//! Milestone 7 test: map files, instance templates and schematics.
+//! Manual test for map files, instance templates and schematics.
 //!
 //! At start, the server builds an arena template in code, writes it to `maps/arena.emap`, reads
 //! the file back, and makes 50 instances from it. It logs the time of each step. If
