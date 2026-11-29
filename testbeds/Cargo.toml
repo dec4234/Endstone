@@ -37,6 +37,10 @@ name = "entities"
 path = "entities.rs"
 
 [[bin]]
+name = "survival"
+path = "survival.rs"
+
+[[bin]]
 name = "menus"
 path = "menus.rs"
 

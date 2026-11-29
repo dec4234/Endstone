@@ -98,7 +98,8 @@ impl GameContext {
 			PlayerActionStatus::DropItem => return self.handle_drop_key(id, false),
 			PlayerActionStatus::DropItemStack => return self.handle_drop_key(id, true),
 			PlayerActionStatus::SwapItemInHand => return self.handle_swap_hands(id),
-			PlayerActionStatus::ShootArrowOrFinishEating | PlayerActionStatus::Stab => return,
+			PlayerActionStatus::ShootArrowOrFinishEating => return self.release_item(id),
+			PlayerActionStatus::Stab => return,
 		};
 		player.ack_block_change(sequence);
 		if breaks {

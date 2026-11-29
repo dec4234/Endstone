@@ -171,7 +171,7 @@ impl GameContext {
 	}
 
 	/// Apply the queued commands, in the order that they were queued.
-	fn apply_commands(&mut self) {
+	pub(crate) fn apply_commands(&mut self) {
 		while !self.queue.is_empty() {
 			for command in std::mem::take(&mut self.queue) {
 				match command {
@@ -262,6 +262,10 @@ impl GameContext {
 			Packet::SetHeldItemServer(p) => {
 				if let Ok(slot) = u8::try_from(p.slot) {
 					player.inventory_mut().set_held_slot(slot);
+					// Like vanilla, a new held slot stops the item use.
+					if player.is_using_item() {
+						player.set_using_item(None);
+					}
 				}
 			}
 			Packet::SetCreativeModeSlot(p) => self.handle_creative_slot(id, p.slot, &p.clicked_item),
@@ -593,8 +597,38 @@ impl Game {
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
 		self.keep_alive();
+		self.ctx.run_tick();
+	}
 
-		let ctx = &mut self.ctx;
+	fn keep_alive(&mut self) {
+		let now = Instant::now();
+		for (_, player) in self.ctx.players.iter_mut() {
+			let ka = &mut player.keep_alive;
+			if let Some((_, sent)) = ka.pending {
+				if now - sent > KEEP_ALIVE_TIMEOUT {
+					warn!("Player {} ({}) timed out", player.name, player.connection.id);
+					player.kick("Timed out");
+				}
+			} else if now - ka.last_sent >= KEEP_ALIVE_INTERVAL {
+				let ka_id = ka.next_id;
+				ka.next_id += 1;
+				ka.pending = Some((ka_id, now));
+				ka.last_sent = now;
+				player.connection.send(Packet::ClientboundKeepAlive(ClientboundKeepAlivePacket::new(ka_id)));
+			}
+		}
+	}
+
+	fn update_player_count(&self) {
+		self.shared.online_players.store(self.ctx.players.len(), Ordering::Relaxed);
+	}
+}
+
+impl GameContext {
+	/// The game part of one tick (`ctx.tick` is already the new tick): all steps of `Game::tick`
+	/// after the keep-alive.
+	pub(crate) fn run_tick(&mut self) {
+		let ctx = self;
 		ctx.run_scheduler();
 		let tick = ctx.tick;
 		ctx.fire(&mut ServerTick {
@@ -623,29 +657,6 @@ impl Game {
 			ctx.unload_unused_chunks();
 		}
 		ctx.autosave();
-	}
-
-	fn keep_alive(&mut self) {
-		let now = Instant::now();
-		for (_, player) in self.ctx.players.iter_mut() {
-			let ka = &mut player.keep_alive;
-			if let Some((_, sent)) = ka.pending {
-				if now - sent > KEEP_ALIVE_TIMEOUT {
-					warn!("Player {} ({}) timed out", player.name, player.connection.id);
-					player.kick("Timed out");
-				}
-			} else if now - ka.last_sent >= KEEP_ALIVE_INTERVAL {
-				let ka_id = ka.next_id;
-				ka.next_id += 1;
-				ka.pending = Some((ka_id, now));
-				ka.last_sent = now;
-				player.connection.send(Packet::ClientboundKeepAlive(ClientboundKeepAlivePacket::new(ka_id)));
-			}
-		}
-	}
-
-	fn update_player_count(&self) {
-		self.shared.online_players.store(self.ctx.players.len(), Ordering::Relaxed);
 	}
 }
 

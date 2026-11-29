@@ -139,6 +139,33 @@ Respawn (the recovery compass).
 5. Status effects: add, remove, tick, send to the client. Start with the effects that change
    damage (resistance, strength, weakness, regeneration, poison, instant health, instant damage).
 
+**Done 2026-11-28.** Core: item use state (`GameContext::start_using_item`, `stop_using_item`,
+`Player::active_hand`, `item_use_start`, the hand state metadata `index::LIVING_FLAGS`), the
+`PlayerReleaseItem` event (the use key is released); a new held slot, a hand swap or a death
+stops the use. A `testing` feature (`endstone::testing`: a context, test players, one tick,
+packets from a player) for the tests of plugins. `endstone-vanilla`: `effects` (the 40 effect
+types, `Effect`, `add_effect` with the vanilla replace rules, `remove_effect`, `clear_effects`,
+Entity Effect and Remove Entity Effect to the player, sent again after a transfer; regeneration,
+poison, wither, instant health and damage (inverted for undead), resistance, fire resistance,
+strength, weakness, absorption, health boost, hunger, saturation, water breathing, jump boost
+and slow falling). `SurvivalPlugin` (a flag for each part, `Difficulty`, `SurvivalRules` in
+`ctx.resources`): `hurt` (the 10 tick hurt cooldown, only more damage), `fall` (ceil(distance -
+3 - jump boost) times the block multiplier, no damage in water or with slow falling, immune
+mobs), `hunger` (exhaustion from sprint, swim, jumps, attacks, block breaks and damage;
+saturation then food; natural regeneration; starvation by difficulty; peaceful), `food` (the
+vanilla food table, the `food` and `consumable` components, use time, effects with a chance,
+honey, milk, bowls and bottles), `environment` (drowning with the air metadata, fire and lava
+with the `ON_FIRE` flag, burning, water stops fire and falls, ladders and cobwebs stop falls,
+suffocation, the void (items fall out of the world), cactus, sweet berry bushes, magma,
+campfires) for players and living entities with physics. A death clears the effects, the fire,
+the air and the exhaustion. Tests in `survival::tests` (a 10 block fall with vanilla client
+physics gives 7 damage). `testbeds/survival.rs` (a hazard course, `/effect`, `/clear`, `/foods`,
+`/food`, `/difficulty`, `/hurt`, `/status`, `/void`), checked with a 26.3 client: the effect
+IDs and icons, eating bread, an early release, lava with fire, the death and respawn, and the
+void. Not done yet: potions, the chorus fruit teleport, effect particles for the viewers, the
+movement effects (speed, slowness: they need attributes), the Respiration and Frost Walker
+enchantments, rain, powder snow, and saving the effects and the exhaustion.
+
 ### 14.4 PvP module
 
 1. Melee attack: attack strength from the attack cooldown, critical hits (when the player falls),

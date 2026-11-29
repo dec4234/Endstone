@@ -5,12 +5,17 @@
 //! holds `session.lock`, and saves player data, so each player comes back where the player left.
 //! It also adds the vanilla commands `/tp` and `/gamemode` (see `commands`), and a player respawns
 //! in the overworld. `DeathPlugin` (see `death`) adds the death messages and the item drops.
+//! `SurvivalPlugin` (see `survival`) adds fall damage, hunger, eating, the damage of the world
+//! and the status effects (see `effects`).
 
 pub mod commands;
 pub mod death;
+pub mod effects;
 pub mod storage;
+pub mod survival;
 
 pub use death::DeathPlugin;
+pub use survival::SurvivalPlugin;
 
 use crate::storage::LevelStorage;
 use crate::storage::anvil::AnvilChunkLoader;

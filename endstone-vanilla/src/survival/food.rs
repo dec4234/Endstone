@@ -1,0 +1,328 @@
+//! Eating and drinking: the item use time, the food values, the effects of the food, and the
+//! item that stays after it (a bowl, a bottle, a bucket).
+//!
+//! A right click with a food item starts an item use (`GameContext::start_using_item`) if the
+//! player can eat: the food is not full, the food can always be eaten (golden apples), or the
+//! player is in creative mode. After the use time (vanilla: 32 ticks, 16 for dried kelp, 40 for
+//! honey bottles), the player gets the food, and the stack loses one item (not in creative mode).
+//! A release of the use key, a new held item, or a death stops it.
+//!
+//! The values come from the `food` and `consumable` components of a stack, if it has them (custom
+//! foods), else from the vanilla table (`vanilla_consumable`).
+//!
+//! Not done yet: potions (the `potion_contents` component), the chorus fruit teleport, the
+//! suspicious stew effects, and the sounds of the server (the client plays the eat sounds).
+
+use crate::effects::{self, Effect, EffectType};
+use crate::survival::hunger;
+use endstone::event::ItemUse;
+use endstone::player::gamemode::GameMode;
+use endstone::sandstone::protocol::game::player::inventory::components::StructuredComponent;
+use endstone::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
+use endstone::sandstone::protocol::packets::{EntityEventPacket, Packet};
+use endstone::{GameContext, Hand, ItemStack, PlayerId, Priority, Vec3};
+
+/// The `minecraft:data_component_type` IDs of the food components.
+const FOOD_COMPONENT: i32 = 23;
+const CONSUMABLE_COMPONENT: i32 = 24;
+
+/// The vanilla use time of food and drinks (1.6 seconds).
+pub const DEFAULT_CONSUME_TICKS: u64 = 32;
+
+/// What an item does when a player eats or drinks it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Consumable {
+	/// The food and the saturation that the item gives. `None` for a drink with no food (milk).
+	pub food: Option<(i32, f32)>,
+	/// The player can eat it with full food (golden apples, chorus fruit, suspicious stew).
+	pub can_always_eat: bool,
+	/// The use time in ticks.
+	pub consume_ticks: u64,
+	/// The effects, each with the chance (0 to 1) that the player gets it.
+	pub effects: Vec<(Effect, f32)>,
+	/// The effects that the item removes (honey removes poison).
+	pub cures: Vec<EffectType>,
+	/// The item removes all effects (milk).
+	pub clears_effects: bool,
+	/// The item that stays after the use, for example `"bowl"`.
+	pub remainder: Option<&'static str>,
+}
+
+impl Consumable {
+	fn food(nutrition: i32, saturation: f32) -> Self {
+		Self {
+			food: Some((nutrition, saturation)),
+			can_always_eat: false,
+			consume_ticks: DEFAULT_CONSUME_TICKS,
+			effects: Vec::new(),
+			cures: Vec::new(),
+			clears_effects: false,
+			remainder: None,
+		}
+	}
+
+	fn always(mut self) -> Self {
+		self.can_always_eat = true;
+		self
+	}
+
+	fn ticks(mut self, ticks: u64) -> Self {
+		self.consume_ticks = ticks;
+		self
+	}
+
+	fn effect(mut self, kind: EffectType, duration: i32, amplifier: u8, chance: f32) -> Self {
+		self.effects.push((Effect::new(kind, duration, amplifier), chance));
+		self
+	}
+
+	fn remainder(mut self, item: &'static str) -> Self {
+		self.remainder = Some(item);
+		self
+	}
+}
+
+/// The vanilla food values. The saturation is the value that the food adds (vanilla
+/// `nutrition * saturation_modifier * 2`).
+pub fn vanilla_consumable(item: &str) -> Option<Consumable> {
+	use EffectType as E;
+	let f = Consumable::food;
+	let c = match item.trim_start_matches("minecraft:") {
+		"apple" => f(4, 2.4),
+		"baked_potato" => f(5, 6.0),
+		"beef" => f(3, 1.8),
+		"beetroot" => f(1, 1.2),
+		"beetroot_soup" => f(6, 7.2).remainder("bowl"),
+		"bread" => f(5, 6.0),
+		"carrot" => f(3, 3.6),
+		"chicken" => f(2, 1.2).effect(E::HUNGER, 600, 0, 0.3),
+		"chorus_fruit" => f(4, 2.4).always(),
+		"cod" => f(2, 0.4),
+		"cooked_beef" => f(8, 12.8),
+		"cooked_chicken" => f(6, 7.2),
+		"cooked_cod" => f(5, 6.0),
+		"cooked_mutton" => f(6, 9.6),
+		"cooked_porkchop" => f(8, 12.8),
+		"cooked_rabbit" => f(5, 6.0),
+		"cooked_salmon" => f(6, 9.6),
+		"cookie" => f(2, 0.4),
+		"dried_kelp" => f(1, 0.6).ticks(16),
+		"enchanted_golden_apple" => f(4, 9.6)
+			.always()
+			.effect(E::REGENERATION, 400, 1, 1.0)
+			.effect(E::RESISTANCE, 6000, 0, 1.0)
+			.effect(E::FIRE_RESISTANCE, 6000, 0, 1.0)
+			.effect(E::ABSORPTION, 2400, 3, 1.0),
+		"glow_berries" => f(2, 0.4),
+		"golden_apple" => f(4, 9.6).always().effect(E::REGENERATION, 100, 1, 1.0).effect(E::ABSORPTION, 2400, 0, 1.0),
+		"golden_carrot" => f(6, 14.4),
+		"honey_bottle" => Consumable {
+			cures: vec![E::POISON],
+			..f(6, 1.2).ticks(40).remainder("glass_bottle")
+		},
+		"melon_slice" => f(2, 1.2),
+		"mushroom_stew" => f(6, 7.2).remainder("bowl"),
+		"mutton" => f(2, 1.2),
+		"poisonous_potato" => f(2, 1.2).effect(E::POISON, 100, 0, 0.6),
+		"porkchop" => f(3, 1.8),
+		"potato" => f(1, 0.6),
+		"pufferfish" => f(1, 0.2).effect(E::POISON, 1200, 1, 1.0).effect(E::HUNGER, 300, 2, 1.0).effect(E::NAUSEA, 300, 0, 1.0),
+		"pumpkin_pie" => f(8, 4.8),
+		"rabbit" => f(3, 1.8),
+		"rabbit_stew" => f(10, 12.0).remainder("bowl"),
+		"rotten_flesh" => f(4, 0.8).effect(E::HUNGER, 600, 0, 0.8),
+		"salmon" => f(2, 0.4),
+		"spider_eye" => f(2, 3.2).effect(E::POISON, 100, 0, 1.0),
+		"suspicious_stew" => f(6, 7.2).always().remainder("bowl"),
+		"sweet_berries" => f(2, 0.4),
+		"tropical_fish" => f(1, 0.2),
+		"milk_bucket" => Consumable {
+			food: None,
+			clears_effects: true,
+			..f(0, 0.0).remainder("bucket")
+		},
+		_ => return None,
+	};
+	Some(c)
+}
+
+/// What a stack does when a player eats or drinks it: the vanilla values, changed by the `food`
+/// and `consumable` components of the stack. `None` if the stack is not food or a drink.
+pub fn consumable(stack: &ItemStack) -> Option<Consumable> {
+	if stack.removed_components().contains(&CONSUMABLE_COMPONENT) {
+		return None;
+	}
+	let mut c = vanilla_consumable(stack.name());
+	if stack.removed_components().contains(&FOOD_COMPONENT)
+		&& let Some(c) = &mut c
+	{
+		c.food = None;
+		c.can_always_eat = true;
+	}
+	if let Some(StructuredComponent::Food(food)) = stack.component(FOOD_COMPONENT) {
+		let c = c.get_or_insert_with(|| Consumable::food(0, 0.0));
+		c.food = Some((food.nutrition.0, food.saturation));
+		c.can_always_eat = food.can_always_eat;
+	}
+	if let Some(StructuredComponent::Consumable(consumable)) = stack.component(CONSUMABLE_COMPONENT) {
+		let c = c.get_or_insert_with(|| Consumable {
+			food: None,
+			can_always_eat: true,
+			..Consumable::food(0, 0.0)
+		});
+		c.consume_ticks = (consumable.consume_seconds.max(0.0) * 20.0).round() as u64;
+	}
+	// Vanilla eats only an item with a `consumable` component. The vanilla foods have it by
+	// default; another item needs it in its patch.
+	let vanilla = vanilla_consumable(stack.name()).is_some();
+	c.filter(|_| vanilla || stack.component(CONSUMABLE_COMPONENT).is_some())
+}
+
+/// A player eats or drinks (an attachment).
+#[derive(Debug, Clone)]
+pub struct Eating {
+	pub hand: Hand,
+	/// The tick when the use started.
+	pub start: u64,
+	/// The tick when the player gets the food.
+	pub finish: u64,
+	pub item: ItemStack,
+	pub consumable: Consumable,
+}
+
+/// Stop the meal of a player with no food (for example after a death).
+pub(crate) fn stop_eating(ctx: &mut GameContext, player: PlayerId) {
+	if let Some(p) = ctx.players.get_mut(player) {
+		p.detach::<Eating>();
+	}
+}
+
+pub(crate) fn listen(ctx: &mut GameContext) {
+	ctx.events.listen::<ItemUse>().priority(Priority::NORMAL).ignore_cancelled().handle(|ctx, e| {
+		let Some(consumable) = consumable(&e.item) else { return };
+		let Some(p) = ctx.players.get(e.player) else { return };
+		let can_eat = consumable.food.is_none() || consumable.can_always_eat || p.food() < 20 || p.game_mode == GameMode::Creative;
+		if !can_eat || !ctx.start_using_item(e.player, e.hand) {
+			return;
+		}
+		let start = ctx.tick;
+		if let Some(p) = ctx.players.get_mut(e.player) {
+			p.attach(Eating {
+				hand: e.hand,
+				start,
+				finish: start + consumable.consume_ticks,
+				item: e.item.clone(),
+				consumable,
+			});
+		}
+	});
+}
+
+/// Finish the meals that reached their time, and forget the meals that stopped.
+pub(crate) fn tick(ctx: &mut GameContext) {
+	let tick = ctx.tick;
+	let eaters: Vec<(PlayerId, Eating)> = ctx.players.iter().filter_map(|(id, p)| p.get::<Eating>().map(|e| (id, e.clone()))).collect();
+	for (id, eating) in eaters {
+		let Some(p) = ctx.players.get_mut(id) else { continue };
+		let same_use = p.item_use_start() == Some(eating.start) && p.active_hand() == Some(eating.hand);
+		let same_item = p.item_in_hand(eating.hand).is_some_and(|i| i.is_similar(&eating.item));
+		if !same_use || !same_item {
+			p.detach::<Eating>();
+			continue;
+		}
+		if tick >= eating.finish {
+			finish(ctx, id, eating);
+		}
+	}
+}
+
+fn finish(ctx: &mut GameContext, id: PlayerId, eating: Eating) {
+	ctx.stop_using_item(id);
+	let Some(p) = ctx.players.get_mut(id) else { return };
+	p.detach::<Eating>();
+	// Entity status 9: the client ends the use (the eat animation stops).
+	p.connection.send(Packet::EntityEvent(EntityEventPacket::new(p.entity_id(), EntityStatusEnum::Player9)));
+	let creative = p.game_mode == GameMode::Creative;
+	let c = eating.consumable;
+
+	if let Some((nutrition, saturation)) = c.food {
+		hunger::eat(ctx, id, nutrition, saturation);
+	}
+	if c.clears_effects {
+		effects::clear_effects(ctx, id);
+	}
+	for kind in &c.cures {
+		effects::remove_effect(ctx, id, *kind);
+	}
+	let mut random = ctx.tick.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (eating.start << 7);
+	for (effect, chance) in &c.effects {
+		random ^= random << 13;
+		random ^= random >> 7;
+		random ^= random << 17;
+		let roll = (random >> 11) as f64 / (1u64 << 53) as f64;
+		if roll < *chance as f64 {
+			effects::add_effect(ctx, id, *effect);
+		}
+	}
+	if !creative {
+		use_one(ctx, id, eating.hand, c.remainder);
+	}
+}
+
+/// Remove one item from the hand, and give the remainder (in the hand if the stack is empty, else
+/// in the inventory, else on the ground).
+fn use_one(ctx: &mut GameContext, id: PlayerId, hand: Hand, remainder: Option<&'static str>) {
+	let Some(p) = ctx.players.get_mut(id) else { return };
+	let slot = p.hand_slot(hand);
+	let inventory = p.inventory_mut();
+	let Some(mut stack) = inventory.take(slot) else { return };
+	let remainder = remainder.and_then(ItemStack::of);
+	if stack.count() > 1 {
+		stack.set_count(stack.count() - 1);
+		inventory.set(slot, stack);
+		let Some(remainder) = remainder else { return };
+		if let Some(left) = inventory.add_item(remainder) {
+			let (instance, eyes) = (p.instance(), p.eye_position());
+			crate::death::spawn_item(ctx, instance, Vec3::new(eyes.x, eyes.y - 0.3, eyes.z), left, Vec3::new(0.0, 0.2, 0.0));
+		}
+	} else {
+		inventory.set(slot, remainder);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use endstone::sandstone::protocol::game::player::inventory::components::FoodComponent;
+	use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
+
+	#[test]
+	fn vanilla_foods() {
+		let steak = consumable(&ItemStack::of("cooked_beef").unwrap()).unwrap();
+		assert_eq!((steak.food, steak.consume_ticks, steak.can_always_eat), (Some((8, 12.8)), 32, false));
+		assert_eq!(consumable(&ItemStack::of("dried_kelp").unwrap()).unwrap().consume_ticks, 16);
+		assert!(consumable(&ItemStack::of("golden_apple").unwrap()).unwrap().can_always_eat);
+		let milk = consumable(&ItemStack::of("milk_bucket").unwrap()).unwrap();
+		assert!(milk.food.is_none() && milk.clears_effects && milk.remainder == Some("bucket"));
+		assert!(consumable(&ItemStack::of("stone").unwrap()).is_none());
+	}
+
+	#[test]
+	fn custom_food_components() {
+		let stick = ItemStack::of("stick").unwrap().with_component(StructuredComponent::Food(FoodComponent {
+			nutrition: VarInt(3),
+			saturation: 1.5,
+			can_always_eat: true,
+		}));
+		assert!(consumable(&stick).is_none(), "food with no consumable component");
+		let bread = ItemStack::of("bread").unwrap().with_component(StructuredComponent::Food(FoodComponent {
+			nutrition: VarInt(1),
+			saturation: 0.0,
+			can_always_eat: false,
+		}));
+		assert_eq!(consumable(&bread).unwrap().food, Some((1, 0.0)));
+		let mut no_food = ItemStack::of("apple").unwrap();
+		no_food.remove_component(CONSUMABLE_COMPONENT);
+		assert!(consumable(&no_food).is_none());
+	}
+}

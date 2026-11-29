@@ -30,6 +30,9 @@ pub mod index {
 	pub const POSE: u8 = 6;
 	/// VarInt: ticks frozen in powder snow.
 	pub const TICKS_FROZEN: u8 = 7;
+	/// Living entity, Byte: the hand states. 0x01: a hand uses an item, 0x02: the hand is the off
+	/// hand, 0x04: a riptide spin attack.
+	pub const LIVING_FLAGS: u8 = 8;
 	/// Living entity, Float: health.
 	pub const HEALTH: u8 = 9;
 	/// Avatar (players and mannequins), Byte: the displayed skin parts.

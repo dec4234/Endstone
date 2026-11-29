@@ -210,6 +210,7 @@ impl GameContext {
 		match target {
 			EntityRef::Entity(id) => self.unmount_all(id.into()),
 			EntityRef::Player(id) => {
+				self.stop_using_item(id);
 				if let Some(player) = self.players.get(id) {
 					player.send_death_screen(event.message.unwrap_or_else(|| TextComponent::new("")));
 				}

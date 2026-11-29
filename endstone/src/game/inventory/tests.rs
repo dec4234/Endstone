@@ -442,3 +442,40 @@ fn drop_key_after_a_held_slot_change() {
 	);
 	assert_eq!(ctx.players.get(player).unwrap().inventory().get(slot::hotbar(4)), Some(&stone(31)));
 }
+
+#[test]
+fn item_use_state_release_and_slot_change() {
+	use crate::entity::meta::{MetadataValue, index};
+	use crate::event::PlayerReleaseItem;
+	use sandstone::protocol::packets::SetHeldItemServerPacket;
+	use std::sync::{Arc, Mutex};
+	let (mut ctx, player, _, _rx) = survival();
+	assert!(!ctx.start_using_item(player, Hand::Main), "an empty hand");
+	ctx.players.get_mut(player).unwrap().inventory_mut().set(slot::OFF_HAND, ItemStack::of("bow").unwrap());
+	ctx.tick = 5;
+	assert!(ctx.start_using_item(player, Hand::Off));
+	let p = ctx.players.get(player).unwrap();
+	assert_eq!((p.active_hand(), p.item_use_start()), (Some(Hand::Off), Some(5)));
+	assert_eq!(p.metadata().get(index::LIVING_FLAGS), Some(&MetadataValue::Byte(0x03)));
+
+	let released = Arc::new(Mutex::new(None));
+	let r = released.clone();
+	ctx.events
+		.on(move |_, e: &mut PlayerReleaseItem| *r.lock().unwrap() = Some((e.hand, e.ticks_used, e.item.clone().map(|i| i.name()))));
+	ctx.tick = 25;
+	let release = PlayerActionPacket::new(PlayerActionStatus::ShootArrowOrFinishEating, BlockPos::new(0, 0, 0).to_position(), BlockFace::Bottom, VarInt(0));
+	ctx.handle_packet(player, Packet::PlayerAction(release.clone()));
+	assert_eq!(*released.lock().unwrap(), Some((Hand::Off, 20, Some("minecraft:bow"))));
+	let p = ctx.players.get(player).unwrap();
+	assert!(!p.is_using_item());
+	assert_eq!(p.metadata().get(index::LIVING_FLAGS), Some(&MetadataValue::Byte(0)));
+
+	*released.lock().unwrap() = None;
+	ctx.handle_packet(player, Packet::PlayerAction(release));
+	assert_eq!(*released.lock().unwrap(), None, "no use, no event");
+
+	ctx.start_using_item(player, Hand::Off);
+	ctx.handle_packet(player, Packet::SetHeldItemServer(SetHeldItemServerPacket::new(3)));
+	assert!(!ctx.players.get(player).unwrap().is_using_item(), "a new held slot stops the use");
+	assert_eq!(*released.lock().unwrap(), None);
+}

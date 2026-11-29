@@ -104,6 +104,9 @@ pub struct Player {
 	pub(crate) fall_distance: f64,
 	/// The client says that the player flies (creative mode or `allow_flying`).
 	pub(crate) flying: bool,
+	/// The hand that uses an item (eats, drinks, draws a bow, blocks with a shield) and the tick
+	/// when the use started. See `GameContext::start_using_item`.
+	pub(crate) using_item: Option<(Hand, u64)>,
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
 	/// The health, the max health and the absorption. See `health`.
@@ -175,6 +178,7 @@ impl Player {
 			on_ground: false,
 			fall_distance: 0.0,
 			flying: false,
+			using_item: None,
 			game_mode: spawn.game_mode,
 			previous_game_mode: spawn.previous_game_mode,
 			health: Health::default(),
@@ -390,6 +394,33 @@ impl Player {
 	/// True if the client says that the player flies.
 	pub fn is_flying(&self) -> bool {
 		self.flying
+	}
+
+	/// The hand that uses an item now (eats, drinks, draws a bow, blocks with a shield). See
+	/// `GameContext::start_using_item`.
+	pub fn active_hand(&self) -> Option<Hand> {
+		self.using_item.map(|(hand, _)| hand)
+	}
+
+	pub fn is_using_item(&self) -> bool {
+		self.using_item.is_some()
+	}
+
+	/// The server tick (`ctx.tick`) when the current item use started.
+	pub fn item_use_start(&self) -> Option<u64> {
+		self.using_item.map(|(_, tick)| tick)
+	}
+
+	/// Set the item use state and the hand state metadata (the viewers see the eat or the draw
+	/// animation).
+	pub(crate) fn set_using_item(&mut self, using: Option<(Hand, u64)>) {
+		self.using_item = using;
+		let flags = match using {
+			None => 0,
+			Some((Hand::Main, _)) => 0x01,
+			Some((Hand::Off, _)) => 0x03,
+		};
+		self.tracked.metadata.set(index::LIVING_FLAGS, MetadataValue::Byte(flags));
 	}
 
 	/// Set the velocity of the player on the client (Set Entity Velocity), in blocks for each

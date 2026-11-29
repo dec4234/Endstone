@@ -27,3 +27,5 @@ chrono = { version = "0.4", default-features = false, features = ["clock"], opti
 default = ["debug-scoreboard"]
 # `plugin::DebugScoreboardPlugin`. It adds the sysinfo and chrono crates.
 debug-scoreboard = ["dep:sysinfo", "dep:chrono"]
+# `testing`: a game context, test players and one tick, for the tests of plugins.
+testing = []

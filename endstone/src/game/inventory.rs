@@ -330,6 +330,45 @@ impl GameContext {
 		}
 	}
 
+	/// Start an item use with the item in `hand` (eat, drink, draw a bow, block with a shield).
+	/// The core only keeps the state (`Player::active_hand`, `Player::item_use_start`) and shows
+	/// it to the viewers (the hand state metadata). A plugin decides what the use does and when it
+	/// ends. Returns false if the player is dead, is a spectator, or has no item in the hand.
+	///
+	/// The use stops when the player releases the use key (`PlayerReleaseItem`), changes the held
+	/// slot, swaps the hands or dies, or when a plugin calls `stop_using_item`.
+	pub fn start_using_item(&mut self, player: PlayerId, hand: Hand) -> bool {
+		let tick = self.tick;
+		let Some(p) = self.players.get_mut(player) else { return false };
+		if p.is_dead() || p.game_mode == GameMode::Spectator || p.item_in_hand(hand).is_none() {
+			return false;
+		}
+		p.set_using_item(Some((hand, tick)));
+		true
+	}
+
+	/// Stop the item use of a player. Fires no event.
+	pub fn stop_using_item(&mut self, player: PlayerId) {
+		if let Some(p) = self.players.get_mut(player).filter(|p| p.is_using_item()) {
+			p.set_using_item(None);
+		}
+	}
+
+	/// The player released the use key: fire `PlayerReleaseItem` and stop the use.
+	pub(crate) fn release_item(&mut self, id: PlayerId) {
+		let Some(p) = self.players.get(id) else { return };
+		let Some((hand, start)) = p.using_item else { return };
+		let mut event = crate::event::PlayerReleaseItem {
+			player: id,
+			instance: p.instance(),
+			hand,
+			item: p.item_in_hand(hand).cloned(),
+			ticks_used: self.tick.saturating_sub(start),
+		};
+		self.fire(&mut event);
+		self.stop_using_item(id);
+	}
+
 	/// The drop key outside a window: drop one item or the whole stack of the held slot.
 	pub(crate) fn handle_drop_key(&mut self, id: PlayerId, all: bool) {
 		let Some(player) = self.players.get_mut(id) else { return };
@@ -358,6 +397,7 @@ impl GameContext {
 		if player.game_mode == GameMode::Spectator {
 			return;
 		}
+		player.set_using_item(None);
 		let main = player.hand_slot(Hand::Main);
 		let inventory: &mut PlayerInventory = &mut player.inventory;
 		let off = inventory.take(slot::OFF_HAND);

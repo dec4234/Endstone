@@ -10,3 +10,4 @@
   - interaction events
 - communication
   - title, subtitle, bossbar, etc.
+- anti-cheat

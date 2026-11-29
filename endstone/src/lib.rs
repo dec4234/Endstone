@@ -19,6 +19,8 @@ pub mod plugin;
 pub mod scheduler;
 pub mod server;
 pub mod skin;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod text;
 
 pub use attachment::Attachments;

@@ -907,6 +907,32 @@ impl Event for ItemUse {
 }
 cancellable!(ItemUse);
 
+/// A player released the use key while it used an item (`GameContext::start_using_item`), for
+/// example to shoot a bow before the end of a meal. The item use stops after the event.
+///
+/// The core does not fire it when a plugin stops the use (`GameContext::stop_using_item`), or
+/// when the use stops because the player changed the held item or died.
+#[derive(Debug, Clone)]
+pub struct PlayerReleaseItem {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub hand: Hand,
+	/// The item in the hand now (`None` if the hand is empty).
+	pub item: Option<ItemStack>,
+	/// The number of ticks from the start of the use.
+	pub ticks_used: u64,
+}
+
+impl Event for PlayerReleaseItem {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
 /// A player drops items: the drop key, a click outside a window, or a drop click in a window.
 /// The items are already out of the inventory in the event. The core does not make an item
 /// entity; a plugin can spawn one. A cancelled drop gives the items back.
