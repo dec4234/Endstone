@@ -232,7 +232,14 @@ impl Clicks {
 			self.last.retain(|p, _| ctx.players.get(*p).is_some());
 		}
 		self.last.insert(player, now);
-		(self.handler)(ctx, NpcClick { npc, player, kind });
+		(self.handler)(
+			ctx,
+			NpcClick {
+				npc,
+				player,
+				kind,
+			},
+		);
 	}
 }
 

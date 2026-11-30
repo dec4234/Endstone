@@ -1,8 +1,8 @@
 use super::*;
+use crate::entity::EntityRef;
 use crate::entity::ai::{is_attackable, wrap_degrees, yaw_of};
 use crate::entity::damage::{DamageSource, DamageType};
 use crate::entity::path::tests::{at, world};
-use crate::entity::EntityRef;
 use crate::inventory::MenuKind;
 use crate::player::gamemode::GameMode;
 use crate::testing::{self, TestClient};
@@ -29,7 +29,20 @@ fn run(ctx: &mut GameContext, ticks: usize) {
 
 fn interact(ctx: &mut GameContext, player: PlayerId, npc: EntityId, hand: InteractHand) {
 	let id = ctx.entities.get(npc).unwrap().network_id();
-	testing::receive(ctx, player, Packet::Interact(InteractPacket::new(VarInt(id), hand, LpVec3 { x: 0.0, y: 1.0, z: 0.0 }, false)));
+	testing::receive(
+		ctx,
+		player,
+		Packet::Interact(InteractPacket::new(
+			VarInt(id),
+			hand,
+			LpVec3 {
+				x: 0.0,
+				y: 1.0,
+				z: 0.0,
+			},
+			false,
+		)),
+	);
 }
 
 fn attack(ctx: &mut GameContext, player: PlayerId, npc: EntityId) {

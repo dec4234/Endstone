@@ -35,8 +35,8 @@ use endstone::player::gamemode::GameMode;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_FENCE, STONE_BRICKS};
 use endstone::{
-	BlockPos, Entity, EntityBehavior, EntityId, EntityProfile, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Menu, PerViewerFacing, PlayerNpc, Plugin, Server, ServerConfig, TextColor,
-	TextComponent, Vec3,
+	BlockPos, Entity, EntityBehavior, EntityId, EntityProfile, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Menu, PerViewerFacing, PlayerNpc, Plugin, Server,
+	ServerConfig, TextColor, TextComponent, Vec3,
 };
 use endstone_vanilla::{PvpPlugin, SurvivalPlugin};
 
