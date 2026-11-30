@@ -203,7 +203,7 @@ cancellable!(PlayerChat);
 pub struct PlayerCommand {
 	pub player: PlayerId,
 	pub instance: InstanceId,
-	/// The command with no `/` at the start.
+	/// The command body, excluding the leading command delimiter.
 	pub command: String,
 	cancelled: bool,
 }

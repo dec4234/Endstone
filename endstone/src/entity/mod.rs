@@ -29,6 +29,7 @@
 pub mod ai;
 pub mod damage;
 pub mod meta;
+pub mod npc;
 pub mod path;
 pub mod physics;
 pub(crate) mod track;
@@ -389,6 +390,9 @@ pub struct Entity {
 	pub(crate) physics: Option<Box<Physics>>,
 	/// The health of a living entity.
 	pub(crate) health: Option<Health>,
+	/// The entity takes only damage that bypasses invulnerability (for example `/kill` and the
+	/// void), and mobs do not attack it.
+	invulnerable: bool,
 	attachments: Attachments,
 }
 
@@ -435,6 +439,7 @@ impl Entity {
 			behavior: None,
 			physics: None,
 			health,
+			invulnerable: false,
 			attachments: Attachments::new(),
 		}
 	}
@@ -495,6 +500,24 @@ impl Entity {
 			h.set(max);
 		}
 		self
+	}
+
+	/// See `set_invulnerable`.
+	pub fn with_invulnerable(mut self, invulnerable: bool) -> Self {
+		self.invulnerable = invulnerable;
+		self
+	}
+
+	/// True if the entity takes only damage that bypasses invulnerability.
+	pub fn is_invulnerable(&self) -> bool {
+		self.invulnerable
+	}
+
+	/// An invulnerable entity takes only damage that bypasses invulnerability (for example
+	/// `/kill` and the void), and `ai::is_attackable` is false for it, so mobs do not attack it.
+	/// Use it for NPCs.
+	pub fn set_invulnerable(&mut self, invulnerable: bool) {
+		self.invulnerable = invulnerable;
 	}
 
 	/// True after the death of the entity. The server removes it `damage::DEATH_DURATION` ticks

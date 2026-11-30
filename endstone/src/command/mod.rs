@@ -393,13 +393,21 @@ impl Commands {
 		std::mem::take(&mut self.dirty)
 	}
 
-	/// Read `input` (a `/` at the start is optional). Returns the handler and the arguments.
+	/// Read the command body. Returns the handler and the arguments.
 	fn parse(&self, ctx: &GameContext, sender: CommandSender, input: &str) -> Result<(Executor, Arguments), CommandParseError> {
 		let source = Source {
 			ctx,
 			sender,
 		};
-		let parsed = self.graph.parse(&source, input)?;
+		let parsed = if input.starts_with('/') {
+			// Sandstone consumes an optional prefix. Preserve the slash in the command name.
+			self.graph.parse(&source, &format!("/{input}")).map_err(|mut error| {
+				error.position -= 1;
+				error
+			})?
+		} else {
+			self.graph.parse(&source, input)?
+		};
 		let executor = parsed.handler.expect("only set_handler makes a node executable");
 		let args = parsed.arguments.iter().filter_map(|a| Some((a.name.clone(), ArgumentValue::from_sandstone(&a.value)?))).collect();
 		Ok((executor, Arguments(args)))
@@ -429,7 +437,12 @@ impl GameContext {
 	/// Run a command as `sender`. A `/` at the start is optional. For a player, this fires
 	/// `PlayerCommand` first.
 	pub fn execute_command(&mut self, sender: CommandSender, input: &str) {
-		let mut input = input.strip_prefix('/').unwrap_or(input).to_string();
+		self.execute_command_body(sender, input.strip_prefix('/').unwrap_or(input));
+	}
+
+	/// Run a command whose leading delimiter has already been removed by the client.
+	pub(crate) fn execute_command_body(&mut self, sender: CommandSender, body: &str) {
+		let mut input = body.to_string();
 		if let CommandSender::Player(id) = sender {
 			let Some(instance) = self.players.get(id).map(|p| p.instance()) else { return };
 			let mut event = PlayerCommand::new(id, instance, input);
@@ -437,7 +450,11 @@ impl GameContext {
 			if event.is_cancelled() {
 				return;
 			}
-			input = event.command.strip_prefix('/').map(str::to_string).unwrap_or(event.command);
+			input = if event.command == body {
+				event.command
+			} else {
+				event.command.strip_prefix('/').map(str::to_string).unwrap_or(event.command)
+			};
 		}
 		info!("{} issued server command: /{input}", sender.name(self));
 

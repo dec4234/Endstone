@@ -148,7 +148,10 @@ impl GameContext {
 				.players
 				.get(id)
 				.is_some_and(|p| !p.health.is_dead() && (matches!(p.game_mode, GameMode::Survival | GameMode::Adventure) || source.damage_type.bypasses_invulnerability())),
-			EntityRef::Entity(id) => self.entities.get(id).and_then(|e| e.health.as_ref()).is_some_and(|h| !h.is_dead()),
+			EntityRef::Entity(id) => self
+				.entities
+				.get(id)
+				.is_some_and(|e| e.health.as_ref().is_some_and(|h| !h.is_dead()) && (!e.is_invulnerable() || source.damage_type.bypasses_invulnerability())),
 		}
 	}
 

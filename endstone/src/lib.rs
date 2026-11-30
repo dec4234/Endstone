@@ -26,6 +26,7 @@ pub mod text;
 pub use attachment::Attachments;
 pub use command::{CommandContext, CommandError, CommandResult, CommandSender};
 pub use config::{ForwardingMode, NetworkLimits, ProxyConfig, ServerConfig};
+pub use entity::npc::{NpcClick, NpcClickKind, NpcLook, PlayerNpc};
 pub use entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, PerViewerFacing};
 pub use event::{Cancellable, Event, EventBus, Priority};
 pub use game::GameContext;

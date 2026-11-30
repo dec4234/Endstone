@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 endstone.workspace = true
 endstone-vanilla.workspace = true
+endstone-skins.workspace = true
 sandstone.workspace = true
 tokio.workspace = true
 log.workspace = true

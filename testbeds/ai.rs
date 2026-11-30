@@ -6,6 +6,9 @@
 //! - Three guides stand in front of spawn. "Guide" keeps its body facing spawn, "TurningGuide"
 //!   turns to follow the nearest player, and "PersonalGuide" faces each nearby viewer on their own
 //!   client. Leave their range to see their idle facing. Right-click any of them for help.
+//! - "Shop" (a `PlayerNpc`, milestone 15.5) has the skin of the Mojang account "Notch" (the
+//!   server must reach the Mojang API). It looks at the nearest player, it is not in the tab
+//!   list, and a right or left click opens a menu. Hits do not hurt it.
 //! - `/zombies [count]`: hostile zombies 12 blocks away. They stroll and look around until they
 //!   see you, then they walk to you and hit you once a second (3 damage and knockback). Hit one:
 //!   the zombies near it attack you too. Go behind a wall: after 3 seconds they forget you.
@@ -32,7 +35,7 @@ use endstone::player::gamemode::GameMode;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_FENCE, STONE_BRICKS};
 use endstone::{
-	BlockPos, Entity, EntityBehavior, EntityId, EntityProfile, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, PerViewerFacing, Plugin, Server, ServerConfig, TextColor,
+	BlockPos, Entity, EntityBehavior, EntityId, EntityProfile, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Menu, PerViewerFacing, PlayerNpc, Plugin, Server, ServerConfig, TextColor,
 	TextComponent, Vec3,
 };
 use endstone_vanilla::{PvpPlugin, SurvivalPlugin};
@@ -209,6 +212,32 @@ impl Plugin for AiTestbed {
 			};
 			ctx.spawn_entity(world, npc);
 		}
+
+		// A lobby NPC that opens a menu (milestone 15.5).
+		let shop = PlayerNpc::new("§6Shop", Vec3::new(6.5, TOP as f64, 5.5))
+			.rotation(180.0, 0.0)
+			.opens_menu(|ctx, _, player| {
+				let name = ctx.players.get(player)?.name.clone();
+				let mut menu = Menu::chest(3, format!("Shop for {name}")).read_only();
+				for (slot, item) in [(11, "diamond_sword"), (13, "golden_apple"), (15, "bow")] {
+					menu.set(slot, ItemStack::of(item));
+				}
+				Some(menu.on_click(|ctx, click| {
+					if let Some(p) = ctx.players.get_mut(click.player) {
+						p.send_message(TextComponent::new(format!("Shop: you clicked slot {}.", click.slot)).color(TextColor::Gold));
+						if let Some(it) = click.item.clone() {
+							p.inventory_mut().add_item(it);
+						}
+					}
+				}))
+			})
+			.spawn(ctx, world)
+			.expect("the world exists");
+		endstone_skins::set_skin_from_account(ctx, shop, "Notch", |_, result| {
+			if let Err(e) = result {
+				log::warn!("The shop NPC has no skin: {e}");
+			}
+		});
 
 		ctx.commands.register(
 			literal("zombies")

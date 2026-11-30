@@ -158,6 +158,31 @@ fn error_is_shown_to_the_player() {
 }
 
 #[test]
+fn extra_slash_must_be_part_of_the_registered_command_name() {
+	let mut ctx = context();
+	let calls = register_go(&mut ctx);
+	let (player, mut rx) = join(&mut ctx, "Alex", 0);
+	let sender = CommandSender::Player(player);
+
+	ctx.handle_packet(player, Packet::ChatCommand(ChatCommandPacket::new("/go arena".into())));
+	ctx.execute_command(sender, "//go arena");
+	ctx.execute_command(CommandSender::Console, "//go arena");
+	assert!(calls.lock().unwrap().is_empty());
+	assert_eq!(messages(&mut rx).len(), 4);
+
+	ctx.handle_packet(player, Packet::ChatCommand(ChatCommandPacket::new("go arena".into())));
+	ctx.execute_command(sender, "/go arena");
+	assert_eq!(*calls.lock().unwrap(), ["arena:None", "arena:None"]);
+
+	ctx.commands.register(literal("/custom").executes(|ctx, cmd| {
+		cmd.reply(ctx, "custom ran");
+		Ok(())
+	}));
+	ctx.handle_packet(player, Packet::ChatCommand(ChatCommandPacket::new("/custom".into())));
+	assert_eq!(messages(&mut rx), ["custom ran"]);
+}
+
+#[test]
 fn handler_error_is_shown_to_the_sender() {
 	let mut ctx = context();
 	ctx.commands.register(literal("fail").executes(|_, _| Err("No way".into())));

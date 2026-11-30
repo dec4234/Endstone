@@ -5,9 +5,12 @@
   - Two faces that each cover only part of one 1/16 cell are not combined. The vanilla engine combines the exact shapes.
   - set_lighting after players joined changes only the chunks that they get after the change
 - npcs
-  - head follow
-  - player-like ai
   - interaction events
 - communication
   - title, subtitle, bossbar, etc.
+  - scoreboard
+  - holograms
+- ui
+  - menu inventories
+  - inside inventory menu? hotbar menu?
 - anti-cheat

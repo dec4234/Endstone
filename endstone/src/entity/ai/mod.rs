@@ -591,6 +591,7 @@ impl Ai<'_> {
 // ---------------------------------------------------------------------------------------------
 
 type InteractHandler = Box<dyn FnMut(&mut GameContext, EntityId, PlayerId, Hand) + Send>;
+type AttackHandler = Box<dyn FnMut(&mut GameContext, EntityId, PlayerId) + Send>;
 
 /// An `EntityBehavior` with AI: a goal selector for actions (`goals`), one for targets
 /// (`targets`), and the mob state (`mob`). Each tick: the sensor, the target goals, the goals,
@@ -604,6 +605,7 @@ pub struct AiBehavior {
 	pub targets: GoalSelector,
 	pub mob: Mob,
 	on_interact: Option<InteractHandler>,
+	on_attack: Option<AttackHandler>,
 }
 
 impl Debug for AiBehavior {
@@ -624,6 +626,7 @@ impl AiBehavior {
 			targets: GoalSelector::new(),
 			mob: Mob::new(entity_type),
 			on_interact: None,
+			on_attack: None,
 		}
 	}
 
@@ -667,6 +670,13 @@ impl AiBehavior {
 		self.on_interact = Some(Box::new(handler));
 		self
 	}
+
+	/// Run `handler` when a player left-clicks (attacks) the entity, after the
+	/// `PlayerAttackEntity` listeners (for example the damage of a PvP plugin).
+	pub fn on_attack(mut self, handler: impl FnMut(&mut GameContext, EntityId, PlayerId) + Send + 'static) -> Self {
+		self.on_attack = Some(Box::new(handler));
+		self
+	}
 }
 
 impl EntityBehavior for AiBehavior {
@@ -700,6 +710,12 @@ impl EntityBehavior for AiBehavior {
 	fn interact(&mut self, ctx: &mut GameContext, entity: EntityId, player: PlayerId, hand: Hand) {
 		if let Some(handler) = &mut self.on_interact {
 			handler(ctx, entity, player, hand);
+		}
+	}
+
+	fn attack(&mut self, ctx: &mut GameContext, entity: EntityId, player: PlayerId) {
+		if let Some(handler) = &mut self.on_attack {
+			handler(ctx, entity, player);
 		}
 	}
 
@@ -791,11 +807,11 @@ impl TargetFilter {
 }
 
 /// True if a mob can attack the target: a player that is alive and in survival or adventure
-/// mode, or a living entity that is alive.
+/// mode, or a living entity that is alive and not invulnerable.
 pub fn is_attackable(ctx: &GameContext, target: EntityRef) -> bool {
 	match target {
 		EntityRef::Player(id) => ctx.players.get(id).is_some_and(|p| !p.is_dead() && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)),
-		EntityRef::Entity(id) => ctx.entities.get(id).is_some_and(|e| e.health().is_some_and(|h| !h.is_dead())),
+		EntityRef::Entity(id) => ctx.entities.get(id).is_some_and(|e| !e.is_invulnerable() && e.health().is_some_and(|h| !h.is_dead())),
 	}
 }
 

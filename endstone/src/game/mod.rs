@@ -247,12 +247,12 @@ impl GameContext {
 			// ignores the signatures.
 			Packet::ChatCommand(p) => {
 				if self.check_chat_text(id, &p.command) {
-					self.execute_command(CommandSender::Player(id), &p.command);
+					self.execute_command_body(CommandSender::Player(id), &p.command);
 				}
 			}
 			Packet::SignedChatCommand(p) => {
 				if self.check_chat_text(id, &p.command) {
-					self.execute_command(CommandSender::Player(id), &p.command);
+					self.execute_command_body(CommandSender::Player(id), &p.command);
 				}
 			}
 			Packet::CommandSuggestionsRequest(p) => {

@@ -369,6 +369,23 @@ conversion, the charged creeper (lightning), mob armor and items, and saving mob
 Add a `PlayerNpc` helper: a player entity with a custom skin (texture and signature), a name tag,
 and an option to hide it from the tab list. Lobbies use these as menus. It can use the AI goals.
 
+**Done 2026-11-29.** `entity::npc`: `PlayerNpc` (a builder for an `Entity` of the `player` type):
+`new(name, position)` (the profile name is the name tag, at most 16 characters, legacy `§` colors
+work), `skin`, `listed` (false by default: no tab list entry), `rotation`, `look` (`NpcLook`:
+`NearestPlayer(range)`, the default with 8 blocks, is `LookAtPlayer::always` with the body turn
+and the spawn snapback; `EachViewer(range)` is `PerViewerFacing`; `Fixed`), `goal` and `ai` (all
+AI goals, for example `RandomStroll`), `invulnerable` (true by default), `on_click` (`NpcClick`
+with `NpcClickKind::Right` or `Left`: the main hand only, and one click of each player in
+`click_cooldown`, 4 ticks), `opens_menu`, `build` and `spawn`. The physics of the NPC cannot be
+pushed. Core: `Entity::with_invulnerable`, `is_invulnerable` and `set_invulnerable` (only damage
+that bypasses invulnerability, such as the void, hurts it, and `ai::is_attackable` is false, so
+mobs and PvP do not hurt it), and `AiBehavior::on_attack` (left clicks). Tests in
+`entity::npc::tests` (6). `testbeds/ai.rs` has a "Shop" NPC with the skin of the account "Notch"
+(`endstone_skins::set_skin_from_account`), checked with a client (Gravel): the gold name tag, the
+skin, no tab entry, the head follows the player, a right or left click opens the shop menu, and a
+sword hit does not hurt it. Not done yet: a hidden name tag or a name tag of more than 16
+characters (needs scoreboard teams or a hologram entity).
+
 Done when: 200 zombies with AI follow a player through a maze and around walls, the tick stays
 below 50 ms, and no mob walks through a block. A lobby NPC with a custom skin looks at the
 nearest player and opens a menu on a click.
