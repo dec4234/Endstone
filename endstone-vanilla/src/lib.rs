@@ -6,8 +6,11 @@
 //! It also adds the vanilla commands `/tp` and `/gamemode` (see `commands`), and a player respawns
 //! in the overworld. `DeathPlugin` (see `death`) adds the death messages and the item drops.
 //! `SurvivalPlugin` (see `survival`) adds fall damage, hunger, eating, the damage of the world
-//! and the status effects (see `effects`).
+//! and the status effects (see `effects`). `BlocksPlugin` (see `blocks`) adds the vanilla
+//! placement rules: fences and walls connect, doors have two halves and open, and torches hang
+//! on walls.
 
+pub mod blocks;
 pub mod commands;
 pub mod death;
 pub mod effects;
@@ -17,6 +20,7 @@ pub mod pvp;
 pub mod storage;
 pub mod survival;
 
+pub use blocks::BlocksPlugin;
 pub use death::DeathPlugin;
 pub use mobs::MobsPlugin;
 pub use pvp::{CombatStyle, PvpPlugin};

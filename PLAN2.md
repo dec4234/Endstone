@@ -540,6 +540,20 @@ The core has `BlockPlacementRule` (`block_place` and `block_update`), but only t
 (logs and glass). Many blocks need more than one state from the item. Put the vanilla rules in
 `endstone-vanilla` as one plugin. Add to the core only what the trait cannot do now.
 
+Status: partly done. The core has `other_parts` (multi-block placement, one `BlockPlace` with
+`other_parts`), `block_use` with the cancelable `BlockUse` event, `sneaking` in
+`PlacementState`, direction helpers (`horizontal_facing`, `nearest_looking`) and shape helpers
+(`is_face_sturdy`, `can_support_center`). `endstone-vanilla` has `BlocksPlugin` with rules for
+fences, walls, panes and bars, stairs, doors, trapdoors, fence gates, torches, signs, banners,
+heads, coral fans, ladders, buttons, levers, lanterns, beds, tall plants and double chests.
+The `facing` module has the facing of furnaces, pistons, dispensers, observers, hoppers,
+shulker boxes, anvils, glazed terracotta and other directional blocks, end rods and lightning
+rods, amethyst clusters, repeaters and comparators (with use), campfires, grindstones, bells,
+tripwire hooks, the orientation of crafters and jigsaw blocks, and the axis of logs and pillars.
+Multi-block break works through `block_update` (a half with no other half becomes air). Still
+to do: scheduled block ticks (buttons), slabs, hanging signs, cocoa, big dripleaf, shelf
+mushrooms, sounds, and item drops for blocks that break with their support.
+
 ### 23.1 Core API changes
 
 1. Multi-block placement: let `block_place` return more than one block (for example, the lower

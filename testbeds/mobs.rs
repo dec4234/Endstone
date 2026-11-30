@@ -28,7 +28,7 @@ use endstone::{BlockPos, EntityId, GameContext, Instance, InstanceId, ItemStack,
 use endstone_vanilla::mobs::spawning::count;
 use endstone_vanilla::mobs::{MobCategory, MobKind, MobRules, MobState, create_baby, spawn};
 use endstone_vanilla::survival::{Difficulty, SurvivalRules};
-use endstone_vanilla::{DeathPlugin, MobsPlugin, PvpPlugin, SurvivalPlugin};
+use endstone_vanilla::{BlocksPlugin, DeathPlugin, MobsPlugin, PvpPlugin, SurvivalPlugin};
 
 /// The top of the ground: the first block above the grass.
 const TOP: i32 = -60;
@@ -230,6 +230,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(PvpPlugin::default())
 		.plugin(DeathPlugin::new())
 		.plugin(MobsPlugin::new())
+		.plugin(BlocksPlugin)
 		.plugin(LoggingPlugin)
 		.build()
 		.run()

@@ -75,9 +75,10 @@ fn has_headgear(ai: &Ai) -> bool {
 }
 
 fn under_cover(ai: &Ai) -> bool {
-	ai.ctx.instances.get(ai.instance()).is_some_and(|world| {
-		world.dimension_type.has_skylight && world.sky_light(block_pos(ai.eye_position())).is_some_and(|light| light < 15)
-	})
+	ai.ctx
+		.instances
+		.get(ai.instance())
+		.is_some_and(|world| world.dimension_type.has_skylight && world.sky_light(block_pos(ai.eye_position())).is_some_and(|light| light < 15))
 }
 
 /// The vanilla damage of a mob to a player at a difficulty.

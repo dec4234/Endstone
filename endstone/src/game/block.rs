@@ -5,12 +5,12 @@
 //! client keeps the server state of each predicted block: the new block if the server changed it,
 //! or the old block if a listener cancelled the change.
 
-use crate::event::{BlockBreak, BlockPlace, Event};
+use crate::event::{BlockBreak, BlockPlace, BlockUse, Event};
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::block::{ALL_FACES, BlockPos, block_for_item, block_name, is_air, opposite};
 use crate::instance::chunk::ChunkPos;
-use crate::instance::placement::{PlacementState, UpdateState};
+use crate::instance::placement::{PlacementState, UpdateState, UseState};
 use crate::instance::view::ChunkView;
 use crate::player::gamemode::GameMode;
 use crate::player::{Hand, Player, PlayerId, Vec3};
@@ -138,8 +138,12 @@ impl GameContext {
 		let against = BlockPos::from_position(&p.location);
 		let target = against.relative(p.face);
 		let cursor = Vec3::new(p.cursor_position_x as f64, p.cursor_position_y as f64, p.cursor_position_z as f64);
-		if !self.player_place_block(id, hand, against, target, p.face, cursor) {
-			self.resend_blocks(id, &[against, target]);
+		if self.player_use_block(id, hand, against, p.face, cursor) {
+			return;
+		}
+		let mut resend = vec![against, target];
+		if !self.player_place_block(id, hand, against, target, p.face, cursor, &mut resend) {
+			self.resend_blocks(id, &resend);
 			// The client may have used an item for a block that it predicted.
 			if let Some(player) = self.players.get_mut(id) {
 				let slot = player.hand_slot(hand);
@@ -148,8 +152,55 @@ impl GameContext {
 		}
 	}
 
-	/// Returns false if no block was placed.
-	fn player_place_block(&mut self, id: PlayerId, hand: Hand, against: BlockPos, target: BlockPos, face: BlockFace, cursor: Vec3) -> bool {
+	/// Run the `block_use` of the rule of the clicked block. Returns true if the block used the
+	/// click, so the item in the hand is not placed.
+	fn player_use_block(&mut self, id: PlayerId, hand: Hand, pos: BlockPos, face: BlockFace, cursor: Vec3) -> bool {
+		let Some(player) = self.players.get(id) else { return false };
+		// Like vanilla: a sneaking player with an item in a hand uses the item, not the block.
+		if player.is_sneaking() && (player.item_in_hand(Hand::Main).is_some() || player.item_in_hand(Hand::Off).is_some()) {
+			return false;
+		}
+		let instance_id = player.instance;
+		let Some(instance) = self.instances.get(instance_id) else { return false };
+		let Some(block) = instance.get_block(pos) else { return false };
+		let Some(rule) = self.placement_rules.get(block) else { return false };
+		if !within_reach(player, pos) {
+			return false;
+		}
+		let state = UseState {
+			instance,
+			position: pos,
+			block,
+			face,
+			cursor,
+			hand,
+			player_position: player.position,
+			yaw: player.yaw,
+			pitch: player.pitch,
+		};
+		let Some(new) = rule.block_use(&state) else { return false };
+
+		let mut event = BlockUse::new(id, instance_id, pos, face, cursor, hand, block, new);
+		self.fire(&mut event);
+		if event.is_cancelled() {
+			// The client can show the change first, for example a door that opens. A door has
+			// two blocks.
+			self.resend_blocks(id, &[pos, pos.offset(0, 1, 0), pos.offset(0, -1, 0)]);
+			return true;
+		}
+		if event.new_block != block
+			&& let Some(instance) = self.instances.get_mut(instance_id)
+			&& instance.set_block(pos, event.new_block)
+		{
+			self.update_neighbors(instance_id, pos);
+		}
+		true
+	}
+
+	/// Returns false if no block was placed. Adds the positions that the client can have changed
+	/// to `resend`.
+	#[allow(clippy::too_many_arguments)]
+	fn player_place_block(&mut self, id: PlayerId, hand: Hand, against: BlockPos, target: BlockPos, face: BlockFace, cursor: Vec3, resend: &mut Vec<BlockPos>) -> bool {
 		let Some(player) = self.players.get(id) else { return false };
 		let instance_id = player.instance;
 		let Some(instance) = self.instances.get(instance_id) else { return false };
@@ -166,6 +217,7 @@ impl GameContext {
 		if !instance.get_block(target).is_some_and(can_replace) {
 			return false;
 		}
+		let mut other_parts = Vec::new();
 		if let Some(rule) = self.placement_rules.get(block) {
 			let state = PlacementState {
 				instance,
@@ -176,27 +228,47 @@ impl GameContext {
 				player_position: player.position,
 				yaw: player.yaw,
 				pitch: player.pitch,
+				sneaking: player.is_sneaking(),
 			};
 			match rule.block_place(&state) {
 				Some(new) => block = new,
 				None => return false,
 			}
+			other_parts = rule.other_parts(&state, block);
+		}
+		resend.extend(other_parts.iter().map(|(pos, _)| *pos));
+		let parts_fit = other_parts
+			.iter()
+			.all(|(pos, _)| *pos != target && player.chunks.has(ChunkPos::of_block(pos.x, pos.z)) && instance.get_block(*pos).is_some_and(can_replace));
+		if !parts_fit {
+			return false;
 		}
 		// After the placement rule, because the rule can change the shape (for example a top slab).
-		if self.players.in_instance(instance_id).any(|p| p.game_mode != GameMode::Spectator && in_block(p.position, target, block)) {
+		let blocks = || std::iter::once((target, block)).chain(other_parts.iter().copied());
+		if self
+			.players
+			.in_instance(instance_id)
+			.any(|p| p.game_mode != GameMode::Spectator && blocks().any(|(pos, state)| in_block(p.position, pos, state)))
+		{
 			return false;
 		}
 
-		let mut event = BlockPlace::new(id, instance_id, target, against, face, cursor, hand, item, block);
+		let mut event = BlockPlace::new(id, instance_id, target, against, face, cursor, hand, item, block, other_parts);
 		self.fire(&mut event);
 		if event.is_cancelled() {
+			resend.extend(event.other_parts.iter().map(|(pos, _)| *pos));
 			return false;
 		}
 		let Some(instance) = self.instances.get_mut(instance_id) else { return false };
 		if !instance.set_block(target, event.block) {
 			return false;
 		}
+		// Set all parts before the neighbor updates, so that each part sees the others.
+		let placed: Vec<BlockPos> = event.other_parts.iter().filter(|(pos, state)| instance.set_block(*pos, *state)).map(|(pos, _)| *pos).collect();
 		self.update_neighbors(instance_id, target);
+		for pos in placed {
+			self.update_neighbors(instance_id, pos);
+		}
 		self.use_one_item(id, hand);
 		true
 	}
@@ -594,6 +666,60 @@ mod tests {
 		fn block_update(&self, _state: &UpdateState) -> i32 {
 			DIRT
 		}
+	}
+
+	/// A two-block pillar: dirt with stone on top. Use turns the dirt to grass.
+	struct PillarRule;
+
+	impl BlockPlacementRule for PillarRule {
+		fn other_parts(&self, state: &PlacementState, _block: i32) -> Vec<(BlockPos, i32)> {
+			vec![(state.position.offset(0, 1, 0), STONE)]
+		}
+
+		fn block_use(&self, _state: &UseState) -> Option<i32> {
+			default_state("grass_block")
+		}
+	}
+
+	#[test]
+	fn rules_place_other_parts_and_use_blocks() {
+		let (mut ctx, player, [a, ..], mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		assert!(ctx.placement_rules.register("dirt", PillarRule));
+		let base = BlockPos::new(2, -60, 0);
+		ctx.instances.get_mut(a).unwrap().set_block(BlockPos::new(3, -59, 0), STONE);
+
+		hold(&mut ctx, player, "dirt");
+		click(&mut ctx, player, BlockPos::new(3, -61, 0), BlockFace::Top, 1);
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(BlockPos::new(3, -60, 0)), Some(AIR), "no space for the second part");
+		ctx.sync_blocks();
+		assert!(
+			block_updates(&packets(&mut rx)).contains(&(BlockPos::new(3, -59, 0), STONE)),
+			"the client gets the old block of each part"
+		);
+
+		let parts = std::sync::Arc::new(std::sync::Mutex::new(0));
+		let seen = parts.clone();
+		ctx.events.on(move |_, e: &mut BlockPlace| *seen.lock().unwrap() = e.other_parts.len());
+		click(&mut ctx, player, BlockPos::new(2, -61, 0), BlockFace::Top, 2);
+		let instance = ctx.instances.get(a).unwrap();
+		assert_eq!(instance.get_block(base), Some(DIRT));
+		assert_eq!(instance.get_block(base.offset(0, 1, 0)), Some(STONE));
+		assert_eq!(*parts.lock().unwrap(), 1, "one event for both parts");
+
+		// Use changes the block and places nothing, also with an item in the hand.
+		click(&mut ctx, player, base, BlockFace::North, 3);
+		let instance = ctx.instances.get(a).unwrap();
+		assert_eq!(instance.get_block(base), default_state("grass_block"));
+		assert_eq!(instance.get_block(base.relative(BlockFace::North)), Some(AIR));
+
+		ctx.instances.get_mut(a).unwrap().set_block(base, DIRT);
+		ctx.events.on(|_, e: &mut BlockUse| e.cancel());
+		packets(&mut rx);
+		click(&mut ctx, player, base, BlockFace::North, 4);
+		ctx.sync_blocks();
+		assert_eq!(ctx.instances.get(a).unwrap().get_block(base), Some(DIRT), "a cancelled use keeps the block");
+		assert!(block_updates(&packets(&mut rx)).contains(&(base, DIRT)), "the client gets the block again");
 	}
 
 	#[test]

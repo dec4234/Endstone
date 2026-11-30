@@ -348,6 +348,9 @@ cancellable!(BlockBreak);
 ///
 /// Change `block` to place another state. Cancel the event to place nothing. The server sends
 /// the old blocks to the client again, so the client does not show a block that is not there.
+///
+/// A block with more than one part (a door, a bed, a tall flower) fires one event. `block` is
+/// the part at `position`, and `other_parts` has the other parts.
 #[derive(Debug, Clone)]
 pub struct BlockPlace {
 	pub player: PlayerId,
@@ -366,12 +369,26 @@ pub struct BlockPlace {
 	pub item: ItemStack,
 	/// The state to place.
 	pub block: i32,
+	/// The other blocks that the placement rule places with `block`, for example the upper half
+	/// of a door. The server checked that each position had air, water or lava.
+	pub other_parts: Vec<(BlockPos, i32)>,
 	cancelled: bool,
 }
 
 impl BlockPlace {
 	#[allow(clippy::too_many_arguments)]
-	pub(crate) fn new(player: PlayerId, instance: InstanceId, position: BlockPos, against: BlockPos, face: BlockFace, cursor: Vec3, hand: Hand, item: ItemStack, block: i32) -> Self {
+	pub(crate) fn new(
+		player: PlayerId,
+		instance: InstanceId,
+		position: BlockPos,
+		against: BlockPos,
+		face: BlockFace,
+		cursor: Vec3,
+		hand: Hand,
+		item: ItemStack,
+		block: i32,
+		other_parts: Vec<(BlockPos, i32)>,
+	) -> Self {
 		Self {
 			player,
 			instance,
@@ -382,6 +399,7 @@ impl BlockPlace {
 			hand,
 			item,
 			block,
+			other_parts,
 			cancelled: false,
 		}
 	}
@@ -401,6 +419,61 @@ impl Event for BlockPlace {
 	}
 }
 cancellable!(BlockPlace);
+
+/// A player uses (right clicks) a block that has a placement rule with `block_use`, for example
+/// a door, a trapdoor or a fence gate. The event comes after the rule.
+///
+/// Change `new_block` to set another state. Cancel the event to keep the block. The server sends
+/// the block to the client again, because the client can show the change before the server.
+/// The player does not place the item in the hand, also when the event is cancelled.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockUse {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub position: BlockPos,
+	/// The face that the player clicked.
+	pub face: BlockFace,
+	/// The position of the crosshair on the face, from 0 to 1 on each axis.
+	pub cursor: Vec3,
+	pub hand: Hand,
+	/// The state before the use.
+	pub block: i32,
+	/// The state after the use.
+	pub new_block: i32,
+	cancelled: bool,
+}
+
+impl BlockUse {
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, position: BlockPos, face: BlockFace, cursor: Vec3, hand: Hand, block: i32, new_block: i32) -> Self {
+		Self {
+			player,
+			instance,
+			position,
+			face,
+			cursor,
+			hand,
+			block,
+			new_block,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for BlockUse {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(BlockUse);
 
 /// An instance starts a full save (`ctx.save_instance`, `ctx.save_all`, an autosave or the
 /// shutdown). The chunks are copied after this event, so a listener can still change blocks.

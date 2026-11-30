@@ -83,6 +83,78 @@ pub fn opposite(face: BlockFace) -> BlockFace {
 	}
 }
 
+/// The four horizontal faces, clockwise from north.
+pub const HORIZONTAL_FACES: [BlockFace; 4] = [BlockFace::North, BlockFace::East, BlockFace::South, BlockFace::West];
+
+/// True for north, south, west and east.
+pub fn is_horizontal(face: BlockFace) -> bool {
+	!matches!(face, BlockFace::Top | BlockFace::Bottom)
+}
+
+/// The next horizontal face clockwise, seen from above (north to east). Top and bottom do not
+/// change.
+pub fn rotate_clockwise(face: BlockFace) -> BlockFace {
+	match face {
+		BlockFace::North => BlockFace::East,
+		BlockFace::East => BlockFace::South,
+		BlockFace::South => BlockFace::West,
+		BlockFace::West => BlockFace::North,
+		other => other,
+	}
+}
+
+/// The next horizontal face counterclockwise, seen from above (north to west). Top and bottom do
+/// not change.
+pub fn rotate_counter_clockwise(face: BlockFace) -> BlockFace {
+	if is_horizontal(face) {
+		opposite(rotate_clockwise(face))
+	} else {
+		face
+	}
+}
+
+/// The value of a face in block states: `down`, `up`, `north`, `south`, `west` or `east`.
+pub fn face_name(face: BlockFace) -> &'static str {
+	match face {
+		BlockFace::Bottom => "down",
+		BlockFace::Top => "up",
+		BlockFace::North => "north",
+		BlockFace::South => "south",
+		BlockFace::West => "west",
+		BlockFace::East => "east",
+	}
+}
+
+/// The face of a block state value, for example the `facing` property.
+pub fn face_by_name(name: &str) -> Option<BlockFace> {
+	ALL_FACES.into_iter().find(|f| face_name(*f) == name)
+}
+
+/// The horizontal direction that an entity with this yaw looks in (vanilla
+/// `Direction.fromYRot`). Yaw 0 is south and yaw 90 is west.
+pub fn horizontal_facing(yaw: f32) -> BlockFace {
+	match ((yaw as f64 / 90.0 + 0.5).floor() as i64).rem_euclid(4) {
+		0 => BlockFace::South,
+		1 => BlockFace::West,
+		2 => BlockFace::North,
+		_ => BlockFace::East,
+	}
+}
+
+/// The six directions, nearest to the look direction first (vanilla
+/// `Direction.orderedByNearest`).
+pub fn nearest_looking(yaw: f32, pitch: f32) -> [BlockFace; 6] {
+	let (yaw, pitch) = ((yaw as f64).to_radians(), (pitch as f64).to_radians());
+	let look = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+	let mut faces = ALL_FACES;
+	let dot = |face: BlockFace| {
+		let (x, y, z) = face_offset(face);
+		x as f64 * look.0 + y as f64 * look.1 + z as f64 * look.2
+	};
+	faces.sort_by(|a, b| dot(*b).total_cmp(&dot(*a)));
+	faces
+}
+
 static BLOCK_BY_NAME: LazyLock<HashMap<&'static str, usize>> = LazyLock::new(|| BLOCKS.iter().enumerate().map(|(i, b)| (b.name, i)).collect());
 static ITEM_BY_NAME: LazyLock<HashMap<&'static str, i32>> = LazyLock::new(|| ITEMS.iter().enumerate().map(|(i, name)| (*name, i as i32)).collect());
 
@@ -291,5 +363,26 @@ mod tests {
 			assert_eq!(pos.relative(face).relative(opposite(face)), pos);
 		}
 		assert_eq!(BlockPos::containing(-0.5, 64.9, 15.99), BlockPos::new(-1, 64, 15));
+	}
+
+	#[test]
+	fn directions() {
+		for face in HORIZONTAL_FACES {
+			assert_eq!(rotate_counter_clockwise(rotate_clockwise(face)), face);
+			assert_eq!(face_by_name(face_name(face)), Some(face));
+		}
+		assert_eq!(rotate_clockwise(BlockFace::North), BlockFace::East);
+		assert_eq!(rotate_counter_clockwise(BlockFace::North), BlockFace::West);
+		assert_eq!(rotate_clockwise(BlockFace::Top), BlockFace::Top);
+		assert_eq!(horizontal_facing(0.0), BlockFace::South);
+		assert_eq!(horizontal_facing(90.0), BlockFace::West);
+		assert_eq!(horizontal_facing(-90.0), BlockFace::East);
+		assert_eq!(horizontal_facing(179.0), BlockFace::North);
+		assert_eq!(horizontal_facing(-179.0), BlockFace::North);
+		assert_eq!(nearest_looking(0.0, 90.0)[0], BlockFace::Bottom, "pitch 90 looks down");
+		let order = nearest_looking(-80.0, 20.0);
+		assert_eq!(order[0], BlockFace::East);
+		assert_eq!(order[1], BlockFace::Bottom);
+		assert_eq!(order[5], BlockFace::West);
 	}
 }

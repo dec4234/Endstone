@@ -37,7 +37,7 @@ use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GR
 use endstone::{BlockPos, EntityRef, GameContext, Instance, ItemStack, PlayerId, Plugin, Priority, Server, ServerConfig, TextColor, TextComponent, Vec3};
 use endstone_vanilla::effects::{self, Effect, EffectType};
 use endstone_vanilla::survival::{Difficulty, SurvivalRules, environment, hunger};
-use endstone_vanilla::{DeathPlugin, SurvivalPlugin};
+use endstone_vanilla::{BlocksPlugin, DeathPlugin, SurvivalPlugin};
 use log::info;
 
 /// The top of the grass.
@@ -294,6 +294,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(Survival)
 		.plugin(SurvivalPlugin::new())
 		.plugin(DeathPlugin::new())
+		.plugin(BlocksPlugin)
 		.plugin(LoggingPlugin)
 		.build()
 		.run()
