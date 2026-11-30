@@ -94,6 +94,10 @@ pub(crate) struct ChunkLight {
 	block: Vec<Nibbles>,
 	/// The sections with a change that the clients do not have.
 	dirty: Vec<bool>,
+	/// Changes when the clients get new light for this chunk: when the chunk becomes lit and when
+	/// its changes go out (`LightStore::take_updates`). A chunk packet with an older revision is
+	/// out of date.
+	revision: u64,
 }
 
 impl ChunkLight {
@@ -106,6 +110,7 @@ impl ChunkLight {
 			},
 			block: vec![Nibbles::Uniform(0); sections],
 			dirty: vec![false; sections],
+			revision: 0,
 		}
 	}
 
@@ -133,6 +138,8 @@ new_key_type! {
 pub(crate) struct LightStore {
 	keys: HashMap<ChunkPos, LightKey>,
 	lights: SlotMap<LightKey, ChunkLight>,
+	/// The last light revision. `clear` does not reset it, so a revision is never used twice.
+	last_revision: u64,
 }
 
 impl LightStore {
@@ -149,6 +156,16 @@ impl LightStore {
 	pub(crate) fn clear(&mut self) {
 		self.keys.clear();
 		self.lights.clear();
+	}
+
+	fn next_revision(&mut self) -> u64 {
+		self.last_revision += 1;
+		self.last_revision
+	}
+
+	/// The light revision of a lit chunk (see `ChunkLight::revision`).
+	pub(crate) fn revision(&self, pos: ChunkPos) -> Option<u64> {
+		self.get(pos).map(|light| light.revision)
 	}
 
 	fn get(&self, pos: ChunkPos) -> Option<&ChunkLight> {
@@ -177,17 +194,18 @@ impl LightStore {
 			if light.dirty.iter().any(|d| *d) {
 				out.push((*pos, light_data(light, dimension, Some(&light.dirty))));
 				light.dirty.fill(false);
+				self.last_revision += 1;
+				light.revision = self.last_revision;
 			}
 		}
 		out
 	}
 
-	/// The light data of a full chunk packet, and clear the changes of the chunk (the client gets
-	/// all of its light now).
-	pub(crate) fn chunk_data(&mut self, pos: ChunkPos, dimension: &DimensionType) -> Option<LightData> {
-		let light = &mut self.lights[*self.keys.get(&pos)?];
-		light.dirty.fill(false);
-		Some(light_data(light, dimension, None))
+	/// The light data of a full chunk packet. The changes of the chunk stay: the other clients
+	/// that have the chunk get them with `take_updates`, and so does this client, if it gets the
+	/// packet before them.
+	pub(crate) fn chunk_data(&self, pos: ChunkPos, dimension: &DimensionType) -> Option<LightData> {
+		Some(light_data(self.get(pos)?, dimension, None))
 	}
 }
 
@@ -426,7 +444,9 @@ impl<'a> Engine<'a> {
 			return;
 		}
 		let sections = chunk.sections().len();
-		let key = self.store.lights.insert(ChunkLight::new(sections, self.has_sky));
+		let mut light = ChunkLight::new(sections, self.has_sky);
+		light.revision = self.store.next_revision();
+		let key = self.store.lights.insert(light);
 		self.store.keys.insert(pos, key);
 		self.cache = None;
 		let (bx, bz) = (pos.x * 16, pos.z * 16);
@@ -928,8 +948,11 @@ mod tests {
 		// and 2). The Update Light packet has only those sections.
 		instance.set_block(BlockPos::new(8, -60, 8), TORCH);
 		let updates = instance.take_light_updates();
-		assert_eq!(updates.len(), 1);
-		let Packet::UpdateLight(update) = &updates[0].1 else { panic!() };
+		// The packet needs lit neighbors, and the torch light goes into the 4 sides.
+		assert_eq!(updates.len(), 5);
+		let Some((_, Packet::UpdateLight(update))) = updates.iter().find(|(pos, _)| *pos == ChunkPos::new(0, 0)) else {
+			panic!()
+		};
 		assert_eq!(update.data.block_light.slice().len(), 2);
 		assert!(update.data.block_light_mask.get_bit(1) && update.data.block_light_mask.get_bit(2));
 		for i in [0, 3, count - 1] {

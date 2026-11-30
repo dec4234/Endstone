@@ -10,6 +10,7 @@ Endstone is a Rust library for building custom Minecraft Java Edition servers, s
 
 ## Development
 
+- Always register `DebugScoreboardPlugin` on every server built by an example or testbed. Headless client testbeds connect to a separate server.
 - Keep game state on the game loop. Connection tasks exchange packets with it through channels.
 - Keep the public API centered on Rust types, typed events, and attachments. Use generational IDs to refer to players, entities, and instances across ticks.
 - Use the public API for normal plugin work and reserve raw packet hooks for protocol-level work.

@@ -3,6 +3,7 @@
 - Server startup, login, player transfers, proxy forwarding, packet limits, and tick metrics.
 - Instances, attachments, plugins, events, scheduling, chat, and commands.
 - Chunk streaming, block editing, lighting, and world and player saves.
+- Chunk delivery: the spawn area first, then the view over the next ticks in server-wide prepare and byte budgets, with shared encoded chunk frames and worker threads for chunk reads and encodes.
 - Map files, instance templates and resets, and Sponge schematic support.
 - Entity tracking, physics, pathfinding, AI goals, and player NPCs.
 - Inventories, item components, and custom menus.

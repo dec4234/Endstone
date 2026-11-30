@@ -1,6 +1,7 @@
 //! The game loop. It owns all game state and runs at a fixed tick rate.
 
 mod block;
+mod chunks;
 mod damage;
 pub(crate) mod entity;
 mod inventory;
@@ -92,6 +93,8 @@ pub struct GameContext {
 	/// The last protocol entity ID.
 	next_network_id: i32,
 	saves: save::Saves,
+	/// The chunk reads and encodes on worker threads. See `chunks`.
+	chunk_work: chunks::ChunkWork,
 	pub(crate) stop_requested: bool,
 }
 
@@ -120,6 +123,7 @@ impl GameContext {
 			queue: Vec::new(),
 			next_network_id: 0,
 			saves: save::Saves::default(),
+			chunk_work: chunks::ChunkWork::default(),
 			stop_requested: false,
 		}
 	}
@@ -687,9 +691,14 @@ pub(crate) mod tests {
 	}
 
 	/// A context with one player in a new instance, and the receiver of the packets of the player.
+	/// A joining player gets all chunks of its view at once.
 	pub(crate) fn setup(view_distance: i32) -> (GameContext, PlayerId, [InstanceId; 3], mpsc::UnboundedReceiver<Outbound>) {
 		let mut ctx = GameContext::new(ServerConfig {
 			view_distance,
+			chunks: crate::config::ChunkSendConfig {
+				spawn_radius: view_distance,
+				..Default::default()
+			},
 			..Default::default()
 		});
 		let a = ctx.instances.add(flat(DimensionType::OVERWORLD));
@@ -717,12 +726,7 @@ pub(crate) mod tests {
 	}
 
 	pub(crate) fn packets(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Vec<Packet> {
-		std::iter::from_fn(|| rx.try_recv().ok())
-			.filter_map(|o| match o {
-				Outbound::Packet(p) => Some(p),
-				Outbound::Disconnect => None,
-			})
-			.collect()
+		std::iter::from_fn(|| rx.try_recv().ok()).filter_map(Outbound::into_packet).collect()
 	}
 
 	pub(crate) fn count(packets: &[Packet], f: impl Fn(&Packet) -> bool) -> usize {

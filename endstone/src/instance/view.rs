@@ -3,10 +3,13 @@
 //! The send speed is the same as the vanilla `PlayerChunkSender`: the server sends chunks in
 //! batches, and the client answers each batch with Chunk Batch Received and the number of chunks
 //! per tick that it can take. The server keeps at most 10 batches without an answer.
+//!
+//! A new player gets the spawn area at once (`send_spawn_area`). The game loop sends the other
+//! chunks when their packets are ready (see `game::chunks`).
 
 use crate::instance::Instance;
 use crate::instance::chunk::ChunkPos;
-use crate::network::ConnectionHandle;
+use crate::network::{ConnectionHandle, Frame};
 use crate::player::Vec3;
 use sandstone::protocol::packets::{ChunkBatchFinishedPacket, ChunkBatchStartPacket, Packet, SetCenterChunkPacket, UnloadChunkPacket};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -62,12 +65,18 @@ const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 const START_CHUNKS_PER_TICK: f32 = 9.0;
 const MAX_UNACKNOWLEDGED_BATCHES: u32 = 10;
 
+/// The smallest number of chunks that the send step looks at for each player in each tick: the
+/// nearest chunks that wait, ready or not. The chunks in this window that are not ready get
+/// prepared.
+const MIN_PREFETCH: usize = 32;
+
 /// The chunks of one client: the view, the chunks that the client has, and the chunks that wait
 /// to be sent.
 #[derive(Debug)]
 pub(crate) struct ChunkTracker {
 	view: Option<ChunkView>,
 	sent: HashSet<ChunkPos>,
+	/// The chunks that wait, the farthest first (the nearest chunk is at the end).
 	pending: Vec<ChunkPos>,
 	desired_per_tick: f32,
 	quota: f32,
@@ -124,53 +133,77 @@ impl ChunkTracker {
 			keep
 		});
 		self.pending.retain(|pos| view.contains(pos.x, pos.z));
+		let queued: HashSet<ChunkPos> = self.pending.iter().copied().collect();
 		for (x, z) in view.chunks() {
 			let pos = ChunkPos::new(x, z);
-			if !self.sent.contains(&pos) && !self.pending.contains(&pos) {
+			if !self.sent.contains(&pos) && !queued.contains(&pos) {
 				self.pending.push(pos);
 			}
 		}
+		let center = view.center();
+		self.pending.sort_unstable_by_key(|pos| std::cmp::Reverse(pos.distance_squared(center)));
 		self.view = Some(view);
 	}
 
-	/// Send all queued chunks now, in one batch. Join and transfer use this, so the client has
-	/// the chunks before it gets its position.
-	pub(crate) fn send_all(&mut self, conn: &ConnectionHandle, instance: &mut Instance) {
-		let count = self.pending.len();
-		self.send_batch(conn, instance, count);
+	/// Send the queued chunks within `radius` chunks of the center now, in one batch, and encode
+	/// them on the game thread if necessary. Join and respawn use this for the spawn area, so the
+	/// client can show the world at once. The other chunks go out later with `send_frames`.
+	pub(crate) fn send_spawn_area(&mut self, conn: &ConnectionHandle, instance: &mut Instance, radius: i32) {
+		let Some(view) = self.view else { return };
+		let near = |pos: &ChunkPos| (pos.x - view.center_x).abs() <= radius && (pos.z - view.center_z).abs() <= radius;
+		let mut batch: Vec<ChunkPos> = self.pending.iter().copied().filter(near).collect();
+		if batch.is_empty() {
+			return;
+		}
+		self.pending.retain(|pos| !near(pos));
+		batch.reverse();
+		conn.send(Packet::ChunkBatchStart(ChunkBatchStartPacket::new()));
+		for &pos in &batch {
+			if let Some(frame) = instance.frame_now(pos, conn.compression()) {
+				conn.send_frame(frame);
+			}
+			self.sent.insert(pos);
+		}
+		conn.send(Packet::ChunkBatchFinished(ChunkBatchFinishedPacket::new(VarInt(batch.len() as i32))));
+		self.unacknowledged += 1;
 	}
 
-	/// Send the next batch if the client is ready for it (the vanilla speed control).
-	pub(crate) fn send_next(&mut self, conn: &ConnectionHandle, instance: &mut Instance) {
+	/// The chunks that wait, the nearest first.
+	pub(crate) fn nearest(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+		self.pending.iter().rev().copied()
+	}
+
+	/// The number of chunks that the send step looks at in each tick (see `MIN_PREFETCH`).
+	pub(crate) fn prefetch(&self) -> usize {
+		MIN_PREFETCH.max(self.desired_per_tick as usize * 2)
+	}
+
+	/// The number of chunks that the client can take now (the vanilla speed control). Call this
+	/// once in each tick, then `send_frames` with at most this many chunks.
+	pub(crate) fn allowance(&mut self) -> usize {
 		if self.pending.is_empty() || self.unacknowledged >= self.max_unacknowledged {
-			return;
+			return 0;
 		}
 		let max = self.desired_per_tick.max(1.0);
 		self.quota = (self.quota + self.desired_per_tick).min(max);
-		if self.quota >= 1.0 {
-			let sent = self.send_batch(conn, instance, self.quota as usize);
-			self.quota -= sent as f32;
-		}
+		self.quota as usize
 	}
 
-	fn send_batch(&mut self, conn: &ConnectionHandle, instance: &mut Instance, count: usize) -> usize {
-		let count = count.min(self.pending.len());
-		if count == 0 {
-			return 0;
+	/// Send ready chunks in one batch. They are no longer queued.
+	pub(crate) fn send_frames(&mut self, conn: &ConnectionHandle, frames: Vec<(ChunkPos, Frame)>) {
+		if frames.is_empty() {
+			return;
 		}
-		let center = self.view.map_or_else(ChunkPos::default, |v| v.center());
-		// The nearest chunks first, so the end of the list goes out first.
-		self.pending.sort_unstable_by_key(|pos| std::cmp::Reverse(pos.distance_squared(center)));
-		let batch = self.pending.split_off(self.pending.len() - count);
-
+		let sent: HashSet<ChunkPos> = frames.iter().map(|(pos, _)| *pos).collect();
+		self.pending.retain(|pos| !sent.contains(pos));
 		conn.send(Packet::ChunkBatchStart(ChunkBatchStartPacket::new()));
-		for pos in batch.into_iter().rev() {
-			conn.send(instance.chunk_packet(pos));
-			self.sent.insert(pos);
+		for (_, frame) in frames {
+			conn.send_frame(frame);
 		}
-		conn.send(Packet::ChunkBatchFinished(ChunkBatchFinishedPacket::new(VarInt(count as i32))));
+		conn.send(Packet::ChunkBatchFinished(ChunkBatchFinishedPacket::new(VarInt(sent.len() as i32))));
+		self.quota -= sent.len() as f32;
+		self.sent.extend(sent);
 		self.unacknowledged += 1;
-		count
 	}
 
 	/// The client got a batch and can take `rate` chunks each tick.

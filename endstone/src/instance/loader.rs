@@ -1,10 +1,12 @@
 //! Chunk loaders. A loader reads saved chunks (for example from Anvil region files) and writes
 //! changed chunks back.
 //!
-//! The instance calls `load` on the game thread when a chunk is necessary, and `save` on a
-//! blocking thread of the tokio runtime (see `SavePolicy`). The two can run at the same time, so
-//! a loader uses `&self` and must be `Sync`. The instance does not ask the loader for a chunk
-//! that is in a save: it uses its own copy of that chunk.
+//! The chunk sends call `load` on a worker thread (see `game::chunks`). Other loads (for example
+//! `Instance::load_chunk`) call it on the game thread. `save` runs on a blocking thread of the
+//! tokio runtime (see `SavePolicy`). Loads and saves can run at the same time, so a loader uses
+//! `&self` and must be `Sync`. The instance does not ask the loader for a chunk that is in a
+//! save: it uses its own copy of that chunk. A worker read that started before a save is not
+//! used.
 
 use crate::instance::chunk::{Chunk, ChunkPos};
 use crate::instance::dimension::DimensionType;

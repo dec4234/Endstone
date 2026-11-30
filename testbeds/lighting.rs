@@ -18,6 +18,7 @@ use endstone::instance::block::default_state;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, GLASS, GRASS_BLOCK, STONE};
 use endstone::{BlockPos, GameContext, Instance, InstanceId, Lighting, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
@@ -148,5 +149,5 @@ impl Plugin for Lights {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Lights).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(Lights).plugin(DebugScoreboardPlugin).plugin(LoggingPlugin).build().run().await
 }

@@ -32,6 +32,7 @@ use endstone::event::{PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_FENCE, STONE_BRICKS};
 use endstone::{
@@ -380,6 +381,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(AiTestbed)
 		.plugin(SurvivalPlugin::new())
 		.plugin(PvpPlugin::default())
+		.plugin(DebugScoreboardPlugin)
 		.plugin(LoggingPlugin)
 		.build()
 		.run()

@@ -32,6 +32,7 @@ use endstone::instance::block::default_state;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK};
 use endstone::{BlockPos, EntityRef, GameContext, Instance, ItemStack, PlayerId, Plugin, Priority, Server, ServerConfig, TextColor, TextComponent, Vec3};
@@ -295,6 +296,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(SurvivalPlugin::new())
 		.plugin(DeathPlugin::new())
 		.plugin(BlocksPlugin)
+		.plugin(DebugScoreboardPlugin)
 		.plugin(LoggingPlugin)
 		.build()
 		.run()

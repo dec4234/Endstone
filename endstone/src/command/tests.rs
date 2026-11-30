@@ -55,12 +55,7 @@ fn join(ctx: &mut GameContext, name: &str, permission_level: u8) -> (PlayerId, R
 }
 
 fn packets(rx: &mut Rx) -> Vec<Packet> {
-	std::iter::from_fn(|| rx.try_recv().ok())
-		.filter_map(|o| match o {
-			Outbound::Packet(p) => Some(p),
-			Outbound::Disconnect => None,
-		})
-		.collect()
+	std::iter::from_fn(|| rx.try_recv().ok()).filter_map(Outbound::into_packet).collect()
 }
 
 /// The plain text of the chat messages in the packets.

@@ -14,6 +14,7 @@ use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::inventory::slot;
 use endstone::player::gamemode::GameMode;
+use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, END_STONE, GRASS_BLOCK, STONE};
 use endstone::{Cancellable, GameContext, Instance, InstanceId, ItemStack, Menu, MenuKind, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
@@ -181,5 +182,5 @@ impl Plugin for Menus {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Menus).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(Menus).plugin(DebugScoreboardPlugin).plugin(LoggingPlugin).build().run().await
 }

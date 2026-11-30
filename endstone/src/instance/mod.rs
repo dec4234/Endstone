@@ -18,6 +18,7 @@ pub mod loader;
 pub mod map;
 pub mod placement;
 pub mod schematic;
+pub(crate) mod stream;
 pub mod template;
 pub mod view;
 
@@ -27,12 +28,13 @@ use crate::instance::block::{BlockPos, is_valid_state};
 use crate::instance::chunk::{Chunk, ChunkPos};
 use crate::instance::dimension::{DimensionKey, DimensionType};
 use crate::instance::generator::{ChunkGenerator, VoidGenerator};
-use crate::instance::light::{Engine, LightStore, Lighting, full_bright};
+use crate::instance::light::{Engine, LightStore, Lighting};
 use crate::instance::loader::ChunkLoader;
+use crate::instance::stream::ChunkFrames;
 use crate::instance::template::InstanceTemplate;
 use crate::player::Vec3;
 use log::error;
-use sandstone::protocol::packets::{BlockUpdatePacket, ChunkDataUpdateLightPacket, Packet, SectionBlocksUpdatePacket, UpdateLightPacket};
+use sandstone::protocol::packets::{BlockUpdatePacket, Packet, SectionBlocksUpdatePacket, UpdateLightPacket};
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::game_types::{ChunkSectionPosition, SectionBlockEntry};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -137,6 +139,8 @@ pub struct Instance {
 	/// The pathfinding budget: the largest number of path nodes that searches on the game
 	/// thread can visit in one tick, for all entities in this instance together.
 	path_budget: usize,
+	/// The encoded chunk packets, and the chunk reads and encodes that are in progress.
+	pub(crate) frames: ChunkFrames,
 	attachments: Attachments,
 }
 
@@ -172,6 +176,7 @@ impl Instance {
 			entity_grid: SpatialGrid::default(),
 			block_stamp: 0,
 			path_budget: crate::entity::path::DEFAULT_PATH_BUDGET,
+			frames: ChunkFrames::default(),
 			attachments: Attachments::new(),
 		}
 	}
@@ -223,6 +228,7 @@ impl Instance {
 	pub fn set_lighting(&mut self, lighting: Lighting) {
 		self.lighting = lighting;
 		self.light.clear();
+		self.frames.clear();
 	}
 
 	pub fn lighting(&self) -> Lighting {
@@ -437,57 +443,76 @@ impl Instance {
 	/// The chunk at `pos`. If it is not loaded, read it with the loader, or make it with the
 	/// generator.
 	pub fn load_chunk(&mut self, pos: ChunkPos) -> &mut Chunk {
-		let Self {
-			chunks,
-			loader,
-			generator,
-			dimension_type,
-			pending_saves,
-			template,
-			block_stamp,
-			..
-		} = self;
-		chunks.entry(pos).or_insert_with(|| {
-			let mut blocked = false;
-			let loaded = if let Some((_, pending)) = pending_saves.get(&pos) {
-				Some(pending.save_copy())
+		// The caller can change the chunk in ways that the chunk does not record (for example
+		// `fill_section`), so the encoded packet of the chunk is out of date.
+		self.frames.edit(pos);
+		self.ensure_loaded(pos)
+	}
+
+	/// The same as `load_chunk`, for the server: the encoded packet of the chunk stays.
+	pub(crate) fn ensure_loaded(&mut self, pos: ChunkPos) -> &mut Chunk {
+		if !self.chunks.contains_key(&pos) {
+			let loaded = if let Some((_, pending)) = self.pending_saves.get(&pos) {
+				Ok(Some(pending.save_copy()))
 			} else {
-				loader.as_ref().and_then(|loader| match loader.load(pos, dimension_type) {
-					Ok(chunk) => chunk,
-					Err(e) => {
-						error!("Cannot load chunk {}, {}: {e:#}. The generator makes it, and it is not saved.", pos.x, pos.z);
-						blocked = true;
-						None
-					}
-				})
-			};
-			let loaded = loaded.or_else(|| template.as_ref().and_then(|t| t.chunk(pos)).map(|c| c.copy_at(pos)));
-			let mut chunk = match loaded {
-				Some(chunk) if chunk.pos() == pos && chunk.sections().len() == dimension_type.section_count() => chunk,
-				other => {
-					if other.is_some() {
-						error!("The loader gave a wrong chunk for {}, {}. The generator makes it, and it is not saved.", pos.x, pos.z);
-						blocked = true;
-					}
-					let mut chunk = Chunk::new(pos, dimension_type);
-					generator.generate(pos, &mut chunk);
-					chunk
+				match &self.loader {
+					Some(loader) => loader.load(pos, &self.dimension_type),
+					None => Ok(None),
 				}
 			};
-			if blocked {
-				chunk.block_save();
+			self.insert_loaded(pos, loaded);
+		}
+		self.chunks.get_mut(&pos).expect("the chunk is loaded")
+	}
+
+	/// Add a chunk from the loader (or from a save that is in progress). If the loader has no
+	/// chunk, the template or the generator makes it. Does nothing if the chunk is loaded.
+	pub(crate) fn insert_loaded(&mut self, pos: ChunkPos, loaded: anyhow::Result<Option<Chunk>>) {
+		if self.chunks.contains_key(&pos) {
+			return;
+		}
+		let mut blocked = false;
+		let loaded = match loaded {
+			Ok(chunk) => chunk,
+			Err(e) => {
+				error!("Cannot load chunk {}, {}: {e:#}. The generator makes it, and it is not saved.", pos.x, pos.z);
+				blocked = true;
+				None
 			}
-			chunk.start_tracking();
-			*block_stamp += 1;
-			chunk.stamp = *block_stamp;
-			chunk
-		})
+		};
+		let Self {
+			generator,
+			dimension_type,
+			template,
+			..
+		} = self;
+		let loaded = loaded.or_else(|| template.as_ref().and_then(|t| t.chunk(pos)).map(|c| c.copy_at(pos)));
+		let mut chunk = match loaded {
+			Some(chunk) if chunk.pos() == pos && chunk.sections().len() == dimension_type.section_count() => chunk,
+			other => {
+				if other.is_some() {
+					error!("The loader gave a wrong chunk for {}, {}. The generator makes it, and it is not saved.", pos.x, pos.z);
+					blocked = true;
+				}
+				let mut chunk = Chunk::new(pos, dimension_type);
+				generator.generate(pos, &mut chunk);
+				chunk
+			}
+		};
+		if blocked {
+			chunk.block_save();
+		}
+		chunk.start_tracking();
+		self.block_stamp += 1;
+		chunk.stamp = self.block_stamp;
+		self.chunks.insert(pos, chunk);
 	}
 
 	/// Remove a chunk from memory, and return it. It is not saved (the changes are lost). The
 	/// clients that have the chunk keep it, so use this only for chunks that no player sees.
 	pub fn unload_chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
 		self.light.remove(pos);
+		self.frames.forget(pos);
 		self.chunks.remove(&pos)
 	}
 
@@ -512,32 +537,28 @@ impl Instance {
 		if !is_valid_state(state) || pos.y < self.dimension_type.min_y || pos.y >= self.dimension_type.min_y + self.dimension_type.height {
 			return false;
 		}
-		self.load_chunk(ChunkPos::of_block(pos.x, pos.z))
+		// The chunk records the change, so the encoded packet stays until the sync pass.
+		self.ensure_loaded(ChunkPos::of_block(pos.x, pos.z))
 			.set_block((pos.x & 15) as u8, pos.y, (pos.z & 15) as u8, state)
 			.is_some()
 	}
 
-	/// The Chunk Data and Update Light packet of a chunk. This loads the chunk if necessary.
+	/// The Chunk Data and Update Light packet of a chunk. This loads the chunk (and with
+	/// calculated light, its neighbors) if necessary. The chunk sends use `frame_now` and the
+	/// chunk jobs instead.
+	#[cfg(test)]
 	pub(crate) fn chunk_packet(&mut self, pos: ChunkPos) -> Packet {
-		let data = self.load_chunk(pos).to_packet_data();
-		let light = match self.lighting {
-			Lighting::FullBright => full_bright(&self.dimension_type),
-			Lighting::Calculated => {
-				// The light of the other chunks must be up to date before their light goes into
-				// this chunk.
-				self.update_light();
-				self.light_chunk(pos);
-				self.light.chunk_data(pos, &self.dimension_type).expect("the chunk is lit")
-			}
-		};
-		Packet::from(ChunkDataUpdateLightPacket::new(pos.x, pos.z, data, light))
+		for needed in self.packet_chunks(pos) {
+			self.ensure_loaded(needed);
+		}
+		self.build_chunk_packet(pos).expect("the chunks are loaded").0
 	}
 
 	/// Calculate the light of a chunk, if it is not lit. This loads the chunk if necessary.
 	pub(crate) fn light_chunk(&mut self, pos: ChunkPos) {
 		if self.lighting == Lighting::Calculated && !self.light.is_lit(pos) {
 			// Changes before the light are in the new light.
-			self.load_chunk(pos).take_light_changes();
+			self.ensure_loaded(pos).take_light_changes();
 			Engine::new(&self.chunks, &mut self.light, &self.dimension_type).light_chunk(pos);
 		}
 	}
@@ -581,6 +602,7 @@ impl Instance {
 		let mut to_save = Vec::new();
 		for pos in unload {
 			self.light.remove(pos);
+			self.frames.forget(pos);
 			let chunk = self.chunks.remove(&pos).expect("the position is from the map");
 			if chunk.needs_save() {
 				to_save.push(self.add_pending(chunk.save_copy()));

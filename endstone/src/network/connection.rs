@@ -6,7 +6,7 @@ use crate::network::auth::LoginHooks;
 use crate::network::guard::{PacketGuard, Verdict};
 use crate::network::login::{Handshake, LoginResult, login};
 use crate::network::{ConnectionHandle, ConnectionId, Inbound, Outbound};
-use log::{debug, info};
+use log::{debug, error, info};
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_handler_impl::{DefaultServerPingHandler, DefaultServerStatusHandler};
@@ -89,7 +89,11 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 	let (out_tx, out_rx) = mpsc::unbounded_channel();
 	if game_tx
 		.send(Inbound::Joined {
-			handle: ConnectionHandle::new(id, out_tx).with_address(address).with_transferred(transferred),
+			handle: ConnectionHandle::new(id, out_tx)
+				.with_address(address)
+				.with_transferred(transferred)
+				// The same conversion as the login handler of sandstone.
+				.with_compression(shared.config.compression_threshold.map(|t| t as u32)),
 			profile,
 		})
 		.is_err()
@@ -232,8 +236,19 @@ async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState
 		}
 	};
 	let write = async {
-		while let Some(Outbound::Packet(packet)) = out_rx.recv().await {
-			writer.send_packet(packet).await?;
+		loop {
+			match out_rx.recv().await {
+				Some(Outbound::Packet(packet)) => writer.send_packet(packet).await?,
+				Some(Outbound::Frame(frame)) => {
+					if frame.compression() != writer.compression_threshold {
+						// The stream would be broken after this frame.
+						error!("Connection {id} got a frame for another compression threshold");
+						break;
+					}
+					writer.send_frame(frame.bytes()).await?;
+				}
+				Some(Outbound::Disconnect) | None => break,
+			}
 		}
 		// Outbound::Disconnect, or the game loop dropped the handle.
 		Ok(End::Closed)

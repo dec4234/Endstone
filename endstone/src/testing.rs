@@ -33,8 +33,8 @@ impl TestClient {
 		let mut packets = Vec::new();
 		while let Ok(o) = self.rx.try_recv() {
 			match o {
-				Outbound::Packet(p) => packets.push(p),
 				Outbound::Disconnect => self.disconnected = true,
+				other => packets.extend(other.into_packet()),
 			}
 		}
 		packets

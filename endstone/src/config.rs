@@ -46,6 +46,41 @@ pub struct ServerConfig {
 	pub proxy: ProxyConfig,
 	/// The network limits (`[limits]`).
 	pub limits: NetworkLimits,
+	/// The chunk send limits (`[chunks]`).
+	pub chunks: ChunkSendConfig,
+}
+
+/// How fast the server prepares and sends chunks. The limits are for the whole server, so many
+/// players that join at the same time do not make the ticks slow.
+///
+/// A new player gets the chunks of the spawn area at once. The other chunks of the view go out
+/// over the next ticks, nearest first, at the speed that the client asks for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChunkSendConfig {
+	/// The radius in chunks of the square around a joining (or respawning) player that the
+	/// client gets at once, before the other chunks. 0 sends only the chunk of the player.
+	pub spawn_radius: i32,
+	/// The most chunk preparation steps on the game thread in each tick: a chunk that the
+	/// generator makes, a chunk that is lit, or a chunk packet that is made. 0 has no limit.
+	pub prepare_per_tick: usize,
+	/// The most bytes of chunk packets that go to the connections in each tick, after
+	/// compression. At least one chunk goes out in each tick. 0 has no limit.
+	pub bytes_per_tick: usize,
+	/// The most chunk reads of the loader, and the most packet encodes, that run on worker threads
+	/// at the same time (each).
+	pub workers: usize,
+}
+
+impl Default for ChunkSendConfig {
+	fn default() -> Self {
+		Self {
+			spawn_radius: 2,
+			prepare_per_tick: 64,
+			bytes_per_tick: 2 * 1024 * 1024,
+			workers: 4,
+		}
+	}
 }
 
 /// How a proxy tells this server the real address and profile of a player.
@@ -130,6 +165,7 @@ impl Default for ServerConfig {
 			slow_tick_warning_ms: 0,
 			proxy: ProxyConfig::default(),
 			limits: NetworkLimits::default(),
+			chunks: ChunkSendConfig::default(),
 		}
 	}
 }

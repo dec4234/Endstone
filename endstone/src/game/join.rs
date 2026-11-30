@@ -3,6 +3,7 @@
 //! The join order is the same as vanilla `PlayerList.placeNewPlayer`: Login (play), the spawn
 //! point, the position, then the chunks.
 
+use crate::config::ServerConfig;
 use crate::game::GameContext;
 use crate::instance::{ChunkView, Instance, InstanceId};
 use crate::network::ConnectionHandle;
@@ -29,7 +30,7 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 	let (position, yaw, pitch) = (player.position, player.yaw, player.pitch);
 	player.teleport(position, yaw, pitch);
 	let instance = ctx.instances.get_mut(spawn.instance).expect("the caller checks the instance");
-	send_view(ctx.config.view_distance, &mut player, instance, true);
+	send_view(&ctx.config, &mut player, instance, true);
 
 	let id = ctx.players.insert_with(handle.id, |id| {
 		player.id = id;
@@ -110,23 +111,24 @@ fn send_spawn_point(player: &Player, instance: &Instance) -> Result<(), Serializ
 	Ok(())
 }
 
-/// Send all chunks around the player now, in one batch. Later chunks (when the player moves) use
-/// the send speed of the client.
+/// Set the view around the player and send the spawn area now, in one batch
+/// (`ChunkSendConfig::spawn_radius`). The other chunks go out in the next ticks, at the send speed
+/// of the client.
 ///
 /// Set `after_respawn` after Login (play) and Respawn. Then the client gets the "start waiting for
 /// level chunks" event, and it shows the world when the chunk at its position arrives.
-fn send_view(view_distance: i32, player: &mut Player, instance: &mut Instance, after_respawn: bool) {
+fn send_view(config: &ServerConfig, player: &mut Player, instance: &mut Instance, after_respawn: bool) {
 	if after_respawn {
 		player.connection.send(Packet::GameEvent(GameEventPacket::new(GameEventType::StartWaitingForLevelChunks, 0.0)));
 	}
-	let view = ChunkView::around(player.position, view_distance);
+	let view = ChunkView::around(player.position, config.view_distance);
 	player.chunks.set_view(&player.connection, view);
-	player.chunks.send_all(&player.connection, instance);
+	player.chunks.send_spawn_area(&player.connection, instance, config.chunks.spawn_radius.max(0));
 }
 
 /// Send Respawn, then the position, the chunks and the inventory again. The player must be in
 /// `instance` already. See `send_respawn` for `keep_metadata`.
-fn respawn(view_distance: i32, player: &mut Player, instance: &mut Instance, position: Vec3, yaw: f32, pitch: f32, keep_metadata: bool) -> Result<(), SerializingErr> {
+fn respawn(config: &ServerConfig, player: &mut Player, instance: &mut Instance, position: Vec3, yaw: f32, pitch: f32, keep_metadata: bool) -> Result<(), SerializingErr> {
 	send_respawn(player, instance, keep_metadata)?;
 	if !keep_metadata && let Some(metadata) = player.tracked.metadata.full() {
 		// The client made the player with the default metadata, so send all values again.
@@ -140,7 +142,7 @@ fn respawn(view_distance: i32, player: &mut Player, instance: &mut Instance, pos
 	player.send_health();
 	GameContext::forget_visible(player);
 	player.teleport(position, yaw, pitch);
-	send_view(view_distance, player, instance, true);
+	send_view(config, player, instance, true);
 	player.send_permission_level();
 	Ok(())
 }
@@ -160,7 +162,7 @@ pub(crate) fn respawn_in_place(ctx: &mut GameContext, player_id: PlayerId) {
 	let Some(player) = players.get_mut(player_id) else { return };
 	let Some(instance) = instances.get_mut(player.instance) else { return };
 	let (position, yaw, pitch) = (player.position, player.yaw, player.pitch);
-	if let Err(e) = respawn(config.view_distance, player, instance, position, yaw, pitch, true) {
+	if let Err(e) = respawn(config, player, instance, position, yaw, pitch, true) {
 		warn!("Cannot respawn {}: {e}", player.name);
 		return;
 	}
@@ -185,7 +187,7 @@ pub(crate) fn respawn_player(ctx: &mut GameContext, player_id: PlayerId, instanc
 	let Some(player) = players.get_mut(player_id) else { return };
 	let Some(instance) = instances.get_mut(instance_id) else { return };
 	player.instance = instance_id;
-	if let Err(e) = respawn(config.view_distance, player, instance, position, yaw, pitch, false) {
+	if let Err(e) = respawn(config, player, instance, position, yaw, pitch, false) {
 		warn!("Cannot respawn {}: {e}", player.name);
 		return;
 	}
@@ -240,15 +242,16 @@ pub(crate) fn transfer(ctx: &mut GameContext, player_id: PlayerId, instance_id: 
 		let old_chunks = player.chunks.reset();
 		player.instance = instance_id;
 		player.position = position;
-		send_view(config.view_distance, player, target, false);
+		send_view(config, player, target, false);
 		player.teleport(position, yaw, pitch);
-		let view = player.chunks.view().expect("send_view sets the view");
-		for pos in old_chunks.into_iter().filter(|pos| !view.contains(pos.x, pos.z)) {
+		// The client keeps the old chunks that the spawn area did not replace. They are from the
+		// other instance, so unload them: the new chunks come in the next ticks.
+		for pos in old_chunks.into_iter().filter(|pos| !player.chunks.has(*pos)) {
 			player.connection.send(Packet::UnloadChunk(UnloadChunkPacket::new(pos.z, pos.x)));
 		}
 	} else {
 		player.instance = instance_id;
-		if let Err(e) = respawn(config.view_distance, player, target, position, yaw, pitch, true) {
+		if let Err(e) = respawn(config, player, target, position, yaw, pitch, true) {
 			warn!("Cannot move {} to instance {instance_id:?}: {e}", player.name);
 			return;
 		}

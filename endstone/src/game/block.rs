@@ -10,8 +10,8 @@ use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::block::{ALL_FACES, BlockPos, block_for_item, block_name, is_air, opposite};
 use crate::instance::chunk::ChunkPos;
+use crate::instance::light::Lighting;
 use crate::instance::placement::{PlacementState, UpdateState, UseState};
-use crate::instance::view::ChunkView;
 use crate::player::gamemode::GameMode;
 use crate::player::{Hand, Player, PlayerId, Vec3};
 use sandstone::protocol::game::world::block_physics::{collision_shape, hardness};
@@ -334,28 +334,21 @@ impl GameContext {
 		}
 	}
 
-	/// Move the chunk view of each player that went into a new chunk, and send the next chunks
-	/// at the speed of the client.
-	pub(crate) fn send_chunks(&mut self) {
-		let view_distance = self.config.view_distance;
-		for (_, player) in self.players.iter_mut() {
-			let Some(old) = player.chunks.view() else { continue };
-			let view = ChunkView::around(player.position, view_distance);
-			if view != old {
-				player.chunks.set_view(&player.connection, view);
-			}
-			if let Some(instance) = self.instances.get_mut(player.instance) {
-				player.chunks.send_next(&player.connection, instance);
-			}
-		}
-	}
-
 	/// Unload the chunks that no player has or waits for. An instance that can save gives its
 	/// changed chunks to a save first.
+	///
+	/// With calculated light, the neighbors of these chunks also stay: the light of a chunk
+	/// packet needs them (see `instance::stream`).
 	pub(crate) fn unload_unused_chunks(&mut self) {
 		let mut batches = Vec::new();
 		for (instance_id, instance) in self.instances.iter_mut() {
-			let keep: HashSet<ChunkPos> = self.players.values().filter(|p| p.instance == instance_id).flat_map(|p| p.chunks.wanted()).collect();
+			let mut keep: HashSet<ChunkPos> = self.players.values().filter(|p| p.instance == instance_id).flat_map(|p| p.chunks.wanted()).collect();
+			if instance.lighting() == Lighting::Calculated {
+				let wanted: Vec<ChunkPos> = keep.iter().copied().collect();
+				for pos in wanted {
+					keep.extend(instance.packet_chunks(pos));
+				}
+			}
 			if let Some(batch) = instance.unload_unused(&keep) {
 				batches.push((instance_id, batch));
 			}
@@ -473,15 +466,19 @@ mod tests {
 	fn unused_chunks_unload_and_changed_chunks_stay() {
 		let (mut ctx, player, [a, ..], mut rx) = setup(1);
 		ready(&mut ctx, player, &mut rx);
-		assert_eq!(ctx.instances.get(a).unwrap().loaded_chunk_count(), 9);
+		// The 9 chunks of the view, and their neighbors for the light.
+		assert_eq!(ctx.instances.get(a).unwrap().loaded_chunk_count(), 25);
 		ctx.instances.get_mut(a).unwrap().set_block(BlockPos::new(-16, -60, 0), STONE);
 		walk(&mut ctx, player, 40.5, 0.5);
 		ctx.send_chunks();
 		ctx.unload_unused_chunks();
 		let instance = ctx.instances.get(a).unwrap();
-		// The client keeps the 3 chunks at x = 1, which are in the old view and the new view.
-		assert_eq!(instance.loaded_chunk_count(), 4, "the other old chunks unload, and the new chunks are not loaded yet");
+		// The new view is x = 1 to 3. Its chunks and their neighbors (for the light) stay, x = 0
+		// to 4.
+		assert_eq!(instance.loaded_chunk_count(), 26, "the other old chunks unload");
 		assert!(instance.is_chunk_loaded(ChunkPos::new(-1, 0)), "the changed chunk stays");
+		assert!(!instance.is_chunk_loaded(ChunkPos::new(-1, 1)), "an old chunk with no change unloads");
+		assert!(instance.is_chunk_loaded(ChunkPos::new(4, 2)), "a neighbor of the new view stays");
 	}
 
 	#[test]
