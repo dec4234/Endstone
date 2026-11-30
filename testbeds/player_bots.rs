@@ -1,6 +1,6 @@
-//! Simulate server-side player NPCs walking, jumping, sneaking, sprinting and swinging.
+//! Load test with server-side player NPCs walking, jumping, sneaking, sprinting and swinging.
 //!
-//! Run with `cargo run --release --example player_bots` and join the server to fly over the
+//! Run with `cargo run --release -p endstone-testbeds --bin player_bots` and join the server to fly over the
 //! crowd in creative mode. The Endstone Debug sidebar shows the server's TPS, tick time, RAM
 //! and CPU usage. The server starts with 1,024 bots. Use `/bots <count>` in game or
 //! `bots <count>` in the server console to set the count from 0 to 16,384.

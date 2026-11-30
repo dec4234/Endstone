@@ -6,9 +6,6 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# Examples for users: each one shows one part of the API. Read them in this sequence.
-# Manual test servers are in `testbeds/`.
-
 [dev-dependencies]
 endstone.workspace = true
 endstone-vanilla.workspace = true
@@ -41,25 +38,9 @@ name = "blocks"
 path = "blocks.rs"
 
 [[example]]
-name = "entities"
-path = "entities.rs"
-
-[[example]]
-name = "menus"
-path = "menus.rs"
-
-[[example]]
-name = "templates"
-path = "templates.rs"
-
-[[example]]
 name = "vanilla"
 path = "vanilla.rs"
 
 [[example]]
 name = "server_plugins"
 path = "server_plugins.rs"
-
-[[example]]
-name = "player_bots"
-path = "player_bots.rs"

@@ -2,7 +2,7 @@
 //!
 //! The core does very little by default: it has no worlds and no vanilla mechanics. Add a plugin
 //! that makes instances and listens for `event::PlayerPreJoin` to select the instance of each new
-//! player (see the `two_instances` example). The optional `endstone-vanilla` crate has the vanilla folder layout and player data.
+//! player (see the `instances` example). The optional `endstone-vanilla` crate has the vanilla folder layout and player data.
 
 pub mod attachment;
 pub mod command;

@@ -22,18 +22,6 @@ uuid = { workspace = true, features = ["v5"] }
 flate2.workspace = true
 
 [[bin]]
-name = "two_instances"
-path = "two_instances.rs"
-
-[[bin]]
-name = "spawn_protection"
-path = "spawn_protection.rs"
-
-[[bin]]
-name = "blocks"
-path = "blocks.rs"
-
-[[bin]]
 name = "entities"
 path = "entities.rs"
 
@@ -85,3 +73,7 @@ path = "ai.rs"
 [[bin]]
 name = "mobs"
 path = "mobs.rs"
+
+[[bin]]
+name = "player_bots"
+path = "player_bots.rs"

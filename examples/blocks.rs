@@ -3,7 +3,10 @@
 //! Run: `cargo run --example blocks`, then in the game (creative mode):
 //! - The square in the stone border is protected. You cannot break or place blocks in it.
 //! - Place an oak log out of the square: it turns to the face that you click.
+//! - Fly beyond spawn and use `/chunks` to inspect streaming. With two clients, check that
+//!   edits appear for both players and that cancelled edits leave no ghost blocks.
 
+use endstone::command::{CommandResult, literal};
 use endstone::event::{BlockBreak, BlockPlace, PlayerPreJoin};
 use endstone::instance::block::{BlockPos, with_property};
 use endstone::instance::dimension::DimensionType;
@@ -26,6 +29,17 @@ fn warn(ctx: &GameContext, player: PlayerId) {
 	if let Some(p) = ctx.players.get(player) {
 		p.send_action_bar(TextComponent::new("This area is protected").color(TextColor::Red));
 	}
+}
+
+fn chunks(ctx: &GameContext, player: PlayerId) -> CommandResult {
+	let p = ctx.players.get(player).ok_or("You are not online")?;
+	let loaded = ctx.instances.get(p.instance()).map_or(0, |instance| instance.loaded_chunk_count());
+	let view = p.chunk_view().ok_or("You have no chunks")?;
+	p.send_message(format!(
+		"The instance has {loaded} loaded chunks. Your view: center {}, {} and radius {}.",
+		view.center_x, view.center_z, view.radius
+	));
+	Ok(())
 }
 
 /// A placement rule changes the block state that the server places. This rule gives a log the
@@ -86,6 +100,7 @@ impl Plugin for Blocks {
 		// The rule is for one block name. The core has no vanilla rules, so add the rules that
 		// your game needs.
 		ctx.placement_rules.register("oak_log", LogAxis);
+		ctx.commands.register(literal("chunks").executes(|ctx, cmd| chunks(ctx, cmd.player()?)));
 	}
 }
 

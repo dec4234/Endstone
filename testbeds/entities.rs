@@ -3,7 +3,7 @@
 //! Usage: `cargo run -p endstone-testbeds --bin entities`, then in the game (creative mode):
 //! - Two players see each other move, look, sneak, sprint, swing and hold items.
 //! - A zombie walks in a circle (an `EntityBehavior`). Right-click it to make it glow. Hit it to
-//!   see the critical hit particles.
+//!   see the critical hit particles and update its hit counter.
 //! - An armor stand has a name that is always visible. A pig carries a chicken (passengers).
 //! - `/spawn <type>`: spawn an entity at your position (tab-completion shows the types).
 //! - `/ride`: ride the nearest entity. Sneak or `/dismount` to get off (the core has no vanilla
@@ -62,6 +62,7 @@ use log::info;
 struct WalkInCircle {
 	center: Vec3,
 	angle: f64,
+	hits: u32,
 }
 
 impl EntityBehavior for WalkInCircle {
@@ -85,8 +86,12 @@ impl EntityBehavior for WalkInCircle {
 
 	fn attack(&mut self, ctx: &mut GameContext, entity: EntityId, _player: endstone::PlayerId) {
 		if let Some(e) = ctx.entities.get_mut(entity) {
+			self.hits += 1;
 			e.play_animation(Animation::CriticalHit);
 			e.swing(Hand::Main);
+			let meta = e.metadata_mut();
+			meta.set_custom_name(Some(TextComponent::new(format!("Hits: {}", self.hits)).color(TextColor::Green)));
+			meta.set_custom_name_visible(true);
 		}
 	}
 }
@@ -268,6 +273,7 @@ impl Plugin for Entities {
 		let zombie = Entity::new(EntityType::from_name("zombie").expect("vanilla type"), center).with_behavior(WalkInCircle {
 			center,
 			angle: 0.0,
+			hits: 0,
 		});
 		let zombie = ctx.spawn_entity(world, zombie).expect("the instance exists");
 		let e = ctx.entities.get_mut(zombie).expect("just spawned");

@@ -16,10 +16,14 @@ use log::info;
 
 /// Players cannot go farther than this horizontal distance from the spawn point.
 const RADIUS: f64 = 16.0;
+const WARNING_INTERVAL: u64 = 40;
 
 /// Data for each player. Any type can be an attachment on a player, an entity or an instance.
 #[derive(Default)]
-struct Stopped(u32);
+struct Stopped {
+	count: u32,
+	last_warning: Option<u64>,
+}
 
 struct Events;
 
@@ -40,15 +44,22 @@ impl Plugin for Events {
 		//    listener gets only the moves in that instance. A cancelled move puts the player back.
 		ctx.events.listen::<PlayerMove>().instance(world).handle(move |ctx, e| {
 			let distance = (e.to.position.x - center.x).hypot(e.to.position.z - center.z);
-			if distance <= RADIUS {
+			let previous = (e.from.position.x - center.x).hypot(e.from.position.z - center.z);
+			// A player teleported outside the circle can still walk back in.
+			if distance <= RADIUS || distance <= previous {
 				return;
 			}
 			e.cancel();
 
 			// 2. Player data. `get_or_insert_with` adds the attachment at the first stop.
+			let tick = ctx.tick;
 			if let Some(player) = ctx.players.get_mut(e.player) {
-				player.attachments_mut().get_or_insert_with(Stopped::default).0 += 1;
-				player.send_action_bar(format!("You cannot go more than {RADIUS} blocks from spawn"));
+				let stopped = player.attachments_mut().get_or_insert_with(Stopped::default);
+				stopped.count += 1;
+				if stopped.last_warning.is_none_or(|last| tick - last >= WARNING_INTERVAL) {
+					stopped.last_warning = Some(tick);
+					player.send_action_bar(format!("You cannot go more than {RADIUS} blocks from spawn"));
+				}
 			}
 		});
 
@@ -71,7 +82,7 @@ impl Plugin for Events {
 				if chat.message == "count" {
 					chat.cancel(); // Other players do not see the message.
 					if let Some(p) = ctx.players.get(chat.player) {
-						let count = p.get::<Stopped>().map_or(0, |s| s.0);
+						let count = p.get::<Stopped>().map_or(0, |s| s.count);
 						p.send_message(format!("The server stopped {count} of your moves"));
 					}
 				}
