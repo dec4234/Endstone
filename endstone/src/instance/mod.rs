@@ -116,6 +116,13 @@ pub struct Instance {
 	/// no death screen and respawns at once. The players in the instance get a change at the end
 	/// of the tick. The default is false.
 	pub immediate_respawn: bool,
+	/// The lifetime of the item entities here that have no lifetime of their own (see
+	/// `entity::DroppedItem::with_lifetime`). The default is `ItemLifetime::VANILLA` (6000
+	/// ticks).
+	pub item_lifetime: crate::entity::ItemLifetime,
+	/// Item entities near each other merge into one stack, as vanilla does (see
+	/// `entity::item`). The default is true.
+	pub merge_items: bool,
 	generator: Box<dyn ChunkGenerator>,
 	loader: Option<Arc<dyn ChunkLoader>>,
 	/// The map that this instance was made from. Its chunks come after the loader and before the
@@ -163,6 +170,8 @@ impl Instance {
 			spawn,
 			flat: true,
 			immediate_respawn: false,
+			item_lifetime: crate::entity::ItemLifetime::VANILLA,
+			merge_items: true,
 			generator: Box::new(generator),
 			loader: None,
 			template: None,
@@ -213,6 +222,20 @@ impl Instance {
 	/// Set instant respawn (see `immediate_respawn`).
 	pub fn with_immediate_respawn(mut self, immediate_respawn: bool) -> Self {
 		self.immediate_respawn = immediate_respawn;
+		self
+	}
+
+	/// Set the default lifetime of items on the ground (see `item_lifetime`). For example
+	/// `ItemLifetime::Ticks(200)`, `ItemLifetime::IMMEDIATE`, `ItemLifetime::Never`, or
+	/// `ItemLifetime::from_ticks(-1)` for a value from a config file.
+	pub fn with_item_lifetime(mut self, lifetime: impl Into<crate::entity::ItemLifetime>) -> Self {
+		self.item_lifetime = lifetime.into();
+		self
+	}
+
+	/// Turn the merge of item entities on or off (see `merge_items`).
+	pub fn with_merge_items(mut self, merge: bool) -> Self {
+		self.merge_items = merge;
 		self
 	}
 

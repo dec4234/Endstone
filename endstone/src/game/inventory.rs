@@ -1,11 +1,11 @@
 //! Inventory packets from clients, menus, item use, item drops and the inventory sync pass.
 
-use crate::entity::EquipmentSlot;
-use crate::event::{Event, InventoryClick, ItemUse, PlayerDropItem};
+use crate::entity::{DroppedItem, EquipmentSlot, ItemLifetime};
+use crate::event::{Event, InventoryClick, ItemUse, PlayerDropItem, PlayerSwapHands};
 use crate::game::GameContext;
 use crate::inventory::click::{ClickStep, DragState, MenuWindow, PlayerWindow, apply};
 use crate::inventory::sync::{Remote, window_items};
-use crate::inventory::{ClickType, Menu, MenuClick, PlayerInventory, shrink, slot};
+use crate::inventory::{ClickType, Menu, MenuClick, shrink, slot};
 use crate::item::ItemStack;
 use crate::player::gamemode::GameMode;
 use crate::player::{Hand, PlayerId};
@@ -95,15 +95,20 @@ impl GameContext {
 		}
 	}
 
-	/// Fire `PlayerDropItem` for each item. Returns the items of the cancelled events.
+	/// Fire `PlayerDropItem` for each item, and throw an item entity for each event that no
+	/// listener cancels. Returns the items of the cancelled events.
 	fn fire_drops(&mut self, id: PlayerId, items: Vec<ItemStack>) -> Vec<ItemStack> {
 		let Some(instance) = self.players.get(id).map(|p| p.instance()) else { return items };
+		let lifetime = self.instances.get(instance).map_or(ItemLifetime::VANILLA, |i| i.item_lifetime);
 		let mut cancelled = Vec::new();
 		for item in items {
-			let mut event = PlayerDropItem::new(id, instance, item);
+			let mut event = PlayerDropItem::new(id, instance, item, lifetime);
 			self.fire(&mut event);
 			if event.is_cancelled() {
 				cancelled.push(event.item);
+			} else if event.item.count() > 0 {
+				let dropped = DroppedItem::new(event.item).with_pickup_delay(event.pickup_delay).with_lifetime(event.lifetime);
+				self.throw_from(id, dropped);
 			}
 		}
 		cancelled
@@ -391,18 +396,26 @@ impl GameContext {
 		}
 	}
 
-	/// The swap-hands key: swap the held item and the off hand item.
+	/// The swap-hands key: fire `PlayerSwapHands`, then swap the held item and the off hand item.
 	pub(crate) fn handle_swap_hands(&mut self, id: PlayerId) {
-		let Some(player) = self.players.get_mut(id) else { return };
+		let Some(player) = self.players.get(id) else { return };
 		if player.game_mode == GameMode::Spectator {
 			return;
 		}
-		player.set_using_item(None);
 		let main = player.hand_slot(Hand::Main);
-		let inventory: &mut PlayerInventory = &mut player.inventory;
-		let off = inventory.take(slot::OFF_HAND);
-		let held = inventory.set(main, off);
-		inventory.set(slot::OFF_HAND, held);
+		let mut event = PlayerSwapHands::new(id, player.instance(), player.inventory.off_hand().cloned(), player.inventory.get(main).cloned());
+		self.fire(&mut event);
+		let Some(player) = self.players.get_mut(id) else { return };
+		// A listener can change the held slot, so read it again.
+		let main = player.hand_slot(Hand::Main);
+		if event.is_cancelled() {
+			player.resync_slot(main);
+			player.resync_slot(slot::OFF_HAND);
+			return;
+		}
+		player.set_using_item(None);
+		player.inventory.set(main, event.main_hand);
+		player.inventory.set(slot::OFF_HAND, event.off_hand);
 	}
 
 	/// Remove one item from the hand after a block place, except in creative mode.

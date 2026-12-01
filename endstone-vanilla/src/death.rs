@@ -5,15 +5,14 @@
 //! send the message to the chat and does not touch the items. `DeathPlugin` does the vanilla
 //! part. A minigame can leave it out, or turn off the parts that it does not want.
 
-use endstone::entity::meta::MetadataValue;
+use endstone::entity::DroppedItem;
+use endstone::entity::item::PLAYER_DROP_PICKUP_DELAY;
 use endstone::event::EntityDeath;
 use endstone::inventory::slot;
-use endstone::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, ItemStack, Plugin, Priority, Vec3};
+use endstone::{EntityId, EntityRef, GameContext, ItemStack, Plugin, Priority, Vec3};
 
-/// The metadata index of the item of an item entity.
-const ITEM_INDEX: u8 = 8;
 /// The vanilla time before an item on the ground despawns: 6000 ticks (5 minutes).
-pub const ITEM_LIFETIME_TICKS: u64 = 6000;
+pub const ITEM_LIFETIME_TICKS: u64 = endstone::entity::item::VANILLA_LIFETIME_TICKS;
 
 /// The vanilla rules after the death of a player.
 ///
@@ -22,7 +21,8 @@ pub const ITEM_LIFETIME_TICKS: u64 = 6000;
 /// - `keep_inventory` (vanilla game rule `keep_inventory`, default false): when it is false, the
 ///   items of the dead player fall on the ground as item entities, like vanilla.
 ///
-/// Dropped items despawn after `ITEM_LIFETIME_TICKS`. Item pickup is unavailable.
+/// Dropped items are core item entities: they despawn after the item lifetime of the instance
+/// (`Instance::item_lifetime`), and players can pick them up.
 ///
 /// For instant respawn, set `Instance::immediate_respawn` on each instance.
 #[derive(Debug, Clone)]
@@ -91,22 +91,18 @@ pub fn drop_inventory(ctx: &mut GameContext, player: endstone::PlayerId) -> usiz
 	let mut dropped = 0;
 	for item in items {
 		let position = Vec3::new(eyes.x, eyes.y - 0.3, eyes.z);
-		if spawn_item(ctx, instance, position, item, throw_velocity(&mut random)).is_some() {
+		let item = DroppedItem::new(item).with_pickup_delay(PLAYER_DROP_PICKUP_DELAY).with_thrower(player);
+		if ctx.spawn_item(instance, position, item, throw_velocity(&mut random)).is_some() {
 			dropped += 1;
 		}
 	}
 	dropped
 }
 
-/// Spawn an item entity with physics that despawns after `ITEM_LIFETIME_TICKS`.
+/// Spawn an item entity (see `GameContext::spawn_item`): it despawns after the item lifetime of
+/// the instance, and players can pick it up.
 pub fn spawn_item(ctx: &mut GameContext, instance: endstone::InstanceId, position: Vec3, item: ItemStack, velocity: Vec3) -> Option<EntityId> {
-	let ty = EntityType::from_name("item")?;
-	let mut entity = Entity::new(ty, position).with_physics(endstone::entity::Physics::for_type(ty)).with_behavior(Despawn {
-		ticks_left: ITEM_LIFETIME_TICKS,
-	});
-	entity.metadata_mut().set(ITEM_INDEX, MetadataValue::Slot(item.to_slot()));
-	entity.set_velocity(velocity);
-	ctx.spawn_entity(instance, entity)
+	ctx.spawn_item(instance, position, item, velocity)
 }
 
 /// The vanilla random throw: a random direction, up to 0.5 blocks for each tick, and 0.2 up.
@@ -114,20 +110,6 @@ fn throw_velocity(random: &mut Random) -> Vec3 {
 	let speed = random.next_f64() * 0.5;
 	let angle = random.next_f64() * std::f64::consts::TAU;
 	Vec3::new(-angle.sin() * speed, 0.2, angle.cos() * speed)
-}
-
-/// Removes the entity after a time.
-struct Despawn {
-	ticks_left: u64,
-}
-
-impl EntityBehavior for Despawn {
-	fn tick(&mut self, ctx: &mut GameContext, entity: EntityId) {
-		self.ticks_left = self.ticks_left.saturating_sub(1);
-		if self.ticks_left == 0 {
-			ctx.remove_entity(entity);
-		}
-	}
 }
 
 /// A small random generator (xorshift64*). The throw does not need a good random source.

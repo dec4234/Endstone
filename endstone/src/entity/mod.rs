@@ -17,6 +17,9 @@
 //! Living entities (see `EntityType::is_living`) have health (`Entity::health`). Use
 //! `GameContext::damage`, `heal` and `kill` to change it with events.
 //!
+//! Item entities (`item`) are stacks on the ground that despawn and that players pick up:
+//! `GameContext::spawn_item`.
+//!
 //! Physics is optional: an entity with a `Physics` component (see `Entity::with_physics`) falls,
 //! stops at blocks, walks up steps and gets pushed. Other entities use no physics time.
 //!
@@ -29,6 +32,7 @@
 pub mod ai;
 pub mod damage;
 pub mod display;
+pub mod item;
 pub mod meta;
 pub mod npc;
 pub mod path;
@@ -43,6 +47,7 @@ use crate::item::ItemStack;
 use crate::player::{Hand, PlayerId, Vec3};
 use crate::skin::{EntityProfile, Skin, set_skin_property};
 pub use damage::{DamageSource, DamageType, Health};
+pub use item::{DroppedItem, ItemLifetime};
 use meta::Metadata;
 pub use path::{Navigator, Path, PathNode, PathOptions, PathPoll, PathTicket};
 pub use physics::{Aabb, Physics};
@@ -394,6 +399,8 @@ pub struct Entity {
 	/// The entity takes only damage that bypasses invulnerability (for example `/kill` and the
 	/// void), and mobs do not attack it.
 	invulnerable: bool,
+	/// The state of an item entity (see `new_item`).
+	pub(crate) dropped: Option<Box<DroppedItem>>,
 	attachments: Attachments,
 }
 
@@ -441,8 +448,40 @@ impl Entity {
 			physics: None,
 			health,
 			invulnerable: false,
+			dropped: None,
 			attachments: Attachments::new(),
 		}
+	}
+
+	/// A new item entity with the vanilla item physics. It despawns after its lifetime, and
+	/// players can pick it up. See `GameContext::spawn_item`.
+	pub fn new_item(position: Vec3, item: impl Into<DroppedItem>) -> Self {
+		static ITEM_TYPE: LazyLock<EntityType> = LazyLock::new(|| EntityType::from_name("minecraft:item").expect("the registry has the item"));
+		let item = item.into();
+		let mut entity = Self::new(*ITEM_TYPE, position).with_physics(Physics::for_type(*ITEM_TYPE));
+		entity.tracked.metadata.set(item::ITEM_INDEX, meta::MetadataValue::Slot(item.stack.to_slot()));
+		entity.dropped = Some(Box::new(item));
+		entity
+	}
+
+	/// The state of an item entity. `None` for other entities.
+	pub fn dropped_item(&self) -> Option<&DroppedItem> {
+		self.dropped.as_deref()
+	}
+
+	/// Change the pickup delay, the lifetime or the age of an item entity. To change the items,
+	/// use `set_item_stack`.
+	pub fn dropped_item_mut(&mut self) -> Option<&mut DroppedItem> {
+		self.dropped.as_deref_mut()
+	}
+
+	/// Change the items of an item entity. The viewers see them at the end of the tick. Returns
+	/// false if this is not an item entity (see `new_item`).
+	pub fn set_item_stack(&mut self, stack: ItemStack) -> bool {
+		let Some(dropped) = self.dropped.as_deref_mut() else { return false };
+		self.tracked.metadata.set(item::ITEM_INDEX, meta::MetadataValue::Slot(stack.to_slot()));
+		dropped.stack = stack;
+		true
 	}
 
 	/// Give the entity physics: gravity, drag, block collision, step-up and push. Use

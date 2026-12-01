@@ -5,6 +5,7 @@ mod chunks;
 mod damage;
 pub(crate) mod entity;
 mod inventory;
+mod item;
 pub(crate) mod join;
 pub mod metrics;
 pub(crate) mod path;
@@ -617,7 +618,7 @@ impl Game {
 	}
 
 	/// One tick: keep-alive, the scheduler, `ServerTick`, `InstanceTick` for each instance, then
-	/// the path searches, the entity behaviors, the entity physics and the removal of dead entities. At the end: the command queue, the commands, the block changes, the
+	/// the path searches, the entity behaviors, the entity physics, the item entities (despawn and pickup) and the removal of dead entities. At the end: the command queue, the commands, the block changes, the
 	/// chunks and the entities (the sync pass needs the chunks that the clients have).
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
@@ -671,6 +672,7 @@ impl GameContext {
 		ctx.tick_paths();
 		ctx.tick_entities();
 		ctx.tick_physics();
+		ctx.tick_items();
 		ctx.tick_deaths();
 		ctx.apply_commands();
 		ctx.sync_respawn_screens();

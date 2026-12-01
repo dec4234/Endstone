@@ -397,6 +397,56 @@ fn swap_hands_and_equipment() {
 	assert_eq!(p.equipment().get(EquipmentSlot::MainHand), None);
 }
 
+fn swap_key(ctx: &mut GameContext, player: PlayerId) {
+	let packet = PlayerActionPacket::new(PlayerActionStatus::SwapItemInHand, BlockPos::new(0, 0, 0).to_position(), BlockFace::Bottom, VarInt(0));
+	ctx.handle_packet(player, Packet::PlayerAction(packet));
+}
+
+#[test]
+fn swap_hands_fires_an_event_that_can_change_or_cancel_it() {
+	let (mut ctx, player, _, mut rx) = survival();
+	let sword = ItemStack::of("iron_sword").unwrap();
+	let shield = ItemStack::of("shield").unwrap();
+	let inventory = ctx.players.get_mut(player).unwrap().inventory_mut();
+	inventory.set(slot::hotbar(0), sword.clone());
+	inventory.set(slot::OFF_HAND, shield.clone());
+	ctx.sync_inventories();
+	packets(&mut rx);
+
+	let mode = std::sync::Arc::new(std::sync::Mutex::new(0));
+	let mode_in = mode.clone();
+	let (sword_in, shield_in) = (sword.clone(), shield.clone());
+	ctx.events.on(move |_, e: &mut crate::event::PlayerSwapHands| {
+		assert_eq!(e.main_hand.as_ref(), Some(&shield_in));
+		assert_eq!(e.off_hand.as_ref(), Some(&sword_in));
+		match *mode_in.lock().unwrap() {
+			1 => e.cancel(),
+			2 => e.off_hand = None,
+			_ => {}
+		}
+	});
+
+	*mode.lock().unwrap() = 1;
+	swap_key(&mut ctx, player);
+	let p = ctx.players.get(player).unwrap();
+	assert_eq!(
+		(p.item_in_hand(Hand::Main), p.item_in_hand(Hand::Off)),
+		(Some(&sword), Some(&shield)),
+		"a cancelled swap changes nothing"
+	);
+	ctx.sync_inventories();
+	assert_eq!(
+		count(&packets(&mut rx), |p| matches!(p, Packet::SetPlayerInventorySlot(_) | Packet::SetContainerSlot(_))),
+		2,
+		"the two slots go to the client again"
+	);
+
+	*mode.lock().unwrap() = 2;
+	swap_key(&mut ctx, player);
+	let p = ctx.players.get(player).unwrap();
+	assert_eq!((p.item_in_hand(Hand::Main), p.item_in_hand(Hand::Off)), (Some(&shield), None), "the listener changed the off hand item");
+}
+
 #[test]
 fn survival_block_place_uses_one_item() {
 	let (mut ctx, player, _, _rx) = survival();

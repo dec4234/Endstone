@@ -77,6 +77,11 @@ impl Aabb {
 		out
 	}
 
+	/// The box made larger by `x`, `y` and `z` on each side.
+	pub fn inflate(&self, x: f64, y: f64, z: f64) -> Self {
+		Self::new(Vec3::new(self.min.x - x, self.min.y - y, self.min.z - z), Vec3::new(self.max.x + x, self.max.y + y, self.max.z + z))
+	}
+
 	/// True if the two boxes overlap (touching faces do not overlap).
 	pub fn intersects(&self, other: &Aabb) -> bool {
 		self.min.x < other.max.x && self.max.x > other.min.x && self.min.y < other.max.y && self.max.y > other.min.y && self.min.z < other.max.z && self.max.z > other.min.z

@@ -1,6 +1,6 @@
 //! The events that the core fires.
 
-use crate::entity::{DamageSource, EntityId, EntityRef};
+use crate::entity::{DamageSource, EntityId, EntityRef, ItemLifetime};
 use crate::event::{Event, cancellable};
 use crate::instance::InstanceId;
 use crate::instance::block::BlockPos;
@@ -1006,23 +1006,82 @@ impl Event for PlayerReleaseItem {
 	}
 }
 
-/// A player drops items: the drop key, a click outside a window, or a drop click in a window.
-/// The items are already out of the inventory in the event. The core does not make an item
-/// entity; a plugin can spawn one. A cancelled drop gives the items back.
+/// A player pressed the swap-hands key (F by default) outside a window. The swap-hands key in
+/// a window is an `InventoryClick` with `ClickType::OffHandSwap`.
+///
+/// If no listener cancels the event, `main_hand` goes into the held slot and `off_hand` goes
+/// into the off hand. A listener can change them. The swap stops an item use
+/// (`GameContext::start_using_item`). A cancelled swap changes nothing and sends the two slots
+/// to the client again.
+///
+/// The core does not fire it for players in spectator mode.
+#[derive(Debug, Clone)]
+pub struct PlayerSwapHands {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The item that goes into the held slot: the off hand item before the swap.
+	pub main_hand: Option<ItemStack>,
+	/// The item that goes into the off hand: the held item before the swap.
+	pub off_hand: Option<ItemStack>,
+	cancelled: bool,
+}
+
+impl PlayerSwapHands {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, main_hand: Option<ItemStack>, off_hand: Option<ItemStack>) -> Self {
+		Self {
+			player,
+			instance,
+			main_hand,
+			off_hand,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerSwapHands {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerSwapHands);
+
+/// A player drops items: the drop key, a click outside a window, a drop click in a window, or
+/// items that have no room in the inventory when a window closes. The items are already out of
+/// the inventory in the event.
+///
+/// After the event, the core throws an item entity with `item` from the eyes of the player, as
+/// vanilla does (see `GameContext::drop_item`). A cancelled drop makes no item entity and gives
+/// the items back.
 #[derive(Debug, Clone)]
 pub struct PlayerDropItem {
 	pub player: PlayerId,
 	pub instance: InstanceId,
+	/// The items of the item entity. A listener can change them.
 	pub item: ItemStack,
+	/// The lifetime of the item entity. It starts as `Instance::item_lifetime`.
+	pub lifetime: ItemLifetime,
+	/// The ticks before a player can pick up the item. It starts as
+	/// `entity::item::PLAYER_DROP_PICKUP_DELAY` (40, the same as vanilla).
+	pub pickup_delay: u32,
 	cancelled: bool,
 }
 
 impl PlayerDropItem {
-	pub(crate) fn new(player: PlayerId, instance: InstanceId, item: ItemStack) -> Self {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, item: ItemStack, lifetime: ItemLifetime) -> Self {
 		Self {
 			player,
 			instance,
 			item,
+			lifetime,
+			pickup_delay: crate::entity::item::PLAYER_DROP_PICKUP_DELAY,
 			cancelled: false,
 		}
 	}
@@ -1042,6 +1101,55 @@ impl Event for PlayerDropItem {
 	}
 }
 cancellable!(PlayerDropItem);
+
+/// A player touches an item entity that it can pick up. The inventory has room for `item`.
+///
+/// If no listener cancels the event, `item` goes into the inventory and leaves the item entity.
+/// The item entity despawns when it has no items left. The core reads only the cancel: to
+/// give other items, cancel the event and change the inventory and the item entity.
+///
+/// Players in spectator mode and dead players do not pick up items.
+#[derive(Debug, Clone)]
+pub struct PlayerPickupItem {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The item entity.
+	pub entity: EntityId,
+	/// The items that the player gets: all items of the entity, or the part that has room in
+	/// the inventory.
+	pub item: ItemStack,
+	/// The number of items that stay on the ground after the pickup.
+	pub remaining: i32,
+	cancelled: bool,
+}
+
+impl PlayerPickupItem {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, entity: EntityId, item: ItemStack, remaining: i32) -> Self {
+		Self {
+			player,
+			instance,
+			entity,
+			item,
+			remaining,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerPickupItem {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerPickupItem);
 
 /// The answer of a client to `Player::request_cookie`. `payload` is `None` if the client has no
 /// cookie with this key. The client can change its cookies, so do not trust the data unless it

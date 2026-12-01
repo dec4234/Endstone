@@ -203,6 +203,19 @@ impl PlayerInventory {
 		Some(stack)
 	}
 
+	/// The number of items of `stack` that `add_item` can put into the inventory now (at most
+	/// the count of `stack`).
+	pub fn room_for(&self, stack: &ItemStack) -> i32 {
+		let max = stack.max_stack_size();
+		let room_in = |i: usize, empty: i32| match &self.slots[i] {
+			None => empty,
+			Some(existing) if existing.is_similar(stack) => (max - existing.count()).max(0),
+			Some(_) => 0,
+		};
+		let room = room_in(slot::OFF_HAND, 0) + Self::storage_order().map(|i| room_in(i, max)).sum::<i32>();
+		room.min(stack.count())
+	}
+
 	/// The number of items that match `filter`.
 	pub fn count_items(&self, filter: impl Fn(&ItemStack) -> bool) -> i32 {
 		self.iter().filter(|(_, s)| filter(s)).map(|(_, s)| s.count()).sum()
