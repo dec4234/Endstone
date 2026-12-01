@@ -315,7 +315,9 @@ pub(crate) struct Tracked {
 	pub events: Vec<Packet>,
 	/// Send the full position (Entity Position Sync) at the end of the tick, not a delta.
 	pub force_sync: bool,
+	pub position_changed: bool,
 	pub sent: Option<SentState>,
+	pub predicted_motion: Option<(u64, Vec3)>,
 	/// The instance and the chunk of the spatial grid that holds this entity.
 	pub grid: Option<(InstanceId, ChunkPos)>,
 	/// The distance in chunks at which players can see this entity. The server view distance
@@ -337,7 +339,9 @@ impl Tracked {
 			velocity: None,
 			events: Vec::new(),
 			force_sync: false,
+			position_changed: false,
 			sent: None,
+			predicted_motion: None,
 			grid: None,
 			view_distance,
 		}
@@ -459,7 +463,7 @@ impl Entity {
 		static ITEM_TYPE: LazyLock<EntityType> = LazyLock::new(|| EntityType::from_name("minecraft:item").expect("the registry has the item"));
 		let item = item.into();
 		let mut entity = Self::new(*ITEM_TYPE, position).with_physics(Physics::for_type(*ITEM_TYPE));
-		entity.tracked.metadata.set(item::ITEM_INDEX, meta::MetadataValue::Slot(item.stack.to_slot()));
+		entity.tracked.metadata.set(item::ITEM_INDEX, item::render_stack(&item.stack));
 		entity.dropped = Some(Box::new(item));
 		entity
 	}
@@ -479,7 +483,7 @@ impl Entity {
 	/// false if this is not an item entity (see `new_item`).
 	pub fn set_item_stack(&mut self, stack: ItemStack) -> bool {
 		let Some(dropped) = self.dropped.as_deref_mut() else { return false };
-		self.tracked.metadata.set(item::ITEM_INDEX, meta::MetadataValue::Slot(stack.to_slot()));
+		self.tracked.metadata.set(item::ITEM_INDEX, item::render_stack(&stack));
 		dropped.stack = stack;
 		true
 	}
@@ -690,6 +694,11 @@ impl Entity {
 	/// Move the entity. The viewers see a smooth move. For a move of more than 8 blocks, the
 	/// sync pass sends the full position.
 	pub fn set_position(&mut self, position: Vec3) {
+		self.tracked.position_changed |= position.is_finite() && self.position != position;
+		self.set_physics_position(position);
+	}
+
+	pub(crate) fn set_physics_position(&mut self, position: Vec3) {
 		if position.is_finite() {
 			self.position = position;
 		}

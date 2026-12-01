@@ -3,7 +3,7 @@
 //! the tick that shows each player the players and entities near it.
 
 use crate::entity::ai::{distance_sq, eye_height, yaw_of};
-use crate::entity::track::{Placement, SpawnInfo, Updates, push_movement, spawn_packets, take_shared_updates, take_updates};
+use crate::entity::track::{Placement, SpawnInfo, Updates, prediction_interval, push_movement, spawn_packets, take_predicted_updates, take_shared_updates, take_updates};
 use crate::entity::{Entity, EntityId, EntityRef, EntityType, PerViewerFacing, SentState, Tracked};
 use crate::event::{EntityEnterView, EntityLeaveView, Event, PlayerAttackEntity, PlayerInteractEntity, PlayerSwing, PlayerToggleSneak, PlayerToggleSprint};
 use crate::game::GameContext;
@@ -544,6 +544,13 @@ impl GameContext {
 			let u = if e.per_viewer_facing.is_some() {
 				target.per_viewer_sync = Some(e.tracked.force_sync);
 				take_shared_updates(&mut e.tracked, false, Updates::default())
+			} else if e.physics.is_some()
+				&& e.tracked.vehicle.is_none()
+				&& let Some(interval) = prediction_interval(e.entity_type())
+			{
+				let placement = entity_placement(e);
+				let velocity = e.velocity();
+				take_predicted_updates(&mut e.tracked, &placement, velocity, self.tick, interval)
 			} else {
 				let placement = entity_placement(e);
 				take_updates(&mut e.tracked, &placement, false)

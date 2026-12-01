@@ -15,6 +15,21 @@ fn stone(n: i32) -> ItemStack {
 	ItemStack::of("stone").unwrap().with_count(n)
 }
 
+#[test]
+fn dropped_stack_appearance_uses_relative_capacity() {
+	use crate::entity::meta::MetadataValue;
+
+	let mut entity = Entity::new_item(Vec3::default(), stone(1).with_max_stack_size(16));
+	for (count, rendered) in [(1, 1), (2, 2), (4, 17), (8, 33), (16, 49)] {
+		let stack = stone(count).with_max_stack_size(16);
+		assert!(entity.set_item_stack(stack.clone()));
+		let mut slot = stack.to_slot();
+		slot.item_count.0 = rendered;
+		assert_eq!(entity.metadata_mut().get(ITEM_INDEX), Some(&MetadataValue::Slot(slot)));
+		assert_eq!(entity.dropped_item().unwrap().stack(), &stack);
+	}
+}
+
 fn survival() -> (GameContext, PlayerId, InstanceId, UnboundedReceiver<Outbound>) {
 	let (mut ctx, player, [a, ..], mut rx) = setup(1);
 	ctx.players.get_mut(player).unwrap().game_mode = GameMode::Survival;
@@ -114,21 +129,26 @@ fn pickup_moves_the_items_and_the_viewers_see_it() {
 
 #[test]
 fn a_full_inventory_takes_a_part() {
-	let (mut ctx, player, _, _rx) = survival();
+	let (mut ctx, player, _, mut rx) = survival();
 	let dirt = ItemStack::of("dirt").unwrap().with_count(64);
 	let inventory = ctx.players.get_mut(player).unwrap().inventory_mut();
 	for s in slot::HOTBAR.chain(slot::MAIN) {
 		inventory.set(s, dirt.clone());
 	}
-	inventory.set(slot::hotbar(3), stone(54));
+	inventory.set(slot::hotbar(3), stone(62));
 	let seen = Arc::new(Mutex::new(None));
 	let seen_in = seen.clone();
 	ctx.events.on(move |_, e: &mut PlayerPickupItem| *seen_in.lock().unwrap() = Some((e.item.count(), e.remaining)));
 	let id = item_at_player(&mut ctx, player, stone(20));
+	ctx.sync_entities();
+	packets(&mut rx);
 	ctx.tick_items();
-	assert_eq!(*seen.lock().unwrap(), Some((10, 10)));
-	assert_eq!(ctx.entities.get(id).unwrap().dropped_item().unwrap().stack(), &stone(10));
+	ctx.sync_entities();
+	assert_eq!(*seen.lock().unwrap(), Some((2, 18)));
+	let entity = ctx.entities.get(id).unwrap();
+	assert_eq!(entity.dropped_item().unwrap().stack(), &stone(18));
 	assert_eq!(ctx.players.get(player).unwrap().inventory().get(slot::hotbar(3)), Some(&stone(64)));
+	assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::SetEntityMetadata(p) if p.entity_id.0 == entity.network_id())), 1);
 
 	*seen.lock().unwrap() = None;
 	ctx.tick_items();

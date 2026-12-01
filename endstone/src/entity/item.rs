@@ -16,6 +16,7 @@
 //! An `item` entity with no `DroppedItem` (from `Entity::new`) shows its metadata only: it does
 //! not despawn and players cannot pick it up.
 
+use super::meta::MetadataValue;
 use crate::item::ItemStack;
 use crate::player::PlayerId;
 
@@ -29,6 +30,23 @@ pub const PLAYER_DROP_PICKUP_DELAY: u32 = 40;
 pub const DEFAULT_PICKUP_DELAY: u32 = 10;
 /// A pickup delay that does not decrease: players cannot pick up the item.
 pub const NO_PICKUP: u32 = u32::MAX;
+
+pub(super) fn render_stack(stack: &ItemStack) -> MetadataValue {
+	let mut slot = stack.to_slot();
+	let count = stack.count();
+	let capacity = stack.max_stack_size();
+	// The client adds copies at counts 2, 17, 33 and 49. Reach the higher
+	// tiers sooner based on how full the stack is, including small-capacity items.
+	let render_count = match count {
+		1 => 1,
+		_ if count * 2 > capacity => 49,
+		_ if count * 4 > capacity => 33,
+		_ if count * 8 > capacity => 17,
+		_ => 2,
+	};
+	slot.item_count.0 = count.max(render_count);
+	MetadataValue::Slot(slot)
+}
 
 /// How long an item stays on the ground before it despawns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

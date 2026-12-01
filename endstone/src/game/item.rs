@@ -1,7 +1,7 @@
 //! Item entities in the game loop: spawn, player throws, despawn, merge and pickup.
 
 use crate::entity::ai::Random;
-use crate::entity::item::PLAYER_DROP_PICKUP_DELAY;
+use crate::entity::item::{ITEM_INDEX, PLAYER_DROP_PICKUP_DELAY};
 use crate::entity::physics::Aabb;
 use crate::entity::{DroppedItem, Entity, EntityId, EntityRef, ItemLifetime};
 use crate::event::{Event, PlayerPickupItem};
@@ -252,6 +252,8 @@ impl GameContext {
 			self.remove_entity(item_id);
 		} else {
 			entity.set_item_stack(stack.copy_with_count(stack.count() - taken));
+			// The pickup packet shrinks the client's stack even if its render tier stays the same.
+			entity.metadata_mut().resend(ITEM_INDEX);
 		}
 	}
 }

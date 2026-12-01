@@ -84,6 +84,10 @@ impl Metadata {
 		self.values.get(&index)
 	}
 
+	pub(crate) fn resend(&mut self, index: u8) {
+		self.dirty.insert(index);
+	}
+
 	/// The bits of index 0.
 	pub fn flags(&self) -> u8 {
 		match self.values.get(&index::FLAGS) {

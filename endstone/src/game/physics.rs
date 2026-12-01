@@ -56,7 +56,7 @@ impl GameContext {
 			let Some(step) = physics::step(instance, physics, from, velocity, on_ground, &mut boxes) else {
 				continue;
 			};
-			e.set_position(step.position);
+			e.set_physics_position(step.position);
 			e.set_velocity_silent(step.velocity);
 			e.set_on_ground(step.on_ground);
 			if want_move && step.position != from {
