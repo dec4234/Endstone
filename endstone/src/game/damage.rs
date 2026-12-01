@@ -143,6 +143,14 @@ impl GameContext {
 	}
 
 	fn can_take_damage(&self, target: EntityRef, source: &DamageSource) -> bool {
+		// A team with no friendly fire protects its members from each other.
+		if let (EntityRef::Player(target), Some(EntityRef::Player(attacker))) = (target, source.attacker)
+			&& target != attacker
+			&& let (Some(t), Some(a)) = (self.players.get(target), self.players.get(attacker))
+			&& !self.teams.can_damage(&a.name, &t.name)
+		{
+			return false;
+		}
 		match target {
 			EntityRef::Player(id) => self
 				.players

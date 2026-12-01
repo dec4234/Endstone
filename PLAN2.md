@@ -21,7 +21,7 @@ Some milestones need other milestones first. Do them in this order:
 | 3 | 15: Entity AI | 13; 14 for attack goals |
 | 4 | 16: World generation | Nothing (can start at any time) |
 | 5 | 17: Remote administration (RCON and Query) | Milestone 8 (graceful shutdown) |
-| 6 | 18 and higher | See each milestone |
+| 6 | 18 (done) and higher | See each milestone |
 | 7 | 23: Handling special blocks | Placement rules (done); 13 for pressure plates |
 
 Milestone 16 does not use the other milestones. Another person can do it at the same time as
@@ -459,7 +459,7 @@ small. Make it an optional plugin, off by default.
 Done when: `mcrcon` connects with the password, runs `/list`, and gets the output. A wrong
 password is refused, and five wrong passwords block the IP address for a time.
 
-## Milestone 18: Player UI API
+## Milestone 18: Player UI API (done)
 
 Minigames use these each second. Some parts exist (`debug_scoreboard`). Make them a full API in
 the core.
@@ -478,6 +478,26 @@ the core.
 
 Done when: an example shows a sidebar that updates each tick with no flicker, a boss bar
 countdown, a hologram and a dialog form that returns the text to a handler.
+
+**Done 2026-11-30.** New module `ui` in the core. Sidebars: `Player::sidebars_mut` keeps keyed
+sidebars with a priority (the highest shows); only changed lines go to the client (a fixed score
+for each line index, holders `-lineN`, because the client hides `#` holders). Objectives in the
+tab list and below names: `ctx.scoreboard` (`Objective`, `RenderType`, `NumberFormat`).
+Teams: `ctx.teams` (color, prefix, suffix, name tags, collision, friendly fire, which the core
+damage check uses); removals go before additions so the client never fails a team change. Boss
+bars: `ctx.boss_bars` (`BossBar` with viewers; offline viewers drop out). Titles:
+`Player::show_title`, `clear_title`, `reset_title`; the action bar uses Set Action Bar Text.
+Tab list: `Player::set_tab_list`, `set_list_order`, `set_listed`, `set_list_latency`, and custom
+entries in `ctx.tab_list`. Sounds (`Sound`, `GameContext::play_sound`, `play_sound_from`,
+`Player::play_sound`, `stop_sound`) and particles (`ParticleEffect` with the sandstone
+`Particle`, `GameContext::spawn_particle`). Dialogs: `Dialog::notice`, `confirmation`,
+`multi_action` with text, checkbox, option and slider inputs; `Button::on_click` handlers get a
+`DialogResponse` (`GameContext::show_dialog`), and all custom clicks fire `CustomClick`. Display
+entities: `entity::display` (`TextDisplay`, `BlockDisplay`, `ItemDisplay`, `set_text`).
+`DebugScoreboardPlugin` now uses a sidebar behind the other plugins; `/debugscoreboard` brings it
+to the front. Sandstone fixes: Show Dialog (play) is "ID or Dialog", Sound Effect has a fixed
+point position, `StopSoundDetails::new`, and the team color is a prefixed optional (from the 26.3
+client code; the wiki is wrong). `examples/player_ui.rs` passed the test with a 26.3 client.
 
 ## Milestone 19: Custom content and registries
 

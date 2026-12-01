@@ -19,13 +19,9 @@ use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// Player Info Update action bits.
-const INFO_ADD: u8 = 0x01;
-pub(crate) const INFO_GAME_MODE: u8 = 0x04;
-const INFO_LISTED: u8 = 0x08;
-pub(crate) const INFO_LATENCY: u8 = 0x10;
-pub(crate) const INFO_DISPLAY_NAME: u8 = 0x20;
-const INFO_ALL: u8 = INFO_ADD | INFO_GAME_MODE | INFO_LISTED | INFO_LATENCY | INFO_DISPLAY_NAME;
+use crate::ui::tablist::{INFO_ADD, INFO_DISPLAY_NAME, INFO_GAME_MODE, INFO_LATENCY, INFO_LISTED, INFO_ORDER};
+
+const INFO_ALL: u8 = INFO_ADD | INFO_GAME_MODE | INFO_LISTED | INFO_LATENCY | INFO_DISPLAY_NAME | INFO_ORDER;
 /// The actions of the player list entry of an NPC.
 const INFO_NPC: u8 = INFO_ADD | INFO_LISTED;
 
@@ -269,10 +265,10 @@ impl GameContext {
 				}),
 				initialize_chat: None,
 				update_game_mode: Some(VarInt(player.game_mode.id())),
-				update_listed: Some(true),
-				update_latency: Some(VarInt(player.latency())),
+				update_listed: Some(player.is_listed()),
+				update_latency: Some(VarInt(player.shown_latency())),
 				update_display_name: Some(PrefixedOptional::new(player.list_name().cloned())),
-				update_list_priority: None,
+				update_list_priority: Some(VarInt(player.list_order())),
 				update_hat: None,
 			},
 		}

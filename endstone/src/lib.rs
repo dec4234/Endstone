@@ -22,6 +22,7 @@ pub mod skin;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
+pub mod ui;
 
 pub use attachment::Attachments;
 pub use command::{CommandContext, CommandError, CommandResult, CommandSender};

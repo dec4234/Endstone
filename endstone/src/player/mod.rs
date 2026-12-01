@@ -18,11 +18,15 @@ use crate::network::{ConnectionHandle, ConnectionId};
 use crate::player::gamemode::GameMode;
 use crate::skin::{Skin, set_skin_property};
 use crate::text::TextComponent;
+use crate::ui::dialog::OpenDialog;
+use crate::ui::tablist::{INFO_DISPLAY_NAME, INFO_GAME_MODE, INFO_LATENCY, INFO_LISTED, INFO_ORDER};
+use crate::ui::{ParticleEffect, Sidebars, Sound, SoundCategory, Title};
 use sandstone::protocol::packets::packet_parts::GameEventType;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
 use sandstone::protocol::packets::{
-	CombatDeathPacket, DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SetHealthPacket, SetHeldItemPacket, SyncPlayerPositionPacket, SystemChatMessagePacket,
+	ClearTitlesPacket, CombatDeathPacket, DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SetActionBarTextPacket, SetHealthPacket, SetHeldItemPacket,
+	SetTabListHeaderAndFooterPacket, SyncPlayerPositionPacket, SystemChatMessagePacket,
 };
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
@@ -155,6 +159,21 @@ pub struct Player {
 	pub(crate) npc_infos: HashMap<EntityId, Uuid>,
 	/// The skin changed. The sync pass shows the new skin to all clients.
 	pub(crate) skin_changed: bool,
+	/// The order in the tab list (higher is higher in the list).
+	list_order: i32,
+	/// False hides the player from the tab list of all players.
+	listed: bool,
+	/// The latency that the tab list shows. `None` shows the real latency.
+	list_latency: Option<i32>,
+	/// The header and the footer of the tab list.
+	tab_list: (TextComponent, TextComponent),
+	/// The sidebars. The sync pass sends the changes.
+	pub(crate) sidebars: Sidebars,
+	/// The button handlers of the dialog that is open.
+	pub(crate) dialog: Option<OpenDialog>,
+	/// The number of dialogs that the player got. It makes the click IDs of each dialog
+	/// different.
+	pub(crate) dialog_count: u64,
 	attachments: Attachments,
 }
 
@@ -204,6 +223,13 @@ impl Player {
 			hidden: HashSet::new(),
 			npc_infos: HashMap::new(),
 			skin_changed: false,
+			list_order: 0,
+			listed: true,
+			list_latency: None,
+			tab_list: (TextComponent::new(""), TextComponent::new("")),
+			sidebars: Sidebars::default(),
+			dialog: None,
+			dialog_count: 0,
 			attachments: Attachments::new(),
 		}
 	}
@@ -324,8 +350,110 @@ impl Player {
 	pub(crate) fn set_latency(&mut self, ms: i32) {
 		if ms != self.latency {
 			self.latency = ms;
-			self.info_changes |= crate::game::entity::INFO_LATENCY;
+			if self.list_latency.is_none() {
+				self.info_changes |= INFO_LATENCY;
+			}
 		}
+	}
+
+	/// The latency that the tab list of all players shows for this player.
+	pub fn shown_latency(&self) -> i32 {
+		self.list_latency.unwrap_or(self.latency)
+	}
+
+	/// Show another latency icon in the tab list. `None` shows the real latency. See
+	/// `ui::tablist::latency` for the values of each icon.
+	pub fn set_list_latency(&mut self, ms: Option<i32>) {
+		if ms != self.list_latency {
+			self.list_latency = ms;
+			self.info_changes |= INFO_LATENCY;
+		}
+	}
+
+	/// The order in the tab list. A higher order is higher in the list (0 by default).
+	pub fn list_order(&self) -> i32 {
+		self.list_order
+	}
+
+	pub fn set_list_order(&mut self, order: i32) {
+		if order != self.list_order {
+			self.list_order = order;
+			self.info_changes |= INFO_ORDER;
+		}
+	}
+
+	/// False if the tab list of the players does not show this player.
+	pub fn is_listed(&self) -> bool {
+		self.listed
+	}
+
+	pub fn set_listed(&mut self, listed: bool) {
+		if listed != self.listed {
+			self.listed = listed;
+			self.info_changes |= INFO_LISTED;
+		}
+	}
+
+	/// The header and the footer of the tab list of this player.
+	pub fn tab_list(&self) -> (&TextComponent, &TextComponent) {
+		(&self.tab_list.0, &self.tab_list.1)
+	}
+
+	/// Set the header and the footer of the tab list of this player. An empty text hides it.
+	pub fn set_tab_list(&mut self, header: impl Into<TextComponent>, footer: impl Into<TextComponent>) {
+		self.tab_list = (header.into(), footer.into());
+		self.connection.send(SetTabListHeaderAndFooterPacket::new(self.tab_list.0.clone(), self.tab_list.1.clone()));
+	}
+
+	/// The sidebars of this player.
+	pub fn sidebars(&self) -> &Sidebars {
+		&self.sidebars
+	}
+
+	/// Change the sidebars of this player. The client gets the changes at the end of the tick.
+	pub fn sidebars_mut(&mut self) -> &mut Sidebars {
+		&mut self.sidebars
+	}
+
+	/// Show a title at once.
+	pub fn show_title(&self, title: &Title) {
+		for packet in title.packets() {
+			self.connection.send(packet);
+		}
+	}
+
+	/// Hide the title that is shown now.
+	pub fn clear_title(&self) {
+		self.connection.send(ClearTitlesPacket::new(false));
+	}
+
+	/// Hide the title and set the fade times back to the vanilla times.
+	pub fn reset_title(&self) {
+		self.connection.send(ClearTitlesPacket::new(true));
+	}
+
+	/// Play a sound for this player only, at its position.
+	pub fn play_sound(&self, sound: &Sound) {
+		self.play_sound_at(sound, self.eye_position());
+	}
+
+	/// Play a sound for this player only, at a position.
+	pub fn play_sound_at(&self, sound: &Sound, position: Vec3) {
+		if let Some(packet) = sound.at(position) {
+			self.connection.send(packet);
+		}
+	}
+
+	/// Stop the sounds of a category (all if `None`) with a name (all if `None`).
+	pub fn stop_sound(&self, category: Option<SoundCategory>, name: Option<&str>) {
+		if let Some(packet) = crate::ui::sound::stop_packet(category, name) {
+			self.connection.send(packet);
+		}
+	}
+
+	/// Show particles to this player only.
+	pub fn spawn_particle(&self, position: Vec3, effect: &ParticleEffect) {
+		self.connection.send(effect.packet(position));
 	}
 
 	/// The name in the player list. `None` shows the player name.
@@ -336,7 +464,7 @@ impl Player {
 	/// Set the name in the player list of all players.
 	pub fn set_list_name(&mut self, name: Option<TextComponent>) {
 		self.list_name = name;
-		self.info_changes |= crate::game::entity::INFO_DISPLAY_NAME;
+		self.info_changes |= INFO_DISPLAY_NAME;
 	}
 
 	pub fn instance(&self) -> InstanceId {
@@ -564,7 +692,7 @@ impl Player {
 		}
 		self.previous_game_mode = Some(self.game_mode);
 		self.game_mode = mode;
-		self.info_changes |= crate::game::entity::INFO_GAME_MODE;
+		self.info_changes |= INFO_GAME_MODE;
 		self.connection.send(Packet::GameEvent(GameEventPacket::new(GameEventType::ChangeGameMode, mode.id() as f32)));
 	}
 
@@ -575,7 +703,7 @@ impl Player {
 
 	/// Show a message above the hotbar (the action bar).
 	pub fn send_action_bar(&self, text: impl Into<TextComponent>) {
-		self.connection.send(SystemChatMessagePacket::new(text.into(), true));
+		self.connection.send(SetActionBarTextPacket::new(text.into()));
 	}
 
 	/// Show `reason` to the player and close the connection.

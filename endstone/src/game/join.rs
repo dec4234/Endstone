@@ -37,6 +37,7 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 		player
 	});
 	ctx.send_player_info_join(id);
+	ctx.send_ui_join(id);
 	// The requirements of the commands can read the player, so send them after the insert.
 	ctx.players.get(id).expect("just added").send_permission_level();
 	ctx.update_commands(id);

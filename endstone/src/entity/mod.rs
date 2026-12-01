@@ -28,6 +28,7 @@
 
 pub mod ai;
 pub mod damage;
+pub mod display;
 pub mod meta;
 pub mod npc;
 pub mod path;

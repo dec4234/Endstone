@@ -2,29 +2,22 @@
 //! the tick time, the memory and the CPU usage of the server process.
 //!
 //! Add it with `Server::builder(config).plugin(DebugScoreboardPlugin)`. Each player sees the
-//! scoreboard when they join. `/debugscoreboard` hides it or shows it again for that player.
+//! scoreboard when they join, behind the sidebars of other plugins (see `ui::sidebar`).
+//! `/debugscoreboard` hides it, or shows it in front of the other sidebars, for that player.
 //!
 //! Needs the `debug-scoreboard` feature (on by default).
 
 use crate::command::literal;
 use crate::event::{PlayerJoin, Priority, ServerTick};
 use crate::game::GameContext;
-use crate::player::Player;
 use crate::plugin::Plugin;
 use crate::text::{TextColor, TextComponent};
+use crate::ui::Sidebar;
 use log::warn;
-use sandstone::protocol::packets::packet_parts::scoreboard::{ObjectiveNumberFormat, ObjectiveType, UpdateScoreFormat};
-use sandstone::protocol::packets::{DisplayObjectivePacket, UpdateObjectivesPacket, UpdateScorePacket};
-use sandstone::protocol::serialization::serializer_types::PrefixedOptional;
-use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
-/// The objective name. The client does not show it.
-const OBJECTIVE: &str = "endstone_debug";
-/// The scoreboard display slot of the sidebar.
-const SIDEBAR_SLOT: i32 = 1;
 /// The number of ticks between two updates of the scoreboard and of the process data.
 const UPDATE_INTERVAL: u64 = 20;
 /// The current TPS uses the ticks of this period.
@@ -61,9 +54,7 @@ impl Plugin for DebugScoreboardPlugin {
 		ctx.events.listen::<PlayerJoin>().priority(Priority::MONITOR).handle(|ctx, e| {
 			let lines = lines(ctx);
 			if let Some(player) = ctx.players.get_mut(e.player) {
-				let mut board = DebugBoard::default();
-				board.show(player, lines);
-				player.attach(board);
+				player.sidebars_mut().set(SIDEBAR_KEY, sidebar(lines));
 			}
 		});
 
@@ -71,15 +62,16 @@ impl Plugin for DebugScoreboardPlugin {
 			let id = cmd.player()?;
 			let lines = lines(ctx);
 			let player = ctx.players.get_mut(id).ok_or("You are not online")?;
-			let mut board = player.detach::<DebugBoard>().unwrap_or_default();
-			let shown = if board.is_shown() {
-				board.hide(player);
+			let sidebars = player.sidebars_mut();
+			// Hide the debug sidebar if the player sees it. Else show it in front of the sidebars
+			// of other plugins.
+			let shown = if sidebars.shown() == Some(SIDEBAR_KEY) {
+				sidebars.remove(SIDEBAR_KEY);
 				false
 			} else {
-				board.show(player, lines);
+				sidebars.set(SIDEBAR_KEY, sidebar(lines).priority(FRONT_PRIORITY));
 				true
 			};
-			player.attach(board);
 			let text = if shown {
 				"on"
 			} else {
@@ -91,71 +83,29 @@ impl Plugin for DebugScoreboardPlugin {
 	}
 }
 
-/// The scoreboard of one player. A player attachment.
-#[derive(Default)]
-struct DebugBoard {
-	/// The lines that the client has, from the top. `None` if the scoreboard is hidden.
-	sent: Option<Vec<TextComponent>>,
-}
+/// The sidebar key of the debug scoreboard.
+const SIDEBAR_KEY: &str = "endstone:debug";
+/// The priority at join. The sidebars of other plugins (priority 0 by default) are in front.
+const JOIN_PRIORITY: i32 = -1000;
+/// The priority after `/debugscoreboard`: in front of the sidebars of other plugins.
+const FRONT_PRIORITY: i32 = 1000;
 
-impl DebugBoard {
-	fn is_shown(&self) -> bool {
-		self.sent.is_some()
-	}
-
-	/// Make the objective, put it in the sidebar and send all lines.
-	fn show(&mut self, player: &Player, lines: Vec<TextComponent>) {
-		let title = TextComponent::new("Endstone Debug").color(TextColor::Gold).bold(true);
-		player.connection.send(UpdateObjectivesPacket::new(
-			OBJECTIVE.to_string(),
-			0,
-			Some(title),
-			Some(ObjectiveType::Integer),
-			Some(true),
-			Some(ObjectiveNumberFormat::Blank),
-		));
-		player.connection.send(DisplayObjectivePacket::new(VarInt(SIDEBAR_SLOT), OBJECTIVE.to_string()));
-		self.sent = Some(Vec::new());
-		self.update(player, lines);
-	}
-
-	/// Remove the objective. The client removes it from the sidebar.
-	fn hide(&mut self, player: &Player) {
-		if self.sent.take().is_some() {
-			player.connection.send(UpdateObjectivesPacket::new(OBJECTIVE.to_string(), 1, None, None, None, None));
-		}
-	}
-
-	/// Send only the lines that changed. Each line is a score holder with a fixed text. The
-	/// sidebar puts the highest score at the top, so the first line gets the highest score.
-	fn update(&mut self, player: &Player, lines: Vec<TextComponent>) {
-		let Some(sent) = &mut self.sent else { return };
-		let count = lines.len();
-		for (i, line) in lines.iter().enumerate() {
-			if sent.get(i) == Some(line) {
-				continue;
-			}
-			player.connection.send(UpdateScorePacket::new(
-				format!("line{i}"),
-				OBJECTIVE.to_string(),
-				VarInt((count - i) as i32),
-				PrefixedOptional::new(Some(line.clone())),
-				PrefixedOptional::new(Some(UpdateScoreFormat::Blank)),
-			));
-		}
-		*sent = lines;
-	}
+fn sidebar(lines: Vec<TextComponent>) -> Sidebar {
+	Sidebar::new(TextComponent::new("Endstone Debug").color(TextColor::Gold).bold(true))
+		.lines(lines)
+		.priority(JOIN_PRIORITY)
 }
 
 fn update_all(ctx: &mut GameContext) {
-	if !ctx.players.iter().any(|(_, p)| p.get::<DebugBoard>().is_some_and(DebugBoard::is_shown)) {
+	if !ctx.players.values().any(|p| p.sidebars().contains(SIDEBAR_KEY)) {
 		return;
 	}
 	let lines = lines(ctx);
 	for (_, player) in ctx.players.iter_mut() {
-		let Some(mut board) = player.detach::<DebugBoard>() else { continue };
-		board.update(player, lines.clone());
-		player.attach(board);
+		// Only the lines that changed go to the client.
+		if let Some(board) = player.sidebars_mut().get_mut(SIDEBAR_KEY) {
+			board.set_lines(lines.iter().cloned());
+		}
 	}
 }
 

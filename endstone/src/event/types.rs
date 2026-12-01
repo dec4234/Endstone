@@ -1064,3 +1064,45 @@ impl Event for CookieReceived {
 		Some(self.instance)
 	}
 }
+
+/// A client sent a `minecraft:custom` click: a click on a text component with a custom click
+/// event, or on a dialog button with a custom action. The `on_click` buttons of
+/// `GameContext::show_dialog` send one too; their handler runs after this event, if no listener
+/// cancels it.
+#[derive(Debug, Clone)]
+pub struct CustomClick {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	/// The ID of the click action, for example `mygame:vote`.
+	pub id: String,
+	/// The data of the click. For a dialog button, the values of the inputs.
+	pub payload: sandstone::protocol_types::datatypes::nbt::NbtCompound,
+	cancelled: bool,
+}
+
+impl CustomClick {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, id: String, payload: sandstone::protocol_types::datatypes::nbt::NbtCompound) -> Self {
+		Self {
+			player,
+			instance,
+			id,
+			payload,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for CustomClick {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(CustomClick);

@@ -10,6 +10,7 @@ pub mod metrics;
 pub(crate) mod path;
 mod physics;
 mod save;
+mod ui;
 
 use crate::attachment::Attachments;
 use crate::command::{CommandSender, Commands};
@@ -29,6 +30,7 @@ use crate::player::store::SavedAttachments;
 use crate::player::{Hand, Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
 use crate::scheduler::Scheduler;
+use crate::ui::{BossBars, Scoreboard, TabList, Teams};
 use log::{debug, error, info, warn};
 use sandstone::protocol::game::player::ClientStatusAction;
 use sandstone::protocol::packets::{ClientboundKeepAlivePacket, DisconnectPlayPacket, Packet};
@@ -86,6 +88,15 @@ pub struct GameContext {
 	pub damage_types: DamageTypes,
 	/// The queued path searches. Use `find_path` and `poll_path`.
 	pub paths: Pathfinder,
+	/// The objectives in the tab list and below the names. For the sidebar, see
+	/// `Player::sidebars_mut`.
+	pub scoreboard: Scoreboard,
+	/// The teams: name colors, prefixes, collision and friendly fire.
+	pub teams: Teams,
+	/// The boss bars.
+	pub boss_bars: BossBars,
+	/// The custom entries of the tab list.
+	pub tab_list: TabList,
 	pub tick: u64,
 	/// The tick times and the packet counts. See `metrics`.
 	metrics: TickMetrics,
@@ -118,6 +129,10 @@ impl GameContext {
 			login: LoginHooks::default(),
 			damage_types: DamageTypes::default(),
 			paths: Pathfinder::default(),
+			scoreboard: Scoreboard::default(),
+			teams: Teams::default(),
+			boss_bars: BossBars::default(),
+			tab_list: TabList::default(),
 			tick: 0,
 			metrics: TickMetrics::default(),
 			queue: Vec::new(),
@@ -306,6 +321,7 @@ impl GameContext {
 					self.respawn(id);
 				}
 			}
+			Packet::CustomClickAction(p) => self.handle_custom_click(id, instance, p.id.to_string(), p.payload),
 			Packet::AcknowledgeMessage(_) | Packet::PlayerSession(_) => {}
 			Packet::ClientTickEnd(_) => {}
 			other => debug!("Unhandled packet from {}: {other:?}", player.name),
@@ -663,6 +679,7 @@ impl GameContext {
 		ctx.send_chunks();
 		ctx.sync_inventories();
 		ctx.sync_entities();
+		ctx.sync_ui();
 		if tick.is_multiple_of(CHUNK_UNLOAD_INTERVAL) {
 			ctx.unload_unused_chunks();
 		}
