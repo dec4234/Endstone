@@ -40,10 +40,30 @@ struct SpawnRandom(Random);
 /// The mobs of a category in a biome with their weights (only the mobs of this module). Unknown
 /// biomes use the plains lists.
 pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, u32)] {
-	const MONSTERS: &[(MobKind, u32)] = &[(MobKind::Spider, 100), (MobKind::Zombie, 95), (MobKind::Skeleton, 100), (MobKind::Creeper, 100)];
+	const MONSTERS: &[(MobKind, u32)] = &[
+		(MobKind::Spider, 100),
+		(MobKind::Zombie, 95),
+		(MobKind::ZombieVillager, 5),
+		(MobKind::Skeleton, 100),
+		(MobKind::Creeper, 100),
+	];
 	// The husk and the stray take most of the zombie and skeleton weight in these biomes.
-	const DESERT: &[(MobKind, u32)] = &[(MobKind::Spider, 100), (MobKind::Zombie, 19), (MobKind::Skeleton, 100), (MobKind::Creeper, 100)];
-	const FROZEN: &[(MobKind, u32)] = &[(MobKind::Spider, 100), (MobKind::Zombie, 95), (MobKind::Skeleton, 20), (MobKind::Creeper, 100)];
+	const DESERT: &[(MobKind, u32)] = &[
+		(MobKind::Spider, 100),
+		(MobKind::Zombie, 19),
+		(MobKind::ZombieVillager, 1),
+		(MobKind::Husk, 80),
+		(MobKind::Skeleton, 100),
+		(MobKind::Creeper, 100),
+	];
+	const FROZEN: &[(MobKind, u32)] = &[
+		(MobKind::Spider, 100),
+		(MobKind::Zombie, 95),
+		(MobKind::ZombieVillager, 5),
+		(MobKind::Skeleton, 20),
+		(MobKind::Stray, 80),
+		(MobKind::Creeper, 100),
+	];
 	const CREATURES: &[(MobKind, u32)] = &[(MobKind::Sheep, 12), (MobKind::Pig, 10), (MobKind::Chicken, 10), (MobKind::Cow, 8)];
 	const MEADOW: &[(MobKind, u32)] = &[(MobKind::Sheep, 2)];
 	const CHERRY: &[(MobKind, u32)] = &[(MobKind::Pig, 1), (MobKind::Sheep, 2)];
@@ -54,6 +74,7 @@ pub fn spawn_entries(biome: &str, category: MobCategory) -> &'static [(MobKind, 
 		return &[];
 	}
 	match category {
+		MobCategory::Misc => &[],
 		MobCategory::Monster => match b {
 			"desert" => DESERT,
 			"snowy_plains" | "ice_spikes" | "frozen_river" | "snowy_slopes" | "frozen_peaks" | "jagged_peaks" => FROZEN,
@@ -163,6 +184,7 @@ fn spawn_category(ctx: &mut GameContext, instance: InstanceId, category: MobCate
 	let cap = match category {
 		MobCategory::Monster => rules.monster_cap,
 		MobCategory::Creature => rules.creature_cap,
+		MobCategory::Misc => 0,
 	} * chunks.len() as u32
 		/ CAP_CHUNKS;
 	let mut current = count(ctx, instance, category);
@@ -248,12 +270,14 @@ fn spawn_in_chunk(ctx: &mut GameContext, instance: InstanceId, chunk: ChunkPos, 
 			if !can_spawn_at(ctx, instance, pos, k, rules) {
 				continue;
 			}
-			let baby = k == MobKind::Zombie && random(ctx).below(100) < 5;
+			let baby = k.is_zombie() && random(ctx).below(100) < 5;
 			let mut entity = if baby {
 				super::create_baby(k, at)
 			} else {
 				create(k, at)
 			};
+			let level = difficulty(ctx);
+			super::equip_randomly(&mut entity, k, level, random(ctx));
 			if let Some(s) = entity.get_mut::<MobState>() {
 				s.persistent = category == MobCategory::Creature;
 			}
@@ -300,5 +324,6 @@ pub fn can_spawn_at(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, 
 			level as u32 <= random(ctx).below(8)
 		}
 		MobCategory::Creature => block_name(floor) == Some("minecraft:grass_block") && sky.max(block) > 8,
+		MobCategory::Misc => false,
 	}
 }

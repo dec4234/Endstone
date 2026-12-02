@@ -3,7 +3,7 @@
 
 use super::{eye_height, rotate_towards, wrap_degrees, yaw_of};
 use crate::entity::EntityId;
-use crate::entity::path::{PathOptions, wants_jump};
+use crate::entity::path::{NavMode, PathOptions, wants_jump};
 use crate::entity::physics::friction;
 use crate::game::GameContext;
 use crate::player::Vec3;
@@ -29,6 +29,11 @@ pub enum MoveOperation {
 /// friction^3` (0.6 friction gives `speed * speed`), and in the air it is `speed * 0.02`. With
 /// the drag of the physics step, a zombie (speed 0.23) walks at about 0.117 blocks in each tick,
 /// the same as vanilla.
+///
+/// In water and lava the input is 0.02 (the vanilla swim input). A flying entity
+/// (`NavMode::Fly`), and a swimming entity (`NavMode::Swim`) in water, steer in three
+/// dimensions: the velocity gets `speed * 0.1` in the direction of the point, and the pitch
+/// turns to it.
 #[derive(Debug, Clone)]
 pub struct MoveControl {
 	operation: MoveOperation,
@@ -84,6 +89,28 @@ impl MoveControl {
 		self.input != (0.0, 0.0)
 	}
 
+	/// Fly or swim straight to a point.
+	fn steer(&mut self, ctx: &mut GameContext, entity: EntityId, position: Vec3, target: Vec3, speed: f64) {
+		let (dx, dy, dz) = (target.x - position.x, target.y - position.y, target.z - position.z);
+		let length = (dx * dx + dy * dy + dz * dz).sqrt();
+		if length < 1.0e-4 || speed <= 0.0 {
+			return;
+		}
+		let Some(e) = ctx.entities.get_mut(entity) else { return };
+		let accel = speed * 0.1 / length;
+		let v = e.velocity();
+		e.set_velocity_silent(Vec3::new(v.x + dx * accel, v.y + dy * accel, v.z + dz * accel));
+		let horizontal = (dx * dx + dz * dz).sqrt();
+		let yaw = if horizontal > 1.0e-4 {
+			rotate_towards(e.yaw(), yaw_of(dx, dz), self.max_turn)
+		} else {
+			e.yaw()
+		};
+		let pitch = rotate_towards(e.pitch(), -(dy.atan2(horizontal).to_degrees() as f32), 10.0);
+		e.set_rotation(yaw, pitch);
+		self.input = (1.0, 0.0);
+	}
+
 	pub(crate) fn tick(&mut self, ctx: &mut GameContext, entity: EntityId, movement_speed: f64, jump: &mut JumpControl, options: &PathOptions) {
 		let operation = std::mem::take(&mut self.operation);
 		self.input = (0.0, 0.0);
@@ -92,7 +119,19 @@ impl MoveControl {
 			return;
 		}
 		let (position, mut yaw, on_ground, instance) = (e.position(), e.yaw(), e.on_ground(), e.instance());
+		let physics = e.physics().expect("checked");
+		let in_fluid = physics.in_water() || physics.in_lava();
+		let steer_3d = options.mode == NavMode::Fly || (options.mode == NavMode::Swim && physics.in_water());
 		let Some(inst) = ctx.instances.get(instance) else { return };
+		if steer_3d
+			&& let MoveOperation::MoveTo {
+				target,
+				speed,
+			} = operation
+		{
+			self.steer(ctx, entity, position, target, speed * movement_speed);
+			return;
+		}
 		let (forward, right, speed, should_jump) = match operation {
 			MoveOperation::Wait => return,
 			MoveOperation::MoveTo {
@@ -107,7 +146,13 @@ impl MoveControl {
 					yaw = rotate_towards(yaw, yaw_of(dx, dz), self.max_turn);
 				}
 				let speed = speed * movement_speed;
-				(speed, 0.0, speed, options.permits_light_at(inst, target) && wants_jump(inst, position, target, options))
+				// A point straight above or below (a ladder): no walk, only the climb.
+				let forward = if dx * dx + dz * dz < 0.01 {
+					0.0
+				} else {
+					speed
+				};
+				(forward, 0.0, speed, options.permits_light_at(inst, target) && wants_jump(inst, position, target, options))
 			}
 			MoveOperation::Strafe {
 				forward,
@@ -121,7 +166,9 @@ impl MoveControl {
 		};
 		// The vanilla `travel` input: the input vector (normalized if longer than 1) times the
 		// friction speed, turned by the yaw.
-		let accel = if on_ground {
+		let accel = if in_fluid {
+			0.02
+		} else if on_ground {
 			let f = friction(inst, position);
 			speed * 0.216 / (f * f * f)
 		} else {
@@ -305,7 +352,8 @@ fn turn_head_and_body(body: f32, head: f32, target: f32, turn_body: bool, limit:
 
 /// Makes the entity jump, like the vanilla `JumpControl`: a goal or the move control calls
 /// `jump`, and the entity jumps if it is on the ground. While it wants to jump, it jumps again
-/// only after 10 ticks.
+/// only after 10 ticks. It also sets `Physics::jumping`, so that the entity swims up in a fluid
+/// and climbs up a ladder.
 #[derive(Debug, Clone)]
 pub struct JumpControl {
 	jumping: bool,
@@ -336,11 +384,15 @@ impl JumpControl {
 
 	pub(crate) fn tick(&mut self, ctx: &mut GameContext, entity: EntityId) {
 		self.delay = self.delay.saturating_sub(1);
-		if !std::mem::take(&mut self.jumping) {
+		let jumping = std::mem::take(&mut self.jumping);
+		let Some(e) = ctx.entities.get_mut(entity) else { return };
+		if let Some(p) = e.physics_mut() {
+			p.jumping = jumping;
+		}
+		if !jumping {
 			self.delay = 0;
 			return;
 		}
-		let Some(e) = ctx.entities.get_mut(entity) else { return };
 		if self.delay == 0 && e.on_ground() && e.physics().is_some() {
 			let v = e.velocity();
 			e.set_velocity_silent(Vec3::new(v.x, self.power, v.z));

@@ -10,7 +10,11 @@
 //! - physics that other entities cannot push,
 //! - invulnerability (see `Entity::set_invulnerable`), so that PvP plugins and mobs do not hurt
 //!   it,
-//! - a click handler for right and left clicks, called once for each click.
+//! - a click handler for right and left clicks, called once for each click,
+//! - a name tag (`NpcNameTag`): the profile name, the profile name with the prefix, suffix and
+//!   color of a team, no name tag, or a text display above the head with any text (more than 16
+//!   characters, more lines, all colors). `spawn` sets up the team and the display;
+//!   `set_name_tag` changes the name tag later.
 //!
 //! ```ignore
 //! let npc = PlayerNpc::new("§6Shop", Vec3::new(0.5, 64.0, 4.5))
@@ -24,13 +28,16 @@
 
 use crate::entity::ai::goals::LookAtPlayer;
 use crate::entity::ai::{AiBehavior, Goal};
+use crate::entity::display::TextDisplay;
 use crate::entity::physics::Physics;
-use crate::entity::{Entity, EntityId, EntityType, PerViewerFacing};
+use crate::entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, PerViewerFacing};
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::inventory::Menu;
 use crate::player::{Hand, PlayerId, Vec3};
 use crate::skin::{EntityProfile, Skin};
+use crate::text::TextComponent;
+use crate::ui::team::{NameTagVisibility, Team};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -51,6 +58,114 @@ pub enum NpcLook {
 	/// Each viewer in the range sees the NPC look at itself (see `PerViewerFacing`). The server
 	/// does not turn the NPC.
 	EachViewer(f64),
+}
+
+/// How the name of an NPC shows above its head. The client shows the name tag of a player entity
+/// from its profile name and the team of that name, so the team options use `ctx.teams` with
+/// the profile name as the member. NPCs with the same profile name (and a real player with that
+/// name) share the team.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum NpcNameTag {
+	/// The profile name (at most 16 characters). The default.
+	#[default]
+	Profile,
+	/// The profile name with the prefix, the suffix and the color of a team. The team gets the
+	/// name `npc:<profile name>`.
+	Team(Box<Team>),
+	/// No name tag.
+	Hidden,
+	/// A text display that rides on the NPC, with the profile name hidden. Use
+	/// `NpcNameTag::text` for the default display.
+	Display(Box<TextDisplay>),
+}
+
+impl NpcNameTag {
+	/// A text display a little above the head, with any text. Use a line break for more lines.
+	pub fn text(text: impl Into<TextComponent>) -> Self {
+		NpcNameTag::Display(Box::new(TextDisplay::new(text).translation(0.0, 0.1, 0.0)))
+	}
+
+	/// The profile name with a prefix and a suffix (each can have colors).
+	pub fn prefixed(prefix: impl Into<TextComponent>, suffix: impl Into<TextComponent>) -> Self {
+		NpcNameTag::Team(Box::new(Team::new().prefix(prefix).suffix(suffix)))
+	}
+}
+
+/// The text display of an NPC name tag (an attachment on the NPC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NpcNameDisplay(pub EntityId);
+
+/// The behavior of the name tag display: it moves with the NPC (the clients show it on the NPC,
+/// and the server keeps it at the same place for the view range), and it goes away with the NPC.
+struct FollowNpc(EntityId);
+
+impl EntityBehavior for FollowNpc {
+	fn tick(&mut self, ctx: &mut GameContext, entity: EntityId) {
+		let rides = ctx.entities.get(entity).and_then(|e| e.vehicle()) == Some(EntityRef::Entity(self.0));
+		let Some(position) = ctx.entities.get(self.0).filter(|_| rides).map(|npc| npc.position()) else {
+			ctx.remove_entity(entity);
+			return;
+		};
+		if let Some(e) = ctx.entities.get_mut(entity) {
+			e.set_position(position);
+		}
+	}
+}
+
+/// The team name of an NPC name tag.
+fn team_name(profile_name: &str) -> String {
+	format!("npc:{profile_name}")
+}
+
+/// Change the name tag of an NPC (a `player` entity with a profile). Returns false if the entity
+/// does not exist or has no profile. See `NpcNameTag`.
+pub fn set_name_tag(ctx: &mut GameContext, npc: EntityId, tag: NpcNameTag) -> bool {
+	let Some(e) = ctx.entities.get_mut(npc) else { return false };
+	let Some(name) = e.profile().map(|p| p.name.clone()) else { return false };
+	let (instance, position) = (e.instance(), e.position());
+	let old_display = e.get::<NpcNameDisplay>().copied();
+	let team = team_name(&name);
+	match &tag {
+		NpcNameTag::Profile => {
+			if ctx.teams.team_of(&name) == Some(team.as_str()) {
+				ctx.teams.remove(&team);
+			}
+		}
+		NpcNameTag::Team(t) => {
+			ctx.teams.add(team.clone(), (**t).clone());
+			ctx.teams.add_member(&team, name.clone());
+		}
+		NpcNameTag::Hidden | NpcNameTag::Display(_) => {
+			ctx.teams.add(team.clone(), Team::new().name_tags(NameTagVisibility::Never));
+			ctx.teams.add_member(&team, name.clone());
+		}
+	}
+	match tag {
+		NpcNameTag::Display(display) => {
+			if let Some(NpcNameDisplay(id)) = old_display
+				&& let Some(d) = ctx.entities.get_mut(id)
+			{
+				crate::entity::display::set_text(d, display.text.clone());
+				return true;
+			}
+			let entity = display.entity(position).with_behavior(FollowNpc(npc));
+			if let Some(id) = ctx.spawn_entity(instance, entity) {
+				ctx.mount(npc, id);
+				if let Some(e) = ctx.entities.get_mut(npc) {
+					e.attach(NpcNameDisplay(id));
+				}
+			}
+		}
+		_ => {
+			if let Some(NpcNameDisplay(id)) = old_display {
+				ctx.remove_entity(id);
+				if let Some(e) = ctx.entities.get_mut(npc) {
+					e.detach::<NpcNameDisplay>();
+				}
+			}
+		}
+	}
+	true
 }
 
 /// The mouse button of a click on an NPC.
@@ -84,6 +199,7 @@ pub struct PlayerNpc {
 	invulnerable: bool,
 	click_cooldown: u64,
 	on_click: Option<ClickHandler>,
+	name_tag: NpcNameTag,
 }
 
 impl PlayerNpc {
@@ -99,7 +215,15 @@ impl PlayerNpc {
 			invulnerable: true,
 			click_cooldown: DEFAULT_CLICK_COOLDOWN,
 			on_click: None,
+			name_tag: NpcNameTag::Profile,
 		}
+	}
+
+	/// How the name shows above the head (see `NpcNameTag`). `spawn` sets it up; with `build`,
+	/// call `set_name_tag` after the spawn.
+	pub fn name_tag(mut self, tag: NpcNameTag) -> Self {
+		self.name_tag = tag;
+		self
 	}
 
 	/// The skin (see `Skin`). A skin that is not signed shows only if its URL is on
@@ -208,9 +332,15 @@ impl PlayerNpc {
 		entity.with_ai(ai)
 	}
 
-	/// Make the entity and spawn it in `instance`. `None` if the instance does not exist.
-	pub fn spawn(self, ctx: &mut GameContext, instance: InstanceId) -> Option<EntityId> {
-		ctx.spawn_entity(instance, self.build())
+	/// Make the entity and spawn it in `instance`, with its name tag. `None` if the instance
+	/// does not exist.
+	pub fn spawn(mut self, ctx: &mut GameContext, instance: InstanceId) -> Option<EntityId> {
+		let tag = std::mem::take(&mut self.name_tag);
+		let id = ctx.spawn_entity(instance, self.build())?;
+		if tag != NpcNameTag::Profile {
+			set_name_tag(ctx, id, tag);
+		}
+		Some(id)
 	}
 }
 

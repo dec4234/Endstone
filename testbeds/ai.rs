@@ -9,6 +9,14 @@
 //! - "Shop" (a `PlayerNpc`, milestone 15.5) has the skin of the Mojang account "Notch" (the
 //!   server must reach the Mojang API). It looks at the nearest player, it is not in the tab
 //!   list, and a right or left click opens a menu. Hits do not hurt it.
+//! - "Banker" has a text display name tag with two colored lines, and "Guard" has the team prefix
+//!   "[Guard]" and a suffix (milestone 15, `NpcNameTag`). Walk around them: the tags stay above
+//!   their heads.
+//! - A pool south of spawn and a stone tower with a ladder west of spawn (milestone 15):
+//!   `/fish` makes a cod in the pool that follows you while you swim, `/swimmer` a villager that
+//!   swims across the pool after you, `/bee` a bee that flies after you (also over the tower),
+//!   and `/climber` a villager that climbs the ladder after you. The server log shows each target
+//!   change of a mob (`MobTargetChange`).
 //! - `/zombies [count]`: hostile zombies 12 blocks away. They stroll and look around until they
 //!   see you, then they walk to you and hit you once a second (3 damage and knockback). Hit one:
 //!   the zombies near it attack you too. Go behind a wall: after 3 seconds they forget you.
@@ -23,18 +31,20 @@
 //! - `/heal`, `/ai` (the tick time, the mobs and their goals) and `/clearmobs`.
 
 use endstone::command::{ArgumentType, CommandContext, CommandResult, argument, literal};
+use endstone::entity::ai::Float;
 use endstone::entity::ai::{
 	Ai, AiBehavior, Flee, Follow, HurtByTarget, LookAtPlayer, MeleeAttack, MoveTo, NearestAttackableTarget, RandomLookAround, RandomStroll, RangedAttack, TargetFilter, bounding_box, eye_position,
 };
 use endstone::entity::damage::{DamageSource, DamageType};
+use endstone::entity::npc::NpcNameTag;
 use endstone::entity::{Aabb, Physics};
-use endstone::event::{PlayerJoin, PlayerPreJoin};
+use endstone::event::{MobTargetChange, PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
 use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_FENCE, STONE_BRICKS};
+use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, LADDER, OAK_FENCE, STONE_BRICKS, WATER};
 use endstone::{
 	BlockPos, Entity, EntityBehavior, EntityId, EntityProfile, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Menu, PerViewerFacing, PlayerNpc, Plugin, Server,
 	ServerConfig, TextColor, TextComponent, Vec3,
@@ -214,6 +224,29 @@ impl Plugin for AiTestbed {
 			ctx.spawn_entity(world, npc);
 		}
 
+		build_water_and_tower(ctx.instances.get_mut(world).expect("just added"));
+
+		// Name tags with a text display and with a team (milestone 15).
+		PlayerNpc::new("Banker", Vec3::new(9.5, TOP as f64, 5.5))
+			.rotation(180.0, 0.0)
+			.name_tag(NpcNameTag::text(
+				TextComponent::new("Banker\n")
+					.color(TextColor::Gold)
+					.append(TextComponent::new("Right-click to deposit").color(TextColor::Gray)),
+			))
+			.spawn(ctx, world);
+		PlayerNpc::new("Guard", Vec3::new(12.5, TOP as f64, 5.5))
+			.rotation(180.0, 0.0)
+			.name_tag(NpcNameTag::prefixed(
+				TextComponent::new("[Guard] ").color(TextColor::Red),
+				TextComponent::new(" Lv. 5").color(TextColor::Gray),
+			))
+			.spawn(ctx, world);
+		ctx.events.on(|ctx, e: &mut MobTargetChange| {
+			let name = ctx.entities.get(e.entity).map(|m| m.entity_type().name()).unwrap_or("?");
+			log::info!("{name} {:?}: target {:?} -> {:?} ({:?})", e.entity, e.previous, e.target, e.reason);
+		});
+
 		// A lobby NPC that opens a menu (milestone 15.5).
 		let shop = PlayerNpc::new("§6Shop", Vec3::new(6.5, TOP as f64, 5.5))
 			.rotation(180.0, 0.0)
@@ -259,6 +292,41 @@ impl Plugin for AiTestbed {
 				.goal(8, LookAtPlayer::new(8.0))
 				.goal(9, RandomLookAround::new());
 			ctx.spawn_entity(instance, Entity::new(wolf, Vec3::new(position.x + 2.0, TOP as f64, position.z)).with_ai(ai));
+			Ok(())
+		}));
+		ctx.commands.register(literal("fish").executes(|ctx, cmd| {
+			let player = cmd.player()?;
+			let cod = ty("cod");
+			let ai = AiBehavior::new(cod).goal(1, Follow::new(player, 1.0).with_distances(3.0, 1.5)).goal(5, RandomStroll::new(1.0));
+			ctx.spawn_entity(
+				cmd_world(ctx, cmd)?,
+				Entity::new(cod, Vec3::new(POOL.0 as f64 + 4.5, TOP as f64 - 2.0, POOL.1 as f64 + 4.5)).with_ai(ai),
+			);
+			Ok(())
+		}));
+		ctx.commands.register(literal("swimmer").executes(|ctx, cmd| {
+			let player = cmd.player()?;
+			let villager = ty("villager");
+			let ai = AiBehavior::new(villager).goal(0, Float).goal(1, Follow::new(player, 1.0).with_distances(3.0, 1.5));
+			ctx.spawn_entity(cmd_world(ctx, cmd)?, Entity::new(villager, Vec3::new(POOL.0 as f64 - 2.5, TOP as f64, POOL.1 as f64 + 4.5)).with_ai(ai));
+			Ok(())
+		}));
+		ctx.commands.register(literal("bee").executes(|ctx, cmd| {
+			let player = cmd.player()?;
+			let (instance, position, _) = player_position(ctx, cmd)?;
+			let bee = ty("bee");
+			let ai = AiBehavior::new(bee).goal(1, Follow::new(player, 1.0).with_distances(4.0, 2.0)).goal(8, LookAtPlayer::new(8.0));
+			ctx.spawn_entity(instance, Entity::new(bee, Vec3::new(position.x + 2.0, position.y + 2.0, position.z)).with_ai(ai));
+			Ok(())
+		}));
+		ctx.commands.register(literal("climber").executes(|ctx, cmd| {
+			let player = cmd.player()?;
+			let villager = ty("villager");
+			let ai = AiBehavior::new(villager).with_climbing(true).goal(1, Follow::new(player, 1.0).with_distances(3.0, 1.5));
+			ctx.spawn_entity(
+				cmd_world(ctx, cmd)?,
+				Entity::new(villager, Vec3::new(TOWER.0 as f64 + 4.5, TOP as f64, TOWER.1 as f64 + 0.5)).with_ai(ai),
+			);
 			Ok(())
 		}));
 		ctx.commands.register(literal("pen").executes(move |ctx, _| {
@@ -365,11 +433,43 @@ impl Plugin for AiTestbed {
 			if let Some(p) = ctx.players.get_mut(e.player) {
 				p.inventory_mut().set(36, ItemStack::of("iron_sword"));
 				p.send_message(
-					TextComponent::new("Talk to Guide, TurningGuide, or PersonalGuide near spawn. Commands: /zombies, /skeletons, /pet, /pen, /come, /mode, /heal, /ai, /clearmobs.")
-						.color(TextColor::Aqua),
+					TextComponent::new(
+						"Talk to Guide, TurningGuide, or PersonalGuide near spawn. Commands: /zombies, /skeletons, /pet, /pen, /fish, /swimmer, /bee, /climber, /come, /mode, /heal, /ai, /clearmobs.",
+					)
+					.color(TextColor::Aqua),
 				);
 			}
 		});
+	}
+}
+
+/// The north-west corner of the pool (8 x 8, 3 deep).
+const POOL: (i32, i32) = (16, -16);
+/// The tower (5 wide, 6 high) with a ladder on its east side at z 0.
+const TOWER: (i32, i32) = (-16, 0);
+
+fn cmd_world(ctx: &GameContext, cmd: &CommandContext) -> Result<InstanceId, endstone::CommandError> {
+	Ok(player_position(ctx, cmd)?.0)
+}
+
+fn build_water_and_tower(instance: &mut Instance) {
+	for x in POOL.0..POOL.0 + 8 {
+		for z in POOL.1..POOL.1 + 8 {
+			for y in TOP - 3..TOP {
+				instance.set_block(BlockPos::new(x, y, z), WATER);
+			}
+		}
+	}
+	for z in TOWER.1 - 2..=TOWER.1 + 2 {
+		for x in TOWER.0 - 2..=TOWER.0 {
+			for y in TOP..TOP + 6 {
+				instance.set_block(BlockPos::new(x, y, z), STONE_BRICKS);
+			}
+		}
+	}
+	let ladder = endstone::instance::block::with_property(LADDER, "facing", "east").expect("a ladder state");
+	for y in TOP..TOP + 6 {
+		instance.set_block(BlockPos::new(TOWER.0 + 1, y, TOWER.1), ladder);
 	}
 }
 

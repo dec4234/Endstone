@@ -50,7 +50,7 @@ use crate::skin::{EntityProfile, Skin, set_skin_property};
 pub use damage::{DamageSource, DamageType, Health};
 pub use item::{DroppedItem, ItemLifetime};
 use meta::Metadata;
-pub use path::{Navigator, Path, PathNode, PathOptions, PathPoll, PathTicket};
+pub use path::{NavMode, Navigator, NodeKind, Path, PathNode, PathOptions, PathPoll, PathTicket};
 pub use physics::{Aabb, Physics};
 use sandstone::protocol::game::world::block_state_table::ENTITY_TYPES;
 use sandstone::protocol::packets::Packet;

@@ -19,7 +19,8 @@ pub const ITEM_LIFETIME_TICKS: u64 = endstone::entity::item::VANILLA_LIFETIME_TI
 /// - `show_death_messages` (vanilla game rule `show_death_messages`, default true): send the
 ///   death message (`EntityDeath::message`) to the players in the instance of the death.
 /// - `keep_inventory` (vanilla game rule `keep_inventory`, default false): when it is false, the
-///   items of the dead player fall on the ground as item entities, like vanilla.
+///   items of the dead player fall on the ground as item entities, and its experience drops as
+///   orbs (7 for each level, at most 100), like vanilla.
 ///
 /// Dropped items are core item entities: they despawn after the item lifetime of the instance
 /// (`Instance::item_lifetime`), and players can pick them up.
@@ -73,6 +74,7 @@ impl Plugin for DeathPlugin {
 			}
 			if !rules.keep_inventory {
 				drop_inventory(ctx, player);
+				crate::experience::drop_player_experience(ctx, player);
 			}
 		});
 	}

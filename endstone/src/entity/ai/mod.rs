@@ -36,12 +36,13 @@ mod sensor;
 mod tests;
 
 pub use control::{JumpControl, LookControl, MoveControl, MoveOperation};
-pub use goals::{Flee, Follow, HurtByTarget, LookAtPlayer, MeleeAttack, MoveTo, NearestAttackableTarget, RandomLookAround, RandomStroll, RangedAttack};
+pub use goals::{CloseDoors, Flee, Float, Follow, HurtByTarget, LookAtPlayer, MeleeAttack, MoveTo, NearestAttackableTarget, RandomLookAround, RandomStroll, RangedAttack};
 pub use sensor::Sensor;
 
 use crate::entity::path::{Navigator, NodeKind};
 use crate::entity::physics::Aabb;
 use crate::entity::{EntityBehavior, EntityId, EntityRef, EntityType};
+use crate::event::{Event, MobTargetChange, TargetReason};
 use crate::game::GameContext;
 use crate::instance::block::{BlockPos, block_name, property, with_property};
 use crate::instance::{Instance, InstanceId};
@@ -146,6 +147,10 @@ pub trait Goal: Send + 'static {
 	fn sensor_range(&self) -> f64 {
 		0.0
 	}
+
+	/// Called once when the goal is added to an `AiBehavior`, to set up the mob (for example,
+	/// `Float` lets the navigator swim across water).
+	fn on_add(&mut self, _mob: &mut Mob) {}
 }
 
 struct Entry {
@@ -388,6 +393,12 @@ pub struct Mob {
 	/// The vanilla movement speed attribute (for example 0.23 for a zombie). A goal walks at this
 	/// speed times its speed modifier. See `EntityType::movement_speed`.
 	pub movement_speed: f64,
+	/// The navigator opens the doors on its path (see `AiBehavior::with_open_doors`). A mob
+	/// with paths through doors (`PathOptions::open_doors`) that does not open them can break them
+	/// with a goal instead (a zombie).
+	pub opens_doors: bool,
+	/// The doors that the mob opened, and the tick when it opened them (for `CloseDoors`).
+	pub opened_doors: Vec<(BlockPos, u64)>,
 	/// The speed modifier of the navigator (from `Ai::walk_to`).
 	nav_speed: f64,
 	target: Option<EntityRef>,
@@ -403,6 +414,8 @@ impl Mob {
 			sensor: Sensor::new(),
 			random: Random::from_counter(),
 			movement_speed: entity_type.movement_speed(),
+			opens_doors: false,
+			opened_doors: Vec::new(),
 			nav_speed: 1.0,
 			target: None,
 		}
@@ -413,6 +426,8 @@ impl Mob {
 		self.target
 	}
 
+	/// Set the target with no `MobTargetChange` event. Goals use `Ai::set_target`, which fires
+	/// the event.
 	pub fn set_target(&mut self, target: Option<EntityRef>) {
 		self.target = target;
 	}
@@ -431,11 +446,14 @@ impl Mob {
 	/// The navigation, then the move, look and jump controls (after the goals).
 	fn tick_controls(&mut self, ctx: &mut GameContext, entity: EntityId) {
 		let point = self.navigator.tick(ctx, entity);
-		if self.navigator.options.open_doors
+		if self.opens_doors
+			&& self.navigator.options.open_doors
 			&& let Some(node) = self.navigator.next_node().copied()
 			&& node.kind == NodeKind::Door
+			&& open_door(ctx, entity, node.pos)
+			&& !self.opened_doors.iter().any(|(p, _)| *p == node.pos)
 		{
-			open_door(ctx, entity, node.pos);
+			self.opened_doors.push((node.pos, ctx.tick));
 		}
 		if let Some(point) = point {
 			self.move_control.move_to(point, self.nav_speed);
@@ -447,25 +465,39 @@ impl Mob {
 	}
 }
 
-/// Open the two halves of a closed door (not iron) when the entity is near it.
-fn open_door(ctx: &mut GameContext, entity: EntityId, pos: BlockPos) {
-	let Some(e) = ctx.entities.get(entity) else { return };
+/// Open the two halves of a closed door (not iron) when the entity is near it. Returns true if
+/// a half opened.
+fn open_door(ctx: &mut GameContext, entity: EntityId, pos: BlockPos) -> bool {
+	let Some(e) = ctx.entities.get(entity) else { return false };
 	let (position, instance) = (e.position(), e.instance());
 	let (dx, dz) = (pos.x as f64 + 0.5 - position.x, pos.z as f64 + 0.5 - position.z);
 	if dx * dx + dz * dz > 2.0 * 2.0 {
-		return;
+		return false;
 	}
-	let Some(inst) = ctx.instances.get_mut(instance) else { return };
+	let Some(inst) = ctx.instances.get_mut(instance) else { return false };
+	set_door_open(inst, pos, true)
+}
+
+/// Open or close the two halves of a door that a mob can open (not iron) at `pos` (the lower
+/// half). Returns true if a half changed.
+pub fn set_door_open(instance: &mut Instance, pos: BlockPos, open: bool) -> bool {
+	let (from, to) = if open {
+		("false", "true")
+	} else {
+		("true", "false")
+	};
+	let mut changed = false;
 	for y in [pos.y, pos.y + 1] {
 		let at = BlockPos::new(pos.x, y, pos.z);
-		if let Some(state) = inst.get_block(at)
+		if let Some(state) = instance.get_block(at)
 			&& block_name(state).is_some_and(|n| n.ends_with("_door") && n != "minecraft:iron_door")
-			&& property(state, "open") == Some("false")
-			&& let Some(open) = with_property(state, "open", "true")
+			&& property(state, "open") == Some(from)
+			&& let Some(next) = with_property(state, "open", to)
 		{
-			inst.set_block(at, open);
+			changed |= instance.set_block(at, next);
 		}
 	}
+	changed
 }
 
 /// What a goal gets: the game, the mob entity, and the shared state of the mob.
@@ -494,8 +526,21 @@ impl Ai<'_> {
 		self.mob.target
 	}
 
+	/// Set the target (`TargetReason::Custom`). See `change_target`.
 	pub fn set_target(&mut self, target: Option<EntityRef>) {
-		self.mob.target = target;
+		self.change_target(target, TargetReason::Custom);
+	}
+
+	/// Set the target, after the `MobTargetChange` event: a listener can change the new target
+	/// or cancel the change. Returns true if the target is now the target from the event.
+	pub fn change_target(&mut self, target: Option<EntityRef>, reason: TargetReason) -> bool {
+		match fire_target_change(self.ctx, self.entity, self.mob.target, target, reason) {
+			Some(target) => {
+				self.mob.target = target;
+				true
+			}
+			None => false,
+		}
 	}
 
 	/// The squared distance from the mob to a player or an entity, or `None` if the other is
@@ -586,6 +631,41 @@ impl Ai<'_> {
 	}
 }
 
+/// Fire `MobTargetChange` for a change from `previous` to `target`. Returns the new target, or
+/// `None` if a listener cancelled the change. No event fires when the target does not change.
+pub(crate) fn fire_target_change(ctx: &mut GameContext, entity: EntityId, previous: Option<EntityRef>, target: Option<EntityRef>, reason: TargetReason) -> Option<Option<EntityRef>> {
+	if previous == target || !ctx.events.has_listeners::<MobTargetChange>() {
+		return Some(target);
+	}
+	let instance = ctx.entities.get(entity).map(|e| e.instance()).unwrap_or_default();
+	let mut event = MobTargetChange::new(entity, instance, previous, target, reason);
+	ctx.fire(&mut event);
+	if event.is_cancelled() && reason != TargetReason::TargetLost {
+		None
+	} else if reason == TargetReason::TargetLost {
+		Some(None)
+	} else {
+		Some(event.target)
+	}
+}
+
+/// Set the target of another mob with AI (not the mob in its AI tick), after the
+/// `MobTargetChange` event. Returns false if the entity has no AI or a listener cancelled the
+/// change.
+pub fn set_mob_target(ctx: &mut GameContext, entity: EntityId, target: Option<EntityRef>, reason: TargetReason) -> bool {
+	let Some(previous) = ctx.entities.get_mut(entity).and_then(|e| e.ai_mut()).map(|ai| ai.mob.target) else {
+		return false;
+	};
+	let Some(target) = fire_target_change(ctx, entity, previous, target, reason) else { return false };
+	match ctx.entities.get_mut(entity).and_then(|e| e.ai_mut()) {
+		Some(ai) => {
+			ai.mob.target = target;
+			true
+		}
+		None => false,
+	}
+}
+
 // ---------------------------------------------------------------------------------------------
 // The behavior
 // ---------------------------------------------------------------------------------------------
@@ -642,13 +722,15 @@ impl AiBehavior {
 		self
 	}
 
-	pub fn add_goal<G: Goal>(&mut self, priority: i32, goal: G) {
+	pub fn add_goal<G: Goal>(&mut self, priority: i32, mut goal: G) {
 		self.mob.sensor.range = self.mob.sensor.range.max(goal.sensor_range());
+		goal.on_add(&mut self.mob);
 		self.goals.add(priority, goal);
 	}
 
-	pub fn add_target_goal<G: Goal>(&mut self, priority: i32, goal: G) {
+	pub fn add_target_goal<G: Goal>(&mut self, priority: i32, mut goal: G) {
 		self.mob.sensor.range = self.mob.sensor.range.max(goal.sensor_range());
+		goal.on_add(&mut self.mob);
 		self.targets.add(priority, goal);
 	}
 
@@ -658,9 +740,17 @@ impl AiBehavior {
 		self
 	}
 
-	/// Let the navigator open doors (not iron doors).
+	/// Let the navigator open doors (not iron doors). Add `CloseDoors` to close them after the
+	/// mob goes through.
 	pub fn with_open_doors(mut self, open_doors: bool) -> Self {
 		self.mob.navigator.options.open_doors = open_doors;
+		self.mob.opens_doors = open_doors;
+		self
+	}
+
+	/// Let the navigator climb ladders, vines and scaffolding.
+	pub fn with_climbing(mut self, climb: bool) -> Self {
+		self.mob.navigator.options.climb = climb;
 		self
 	}
 
@@ -687,6 +777,7 @@ impl EntityBehavior for AiBehavior {
 		if let Some(target) = self.mob.target
 			&& (!ctx.position_of(target).is_some_and(|(i, _)| i == instance) || ctx.health(target).is_some_and(|h| h.is_dead()))
 		{
+			fire_target_change(ctx, entity, Some(target), None, TargetReason::TargetLost);
 			self.mob.target = None;
 		}
 		self.goals.set_disabled(if riding {

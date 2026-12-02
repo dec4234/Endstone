@@ -3,9 +3,20 @@
 //! `MobsPlugin`, `SurvivalPlugin`, `PvpPlugin` and `DeathPlugin` from `endstone-vanilla`.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin mobs`, then in the game (survival mode):
-//! - `/zombie`, `/skeleton`, `/creeper`, `/spider`, `/cow`, `/pig`, `/sheep`, `/chicken`, each
-//!   with an optional count: the mobs 6 blocks away. Zombies and skeletons burn in the sun (use
-//!   `/night`). A spider attacks only in the dark, and climbs the wall of the shelter.
+//! - `/zombie`, `/skeleton`, `/creeper`, `/spider`, `/cow`, `/pig`, `/sheep`, `/chicken`,
+//!   `/husk`, `/stray`, `/zombie_villager`, `/villager`, each with an optional count: the mobs 6
+//!   blocks away. Zombies, skeletons and strays burn in the sun (use `/night`); husks do not, and
+//!   their hits give hunger. Stray arrows give slowness. A spider attacks only in the dark, and
+//!   climbs the wall of the shelter. Villagers run from zombies; in normal or hard difficulty a
+//!   zombie that kills a villager makes a zombie villager.
+//! - `/door`: a wall with an oak door 4 blocks east of you. In hard difficulty (`/difficulty`), a
+//!   zombie that wants you on the other side breaks the door (cracks, then the door goes). A
+//!   villager opens the door and closes it after it.
+//! - `/lightning`: a strike 4 blocks in front of you (5 damage and fire; a creeper there becomes
+//!   charged, a villager a witch). `/charged`: a charged creeper. Its explosion drops the head of
+//!   the first zombie, skeleton or creeper that it kills.
+//! - Mobs that you kill drop experience orbs that fly to you; `/xp` shows your level. Explosions
+//!   drop some of the blocks that they break.
 //! - `/kit`: wheat, carrots, seeds, shears, a bucket, flint and steel, a sword, a bow and arrows.
 //!   Hold the food: the animals follow you. Right-click two adults of one kind with their food:
 //!   hearts, then a baby. Shear a sheep, milk a cow, ignite a creeper.
@@ -19,15 +30,17 @@
 
 use endstone::command::{ArgumentType, CommandContext, CommandResult, argument, literal};
 use endstone::event::{PlayerJoin, PlayerPreJoin};
+use endstone::instance::block::with_property;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
 use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, STONE_BRICKS, WATER};
+use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_DOOR, STONE_BRICKS, WATER};
 use endstone::{BlockPos, EntityId, GameContext, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone_vanilla::lightning::{LightningOptions, strike};
 use endstone_vanilla::mobs::spawning::count;
-use endstone_vanilla::mobs::{MobCategory, MobKind, MobRules, MobState, create_baby, spawn};
+use endstone_vanilla::mobs::{MobCategory, MobKind, MobRules, MobState, charge_creeper, create_baby, spawn};
 use endstone_vanilla::survival::{Difficulty, SurvivalRules};
 use endstone_vanilla::{BlocksPlugin, DeathPlugin, MobsPlugin, PvpPlugin, SurvivalPlugin};
 
@@ -104,6 +117,37 @@ impl Plugin for MobsTestbed {
 					.then(argument("count", ArgumentType::integer_range(1, 200)).executes(move |ctx, cmd| spawn_ring(ctx, cmd, kind, cmd.args.integer("count").expect("parsed") as usize))),
 			);
 		}
+		ctx.commands.register(literal("door").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let (x, z) = (position.x.floor() as i32 + 4, position.z.floor() as i32);
+			let world = ctx.instances.get_mut(instance).ok_or("No world")?;
+			for dz in -20..=20 {
+				for y in TOP..TOP + 3 {
+					world.set_block(BlockPos::new(x, y, z + dz), STONE_BRICKS);
+				}
+			}
+			let door = with_property(OAK_DOOR, "facing", "west").ok_or("No door state")?;
+			world.set_block(BlockPos::new(x, TOP, z), door);
+			world.set_block(BlockPos::new(x, TOP + 1, z), with_property(door, "half", "upper").ok_or("No door state")?);
+			tell(ctx, cmd, "A wall with a door. Stand on one side and spawn a zombie or a villager on the other.")
+		}));
+		ctx.commands.register(literal("lightning").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let yaw = ctx.players.get(cmd.player()?).ok_or("You are not online")?.yaw as f64;
+			let at = Vec3::new(position.x - yaw.to_radians().sin() * 4.0, TOP as f64, position.z + yaw.to_radians().cos() * 4.0);
+			let (_, hit) = strike(ctx, instance, at, LightningOptions::default());
+			tell(ctx, cmd, format!("The strike hit {} players and mobs.", hit.len()))
+		}));
+		ctx.commands.register(literal("charged").executes(|ctx, cmd| {
+			let (instance, position) = player_position(ctx, cmd)?;
+			let id = spawn(ctx, instance, MobKind::Creeper, Vec3::new(position.x + 6.0, TOP as f64, position.z)).ok_or("No spawn")?;
+			charge_creeper(ctx, id);
+			Ok(())
+		}));
+		ctx.commands.register(literal("xp").executes(|ctx, cmd| {
+			let xp = endstone_vanilla::experience::experience(ctx, cmd.player()?);
+			tell(ctx, cmd, format!("Level {}, {} points in the level, {} in all.", xp.level, xp.points, xp.total))
+		}));
 		ctx.commands.register(literal("babies").executes(|ctx, cmd| {
 			let (instance, position) = player_position(ctx, cmd)?;
 			for (i, kind) in [MobKind::Cow, MobKind::Pig, MobKind::Sheep, MobKind::Chicken].into_iter().enumerate() {
@@ -212,7 +256,7 @@ impl Plugin for MobsTestbed {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(
 					TextComponent::new(
-						"Mobs: /zombie /skeleton /creeper /spider /cow /pig /sheep /chicken [count], /kit, /babies, /night, /day, /spawning, /difficulty, /mode, /heal, /count, /clearmobs.",
+						"Mobs: /zombie /skeleton /creeper /spider /cow /pig /sheep /chicken /husk /stray /zombie_villager /villager [count], /door, /lightning, /charged, /xp, /kit, /babies, /night, /day, /spawning, /difficulty, /mode, /heal, /count, /clearmobs.",
 					)
 					.color(TextColor::Aqua),
 				);

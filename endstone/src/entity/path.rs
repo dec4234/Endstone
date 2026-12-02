@@ -19,6 +19,15 @@
 //!   the goal moves far, a block on the path changes, the entity is stuck, or the path ends
 //!   before the goal.
 //!
+//! The search has three modes (`NavMode`):
+//! - `Walk` (the default): the nodes above. With `PathOptions::can_float`, the top of water is a
+//!   node too (a mob that swims across). With `PathOptions::climb`, paths go up and down ladders,
+//!   vines and scaffolding. With `PathOptions::climb_walls`, paths go straight up walls (a spider).
+//! - `Swim`: a node is a block where the box of the entity is all in water. Paths go in all six
+//!   directions (fish, squid, guardians).
+//! - `Fly`: a node is a block where the box of the entity is in air (no fluid). Paths go in all
+//!   six directions (bees, bats, ghasts).
+//!
 //! A search has a node limit and a distance limit. If it cannot get to the goal, the path goes
 //! to the node nearest to the goal (`Path::reached_goal` is false).
 
@@ -55,11 +64,15 @@ const FULL: &[[f64; 6]] = &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]];
 /// The block hurts an entity in it or on it (lava, fire, cactus, magma and others).
 const DANGER: u8 = 1;
 /// Water, or a waterlogged block.
-const WATER: u8 = 2;
+pub(crate) const WATER: u8 = 2;
 /// A closed door that a mob can open (all doors but iron doors).
 const DOOR: u8 = 4;
 /// A door or a fence: a mob in this block does not jump out of it (vanilla `MoveControl`).
 const NO_JUMP: u8 = 8;
+/// A ladder, a vine or scaffolding: an entity in it climbs.
+pub(crate) const CLIMBABLE: u8 = 16;
+/// Lava.
+pub(crate) const LAVA: u8 = 32;
 
 /// What the pathfinding must know about one block state. One table for all states, so that a
 /// node check does no name or property lookups.
@@ -95,6 +108,15 @@ fn classify(state: i32) -> BlockClass {
 		}
 	}
 	let top = shape.iter().map(|b| b[4]).fold(0.0, f64::max);
+	if matches!(
+		name,
+		"ladder" | "vine" | "scaffolding" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant"
+	) {
+		flags |= CLIMBABLE;
+	}
+	if name == "lava" {
+		flags |= LAVA;
+	}
 	match name {
 		"lava" | "fire" | "soul_fire" | "cactus" | "magma_block" | "sweet_berry_bush" | "wither_rose" | "powder_snow" => flags |= DANGER,
 		"campfire" | "soul_campfire" if property(state, "lit") == Some("true") => flags |= DANGER,
@@ -109,6 +131,11 @@ fn classify(state: i32) -> BlockClass {
 		top,
 		flags,
 	}
+}
+
+/// The pathfinding flags of a block state (`WATER`, `LAVA`, `CLIMBABLE` and others).
+pub(crate) fn block_flags(state: i32) -> u8 {
+	class_of(state).flags
 }
 
 fn class_of(state: i32) -> BlockClass {
@@ -236,9 +263,32 @@ impl<'a, V: BlockView + ?Sized> Reader<'a, V> {
 // Options, nodes and paths
 // ---------------------------------------------------------------------------------------------
 
+/// How an entity moves in a path search (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NavMode {
+	/// On the ground (the default).
+	#[default]
+	Walk,
+	/// In water only.
+	Swim,
+	/// In the air.
+	Fly,
+}
+
 /// The settings of a path search: the size and the moves of the entity, and the limits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathOptions {
+	/// Walk, swim or fly.
+	pub mode: NavMode,
+	/// A walking entity can swim across the top of water (the vanilla `canFloat`). The `Float`
+	/// goal sets it.
+	pub can_float: bool,
+	/// A walking entity can climb ladders, vines and scaffolding.
+	pub climb: bool,
+	/// A walking entity can climb walls (a spider), at most `max_climb` blocks high.
+	pub climb_walls: bool,
+	/// The highest wall that `climb_walls` climbs, in blocks. The default is 16.
+	pub max_climb: i32,
 	/// The size of the bounding box on X and Z, in blocks.
 	pub width: f64,
 	/// The size of the bounding box on Y, in blocks.
@@ -276,6 +326,11 @@ impl PathOptions {
 	/// The options for an entity of this size, with the vanilla mob moves.
 	pub fn new(width: f64, height: f64) -> Self {
 		Self {
+			mode: NavMode::Walk,
+			can_float: false,
+			climb: false,
+			climb_walls: false,
+			max_climb: 16,
 			width,
 			height,
 			step_height: 0.6,
@@ -306,9 +361,38 @@ impl PathOptions {
 		options
 	}
 
-	/// The options for an entity type: its vanilla bounding box.
+	/// The options for an entity type: its vanilla bounding box, and the vanilla moves: flying
+	/// mobs fly, water mobs swim, and spiders climb walls.
 	pub fn for_type(entity_type: EntityType) -> Self {
-		Self::for_physics(&Physics::for_type(entity_type))
+		let mut options = Self::for_physics(&Physics::for_type(entity_type));
+		let name = entity_type.name().trim_start_matches("minecraft:");
+		if crate::entity::physics::is_flying_type(name) {
+			options.mode = NavMode::Fly;
+		} else if crate::entity::physics::is_aquatic_type(name) {
+			options.mode = NavMode::Swim;
+		}
+		options.climb_walls = matches!(name, "spider" | "cave_spider");
+		options
+	}
+
+	pub fn with_mode(mut self, mode: NavMode) -> Self {
+		self.mode = mode;
+		self
+	}
+
+	pub fn with_float(mut self, can_float: bool) -> Self {
+		self.can_float = can_float;
+		self
+	}
+
+	pub fn with_climbing(mut self, climb: bool) -> Self {
+		self.climb = climb;
+		self
+	}
+
+	pub fn with_wall_climbing(mut self, climb_walls: bool) -> Self {
+		self.climb_walls = climb_walls;
+		self
 	}
 
 	pub fn with_max_nodes(mut self, nodes: usize) -> Self {
@@ -360,6 +444,20 @@ pub enum NodeKind {
 	Fall,
 	/// Go through a closed door. Open it first.
 	Door,
+	/// Climb up or down a ladder, or up a wall.
+	Climb,
+	/// Swim (`NavMode::Swim`).
+	Swim,
+	/// Fly (`NavMode::Fly`).
+	Fly,
+}
+
+impl NodeKind {
+	/// True for the moves in three dimensions (climb, swim and fly): the entity must get near
+	/// the node on Y too.
+	pub fn is_vertical(self) -> bool {
+		matches!(self, NodeKind::Climb | NodeKind::Swim | NodeKind::Fly)
+	}
 }
 
 /// One node of a path.
@@ -481,7 +579,12 @@ struct NodeInfo {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Space {
-	Clear { door: bool, water: bool },
+	/// `dry`: a block in the box is not water.
+	Clear {
+		door: bool,
+		water: bool,
+		dry: bool,
+	},
 	Blocked,
 }
 
@@ -499,9 +602,10 @@ impl<'a, V: BlockView + ?Sized> Grid<'a, V> {
 		}
 	}
 
-	/// The collision top of a block for the floor: a door that the entity can open has none.
+	/// The collision top of a block for the floor: a door that the entity can open, and a ladder
+	/// that it climbs, have none.
 	fn top(&self, class: &BlockClass) -> f64 {
-		if class.flags & DOOR != 0 && self.options.open_doors {
+		if (class.flags & DOOR != 0 && self.options.open_doors) || (class.flags & CLIMBABLE != 0 && self.options.climb) {
 			0.0
 		} else {
 			class.top
@@ -518,7 +622,23 @@ impl<'a, V: BlockView + ?Sized> Grid<'a, V> {
 		}
 		let below = self.reader.class(x, y - 1, z)?;
 		let below_top = self.top(&below);
-		(below_top >= 1.0 - EPSILON).then_some(y as f64 - 1.0 + below_top)
+		if below_top >= 1.0 - EPSILON {
+			return Some(y as f64 - 1.0 + below_top);
+		}
+		// In a ladder: the entity holds on with no floor.
+		if self.options.climb && here.flags & CLIMBABLE != 0 {
+			return Some(y as f64);
+		}
+		// The top of water: the entity swims.
+		if self.options.can_float && here.flags & WATER != 0 && self.reader.class(x, y + 1, z).is_some_and(|c| c.flags & WATER == 0) {
+			return Some(y as f64);
+		}
+		None
+	}
+
+	/// True if the block is a ladder that the entity climbs.
+	fn climbable(&self, x: i32, y: i32, z: i32) -> bool {
+		self.options.climb && self.reader.class(x, y, z).is_some_and(|c| c.flags & CLIMBABLE != 0)
 	}
 
 	/// Check the box of the entity at the center of the column `(x, z)`, from `y0` to `y1`.
@@ -528,7 +648,7 @@ impl<'a, V: BlockView + ?Sized> Grid<'a, V> {
 		let (min_x, max_x) = (cx - half + EPSILON, cx + half - EPSILON);
 		let (min_y, max_y) = (y0 + EPSILON, y1 - EPSILON);
 		let (min_z, max_z) = (cz - half + EPSILON, cz + half - EPSILON);
-		let (mut door, mut water) = (false, false);
+		let (mut door, mut water, mut dry) = (false, false, false);
 		let (bx0, bx1) = (min_x.floor() as i32, max_x.floor() as i32);
 		let (by0, by1) = (min_y.floor() as i32, max_y.floor() as i32);
 		let (bz0, bz1) = (min_z.floor() as i32, max_z.floor() as i32);
@@ -547,6 +667,7 @@ impl<'a, V: BlockView + ?Sized> Grid<'a, V> {
 							return Space::Blocked;
 						}
 						water |= class.flags & WATER != 0;
+						dry |= class.flags & WATER == 0;
 						if class.flags & DOOR != 0 && self.options.open_doors {
 							door = true;
 							continue;
@@ -564,11 +685,31 @@ impl<'a, V: BlockView + ?Sized> Grid<'a, V> {
 		Space::Clear {
 			door,
 			water,
+			dry,
 		}
 	}
 
-	/// The node at the block `(x, y, z)`, or `None` if the entity cannot stand there.
+	/// The node at the block `(x, y, z)`, or `None` if the entity cannot stand (or swim, or fly)
+	/// there.
 	fn node(&self, x: i32, y: i32, z: i32) -> Option<NodeInfo> {
+		match self.options.mode {
+			NavMode::Walk => {}
+			NavMode::Swim | NavMode::Fly => {
+				let floor = y as f64;
+				return match self.space(x, z, floor, floor + self.options.height) {
+					Space::Clear {
+						water,
+						dry,
+						..
+					} if (self.options.mode == NavMode::Swim && !dry) || (self.options.mode == NavMode::Fly && !water) => Some(NodeInfo {
+						floor,
+						door: false,
+						water,
+					}),
+					_ => None,
+				};
+			}
+		}
 		let floor = self.floor(x, y, z)?;
 		// The block that the entity stands on must not hurt.
 		let ground = self.reader.class(x, (floor - 0.01).floor() as i32, z)?;
@@ -579,6 +720,7 @@ impl<'a, V: BlockView + ?Sized> Grid<'a, V> {
 			Space::Clear {
 				door,
 				water,
+				..
 			} => Some(NodeInfo {
 				floor,
 				door,
@@ -727,7 +869,12 @@ impl Search {
 		let grid = Grid::new(view, &self.options);
 		let (x, z) = (self.start.x.floor() as i32, self.start.z.floor() as i32);
 		let y = (self.start.y + EPSILON).floor() as i32;
-		let Some((y, info)) = [y, y - 1, y - 2, y - 3, y - 4, y + 1].into_iter().find_map(|y| grid.node(x, y, z).map(|n| (y, n))) else {
+		let ys = if self.options.mode == NavMode::Walk {
+			[y, y - 1, y - 2, y - 3, y - 4, y + 1]
+		} else {
+			[y, y + 1, y - 1, y, y, y]
+		};
+		let Some((y, info)) = ys.into_iter().find_map(|y| grid.node(x, y, z).map(|n| (y, n))) else {
 			self.state = SearchState::NoStart;
 			return;
 		};
@@ -798,9 +945,36 @@ impl Search {
 		*self.nodes.entry(BlockPos::new(x, y, z)).or_insert_with(|| grid.node(x, y, z))
 	}
 
+	/// The neighbor in the column `(x, z)` of a node: a walk, a jump or a fall, or a climb up the
+	/// wall (with `climb_walls`).
+	fn neighbor(&mut self, grid: &Grid<impl BlockView + ?Sized>, from: &Record, x: i32, z: i32) -> Option<(BlockPos, NodeInfo, NodeKind)> {
+		self.walk_neighbor(grid, from, x, z).or_else(|| {
+			if grid.options.climb_walls {
+				self.wall_neighbor(grid, from, x, z)
+			} else {
+				None
+			}
+		})
+	}
+
+	/// Climb the wall in the column `(x, z)` to the first node above it. The entity goes up in its
+	/// own column, so that column must be free up to the top of the wall.
+	fn wall_neighbor(&mut self, grid: &Grid<impl BlockView + ?Sized>, from: &Record, x: i32, z: i32) -> Option<(BlockPos, NodeInfo, NodeKind)> {
+		let o = grid.options;
+		for dy in 2..=o.max_climb.max(2) {
+			if let Some(info) = self.node(grid, x, from.pos.y + dy, z) {
+				if info.door || grid.space(from.pos.x, from.pos.z, from.floor, info.floor + o.height) == Space::Blocked {
+					return None;
+				}
+				return Some((BlockPos::new(x, from.pos.y + dy, z), info, NodeKind::Climb));
+			}
+		}
+		None
+	}
+
 	/// The neighbor in the column `(x, z)` of a node with the floor `floor` at `y`: the same
 	/// level, one block up (a step or a jump), or down (a fall).
-	fn neighbor(&mut self, grid: &Grid<impl BlockView + ?Sized>, from: &Record, x: i32, z: i32) -> Option<(BlockPos, NodeInfo, NodeKind)> {
+	fn walk_neighbor(&mut self, grid: &Grid<impl BlockView + ?Sized>, from: &Record, x: i32, z: i32) -> Option<(BlockPos, NodeInfo, NodeKind)> {
 		let o = grid.options;
 		let (y, floor) = (from.pos.y, from.floor);
 		for dy in [0, 1] {
@@ -870,9 +1044,10 @@ impl Search {
 			NodeKind::Jump => cost += 0.5,
 			NodeKind::Fall => cost += (from.floor - info.floor) * 0.5,
 			NodeKind::Door => cost += 1.0,
-			NodeKind::Start | NodeKind::Walk => {}
+			NodeKind::Climb => cost += (info.floor - from.floor).abs(),
+			NodeKind::Start | NodeKind::Walk | NodeKind::Swim | NodeKind::Fly => {}
 		}
-		if info.water {
+		if info.water && self.options.mode == NavMode::Walk {
 			cost += self.options.water_cost;
 		}
 		let g = from.g + cost;
@@ -953,6 +1128,23 @@ impl Search {
 				break;
 			}
 
+			if options.mode != NavMode::Walk {
+				self.expand_3d(&grid, index, &record);
+				continue;
+			}
+			if options.climb {
+				// Up and down a ladder.
+				let (x, y, z) = (record.pos.x, record.pos.y, record.pos.z);
+				for (dy, ladder) in [(1, y + 1), (-1, y - 1)] {
+					if grid.climbable(x, ladder, z)
+						&& let Some(info) = self.node(&grid, x, y + dy, z)
+						&& !info.door
+					{
+						self.add_neighbor(index, BlockPos::new(x, y + dy, z), info, NodeKind::Climb, 0.0);
+					}
+				}
+			}
+
 			let mut straight = [None; 4];
 			for (i, (dx, dz)) in CARDINALS.into_iter().enumerate() {
 				if let Some((pos, info, kind)) = self.neighbor(&grid, &record, record.pos.x + dx, record.pos.z + dz)
@@ -985,6 +1177,40 @@ impl Search {
 			}
 		}
 		used
+	}
+
+	/// The neighbors of a swim or fly node: the six directions, and the four diagonals on X and Z
+	/// (with free sides, so that the move does not cut a corner).
+	fn expand_3d(&mut self, grid: &Grid<impl BlockView + ?Sized>, index: u32, record: &Record) {
+		let kind = if self.options.mode == NavMode::Swim {
+			NodeKind::Swim
+		} else {
+			NodeKind::Fly
+		};
+		let p = record.pos;
+		let mut sides = [false; 4];
+		for (i, (dx, dz)) in CARDINALS.into_iter().enumerate() {
+			if let Some(info) = self.node(grid, p.x + dx, p.y, p.z + dz) {
+				sides[i] = true;
+				self.add_neighbor(index, BlockPos::new(p.x + dx, p.y, p.z + dz), info, kind, 1.0);
+			}
+		}
+		for dy in [1, -1] {
+			if let Some(info) = self.node(grid, p.x, p.y + dy, p.z) {
+				self.add_neighbor(index, BlockPos::new(p.x, p.y + dy, p.z), info, kind, 1.0);
+			}
+		}
+		if self.options.diagonal {
+			for (dx, dz) in DIAGONALS {
+				let side = |d: (i32, i32)| sides[CARDINALS.iter().position(|c| *c == d).expect("a cardinal")];
+				if side((dx, 0))
+					&& side((0, dz))
+					&& let Some(info) = self.node(grid, p.x + dx, p.y, p.z + dz)
+				{
+					self.add_neighbor(index, BlockPos::new(p.x + dx, p.y, p.z + dz), info, kind, std::f64::consts::SQRT_2);
+				}
+			}
+		}
 	}
 
 	fn finish(&mut self, end: u32, reached: bool) {
@@ -1371,7 +1597,12 @@ impl Navigator {
 		while let Some(node) = path.nodes.get(self.next) {
 			let p = node.position();
 			let (dx, dz) = (p.x - position.x, p.z - position.z);
-			if dx * dx + dz * dz < reach * reach && (position.y - node.floor).abs() < 1.0 {
+			let vertical = if node.kind.is_vertical() {
+				0.6
+			} else {
+				1.0
+			};
+			if dx * dx + dz * dz < reach * reach && (position.y - node.floor).abs() < vertical {
 				self.next += 1;
 				self.last_progress = now;
 			} else {
@@ -1386,7 +1617,7 @@ pub(crate) mod tests {
 	use super::*;
 	use crate::instance::dimension::DimensionType;
 	use crate::instance::generator::{FlatGenerator, FlatLayer};
-	use sandstone::protocol::game::world::block_states::{IRON_DOOR, LAVA, OAK_DOOR, OAK_FENCE, OAK_SLAB, STONE};
+	use sandstone::protocol::game::world::block_states::{AIR, IRON_DOOR, LADDER, LAVA, OAK_DOOR, OAK_FENCE, OAK_SLAB, STONE, WATER};
 
 	/// The ground top is at y = 0 (stone from -4 to -1).
 	pub(crate) fn world() -> Instance {
@@ -1657,5 +1888,124 @@ pub(crate) mod tests {
 		instance.take_block_changes();
 		assert!(!path.is_walkable(&instance, &options(), 0));
 		assert!(path.is_walkable(&instance, &options(), 6), "the nodes after the block are fine");
+	}
+
+	/// A pool of water from x 0 to 15, z -8 to 7, and y -6 to -1 (the stone ends at -1).
+	pub(crate) fn pool(instance: &mut Instance) {
+		for x in 0..16 {
+			for z in -8..8 {
+				for y in -6..0 {
+					instance.set_block(BlockPos::new(x, y, z), WATER);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn a_fish_swims_only_in_water() {
+		let mut instance = world();
+		pool(&mut instance);
+		// A stone pillar in the pool, from the bottom to the top.
+		for y in -6..0 {
+			instance.set_block(BlockPos::new(6, y, 0), STONE);
+		}
+		let fish = PathOptions::new(0.5, 0.3).with_mode(NavMode::Swim);
+		let path = find_path(&instance, Vec3::new(2.5, -4.0, 0.5), Vec3::new(10.5, -2.0, 0.5), &fish).unwrap();
+		assert!(path.reached_goal());
+		assert!(path.nodes()[1..].iter().all(|n| n.kind == NodeKind::Swim));
+		assert!(path.nodes().iter().all(|n| n.pos != BlockPos::new(6, n.pos.y, 0)), "around the pillar");
+		assert!(path.nodes().iter().all(|n| n.pos.y < 0), "in the water");
+		let land = find_path(&instance, Vec3::new(2.5, -4.0, 0.5), at(20, 0), &fish.clone().with_max_distance(24.0)).unwrap();
+		assert!(!land.reached_goal(), "a fish does not go on land");
+	}
+
+	#[test]
+	fn a_flying_mob_goes_over_a_wall() {
+		let mut instance = world();
+		wall(&mut instance, 5, -40, 40, 4);
+		let bee = PathOptions::new(0.7, 0.6).with_mode(NavMode::Fly);
+		let path = find_path(&instance, Vec3::new(0.5, 1.0, 0.5), Vec3::new(10.5, 1.0, 0.5), &bee).unwrap();
+		assert!(path.reached_goal());
+		assert!(path.nodes().iter().any(|n| n.pos.x == 5 && n.pos.y >= 4), "over the wall");
+		assert!(path.nodes()[1..].iter().all(|n| n.kind == NodeKind::Fly));
+		// Not through water.
+		let mut instance = world();
+		pool(&mut instance);
+		for x in 0..16 {
+			for z in -8..8 {
+				for y in 0..20 {
+					instance.set_block(
+						BlockPos::new(x, y, z),
+						if y < 19 {
+							WATER
+						} else {
+							STONE
+						},
+					);
+				}
+			}
+		}
+		let path = find_path(&instance, Vec3::new(-2.5, 1.0, 0.5), Vec3::new(18.5, 1.0, 0.5), &bee.clone().with_max_distance(30.0)).unwrap();
+		assert!(path.reached_goal());
+		assert!(path.nodes().iter().all(|n| !(0..16).contains(&n.pos.x) || !(-8..8).contains(&n.pos.z)), "around the water");
+	}
+
+	#[test]
+	fn a_walking_mob_that_floats_swims_across_a_river() {
+		let mut instance = world();
+		for x in 3..=5 {
+			for z in -40..=40 {
+				for y in -3..0 {
+					instance.set_block(BlockPos::new(x, y, z), WATER);
+				}
+			}
+		}
+		let walker = options().with_max_distance(16.0);
+		assert!(!find_path(&instance, at(0, 0), at(8, 0), &walker).unwrap().reached_goal());
+		let swimmer = options().with_float(true);
+		let path = find_path(&instance, at(0, 0), at(8, 0), &swimmer).unwrap();
+		assert!(path.reached_goal());
+		assert!(path.nodes().iter().any(|n| n.pos.x == 4 && n.pos.y == -1), "on the top of the water: {:?}", path.nodes());
+		assert!(path.nodes().iter().all(|n| n.pos.y >= -1), "not under the water");
+	}
+
+	#[test]
+	fn climbs_a_ladder_only_with_climb() {
+		let mut instance = world();
+		wall(&mut instance, 3, -40, 40, 4);
+		let ladder = crate::instance::block::with_property(LADDER, "facing", "west").unwrap();
+		for y in 0..4 {
+			instance.set_block(BlockPos::new(2, y, 0), ladder);
+		}
+		let goal = Vec3::new(3.5, 4.0, 0.5);
+		let walker = options().with_max_distance(16.0);
+		assert!(!find_path(&instance, at(0, 0), goal, &walker).unwrap().reached_goal());
+		let climber = options().with_climbing(true);
+		let path = find_path(&instance, at(0, 0), goal, &climber).unwrap();
+		assert!(path.reached_goal(), "{:?}", path.nodes());
+		let climbs: Vec<_> = path.nodes().iter().filter(|n| n.kind == NodeKind::Climb).map(|n| (n.pos, n.floor)).collect();
+		assert_eq!(climbs, [(BlockPos::new(2, 1, 0), 1.0), (BlockPos::new(2, 2, 0), 2.0), (BlockPos::new(2, 3, 0), 3.0)]);
+		// And down again.
+		let down = find_path(&instance, goal, at(0, 0), &climber).unwrap();
+		assert!(down.reached_goal(), "{:?}", down.nodes());
+		instance.set_block(BlockPos::new(2, 2, 0), AIR);
+		assert!(!find_path(&instance, at(0, 0), goal, &climber.with_max_distance(16.0)).unwrap().reached_goal(), "a gap in the ladder");
+	}
+
+	#[test]
+	fn a_spider_climbs_a_wall() {
+		let mut instance = world();
+		wall(&mut instance, 3, -40, 40, 5);
+		let goal = Vec3::new(3.5, 5.0, 0.5);
+		// A cave spider: a box of 1.4 (a spider) does not fit next to the wall on the block grid.
+		let spider = PathOptions::new(0.7, 0.5).with_max_distance(16.0);
+		assert!(!find_path(&instance, at(0, 0), goal, &spider).unwrap().reached_goal());
+		let path = find_path(&instance, at(0, 0), goal, &spider.with_wall_climbing(true)).unwrap();
+		assert!(path.reached_goal());
+		let climb = path.nodes().iter().find(|n| n.kind == NodeKind::Climb).expect("a climb");
+		assert_eq!((climb.pos.x, climb.floor), (3, 5.0));
+		assert!(PathOptions::for_type(EntityType::from_name("spider").unwrap()).climb_walls);
+		assert_eq!(PathOptions::for_type(EntityType::from_name("bee").unwrap()).mode, NavMode::Fly);
+		assert_eq!(PathOptions::for_type(EntityType::from_name("cod").unwrap()).mode, NavMode::Swim);
 	}
 }

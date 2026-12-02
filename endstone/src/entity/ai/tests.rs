@@ -514,6 +514,152 @@ fn a_mob_opens_a_door_on_its_way() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Swimming, flying, climbing and doors
+// ---------------------------------------------------------------------------------------------
+
+fn fill(ctx: &mut GameContext, instance: InstanceId, min: (i32, i32, i32), max: (i32, i32, i32), state: i32) {
+	let inst = ctx.instances.get_mut(instance).unwrap();
+	for x in min.0..=max.0 {
+		for y in min.1..=max.1 {
+			for z in min.2..=max.2 {
+				inst.set_block(crate::BlockPos::new(x, y, z), state);
+			}
+		}
+	}
+}
+
+/// A zombie in deep water sinks slowly with no goals, and stays at the top with `Float`.
+#[test]
+fn water_slows_a_fall_and_float_keeps_a_mob_at_the_top() {
+	use sandstone::protocol::game::world::block_states::WATER;
+	let (mut ctx, instance) = context();
+	fill(&mut ctx, instance, (0, -10, -8), (15, -1, 7), WATER);
+	let sinker = ctx
+		.spawn_entity(instance, Entity::new(ty("zombie"), Vec3::new(3.5, -1.0, 0.5)).with_ai(AiBehavior::new(ty("zombie"))))
+		.unwrap();
+	let floater = ctx
+		.spawn_entity(instance, Entity::new(ty("zombie"), Vec3::new(8.5, -1.0, 0.5)).with_ai(AiBehavior::new(ty("zombie")).goal(0, Float)))
+		.unwrap();
+	run(&mut ctx, 10);
+	let e = ctx.entities.get(sinker).unwrap();
+	assert!(e.physics().unwrap().in_water());
+	assert!(e.position().y > -2.0, "water slows the fall: {:?}", e.position());
+	run(&mut ctx, 190);
+	assert!(ctx.entities.get(sinker).unwrap().position().y < -4.0, "{:?}", ctx.entities.get(sinker).unwrap().position());
+	let y = ctx.entities.get(floater).unwrap().position().y;
+	assert!(y > -2.5, "the mob floats: {y}");
+	assert!(ai_of(&mut ctx, floater).mob.navigator.options.can_float);
+}
+
+/// A mob with `with_climbing` walks to a ladder and climbs it to the top of a wall.
+#[test]
+fn a_mob_climbs_a_ladder() {
+	use sandstone::protocol::game::world::block_states::LADDER;
+	let (mut ctx, instance) = context();
+	wall(ctx.instances.get_mut(instance).unwrap(), 3, -40, 40, 4);
+	let ladder = crate::instance::block::with_property(LADDER, "facing", "west").unwrap();
+	fill(&mut ctx, instance, (2, 0, 0), (2, 3, 0), ladder);
+	let arrived = Arc::new(AtomicBool::new(false));
+	let flag = arrived.clone();
+	let ai = AiBehavior::new(ty("zombie"))
+		.with_climbing(true)
+		.goal(0, MoveTo::new(Vec3::new(3.5, 4.0, 0.5), 1.0, move |_| flag.store(true, Ordering::Relaxed)).with_reach(0.4));
+	let z = ctx.spawn_entity(instance, Entity::new(ty("zombie"), at(0, 0)).with_ai(ai)).unwrap();
+	run(&mut ctx, 300);
+	let p = ctx.entities.get(z).unwrap().position();
+	assert!(arrived.load(Ordering::Relaxed), "{p:?}");
+	assert!(p.y >= 4.0, "{p:?}");
+}
+
+/// A cod swims around a pillar to a point in the water, and a bee flies over a wall.
+#[test]
+fn a_fish_swims_and_a_bee_flies_to_a_point() {
+	use sandstone::protocol::game::world::block_states::{STONE, WATER};
+	let (mut ctx, instance) = context();
+	fill(&mut ctx, instance, (0, -6, -8), (15, -1, 7), WATER);
+	fill(&mut ctx, instance, (6, -6, -1), (6, -1, 1), STONE);
+	let swam = Arc::new(AtomicBool::new(false));
+	let flag = swam.clone();
+	let ai = AiBehavior::new(ty("cod")).goal(0, MoveTo::new(Vec3::new(11.5, -4.0, 0.5), 1.0, move |_| flag.store(true, Ordering::Relaxed)));
+	let cod = ctx.spawn_entity(instance, Entity::new(ty("cod"), Vec3::new(2.5, -4.0, 0.5)).with_ai(ai)).unwrap();
+
+	wall(ctx.instances.get_mut(instance).unwrap(), -10, -40, 40, 4);
+	let flew = Arc::new(AtomicBool::new(false));
+	let flag = flew.clone();
+	let ai = AiBehavior::new(ty("bee")).goal(0, MoveTo::new(Vec3::new(-14.5, 1.0, 0.5), 1.0, move |_| flag.store(true, Ordering::Relaxed)));
+	let bee = ctx.spawn_entity(instance, Entity::new(ty("bee"), Vec3::new(-5.5, 1.0, 0.5)).with_ai(ai)).unwrap();
+	let mut top = 0.0f64;
+	for _ in 0..400 {
+		testing::tick(&mut ctx);
+		if let Some(e) = ctx.entities.get(bee) {
+			top = top.max(e.position().y);
+		}
+		let p = ctx.entities.get(cod).unwrap().position();
+		assert!(p.y < 0.0, "the cod stays in the water: {p:?}");
+	}
+	assert!(swam.load(Ordering::Relaxed), "{:?}", ctx.entities.get(cod).unwrap().position());
+	assert!(flew.load(Ordering::Relaxed), "{:?}", ctx.entities.get(bee).unwrap().position());
+	assert!(top >= 4.0, "over the wall: {top}");
+	assert_eq!(ctx.entities.get(bee).unwrap().physics().unwrap().gravity, 0.0);
+}
+
+/// A villager opens a door on its way and `CloseDoors` closes it after it goes through.
+#[test]
+fn close_doors_closes_the_door_after_the_mob() {
+	use crate::instance::block::{property, with_property};
+	use sandstone::protocol::game::world::block_states::OAK_DOOR;
+	let (mut ctx, instance) = context();
+	let inst = ctx.instances.get_mut(instance).unwrap();
+	wall(inst, 3, -40, 40, 3);
+	let door = with_property(OAK_DOOR, "facing", "west").unwrap();
+	inst.set_block(crate::BlockPos::new(3, 0, 0), door);
+	inst.set_block(crate::BlockPos::new(3, 1, 0), with_property(door, "half", "upper").unwrap());
+	let ai = AiBehavior::new(ty("villager"))
+		.with_open_doors(true)
+		.goal(0, CloseDoors::new())
+		.goal(1, MoveTo::new(at(8, 0), 1.0, |_| {}));
+	ctx.spawn_entity(instance, Entity::new(ty("villager"), at(0, 0)).with_ai(ai)).unwrap();
+	let block = |ctx: &GameContext| ctx.instances.get(instance).unwrap().get_block(crate::BlockPos::new(3, 0, 0)).unwrap();
+	let mut opened = false;
+	for _ in 0..300 {
+		testing::tick(&mut ctx);
+		opened |= property(block(&ctx), "open") == Some("true");
+	}
+	assert!(opened, "the villager opened the door");
+	assert_eq!(property(block(&ctx), "open"), Some("false"), "and closed it");
+	let upper = ctx.instances.get(instance).unwrap().get_block(crate::BlockPos::new(3, 1, 0)).unwrap();
+	assert_eq!(property(upper, "open"), Some("false"));
+}
+
+/// `MobTargetChange` fires with the reason, and a listener can cancel the change.
+#[test]
+fn target_changes_fire_an_event_that_can_cancel_them() {
+	use crate::event::{Cancellable, MobTargetChange, TargetReason};
+	let (mut ctx, instance) = context();
+	let log = Arc::new(Mutex::new(Vec::new()));
+	let seen = log.clone();
+	let block = Arc::new(AtomicBool::new(true));
+	let blocking = block.clone();
+	ctx.events.on(move |_, e: &mut MobTargetChange| {
+		seen.lock().unwrap().push((e.reason, e.previous, e.target));
+		if blocking.load(Ordering::Relaxed) && e.reason == TargetReason::Closest {
+			e.cancel();
+		}
+	});
+	let z = ctx.spawn_entity(instance, Entity::new(ty("zombie"), at(0, 0)).with_ai(hostile_zombie())).unwrap();
+	let steve = player(&mut ctx, instance, Vec3::new(3.5, 0.0, 0.5), GameMode::Survival);
+	run(&mut ctx, 60);
+	assert_eq!(ai_of(&mut ctx, z).mob.target(), None, "the listener cancelled the target");
+	assert!(log.lock().unwrap().iter().any(|(r, _, t)| *r == TargetReason::Closest && *t == Some(steve.into())));
+	block.store(false, Ordering::Relaxed);
+	run(&mut ctx, 60);
+	assert_eq!(ai_of(&mut ctx, z).mob.target(), Some(steve.into()));
+	ctx.kill(steve, DamageSource::generic_kill());
+	testing::tick(&mut ctx);
+	assert_eq!(log.lock().unwrap().last().copied(), Some((TargetReason::TargetLost, Some(steve.into()), None)));
+}
+
+// ---------------------------------------------------------------------------------------------
 // The "done when" test of milestone 15
 // ---------------------------------------------------------------------------------------------
 

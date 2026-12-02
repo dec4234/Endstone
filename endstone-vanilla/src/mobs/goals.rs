@@ -3,7 +3,8 @@
 //! | Goal | Flags | What it does |
 //! |---|---|---|
 //! | `MobTick` | none | The vanilla state of each tick: age, love, the burn in the sun, eggs, climbing, the creeper fuse. |
-//! | `Float` | jump | Swims up in water. |
+//! | `Float` | jump | Swims up in water (the core goal, with the vanilla fluid physics). |
+//! | `BreakDoor` | none | A zombie breaks a wooden door on its path in hard difficulty. |
 //! | `Panic` | move | Runs to a random point after damage from an attacker, or while it burns. |
 //! | `Tempt` | move, look | Follows a player that holds its food. |
 //! | `Breed` | move, look | An animal in love walks to a partner in love and makes a baby. |
@@ -21,6 +22,8 @@ use super::{AGGRESSIVE, BREED_COOLDOWN, CREEPER_FUSE, MobKind, MobRules, MobStat
 use crate::survival::Difficulty;
 use crate::survival::environment::{env_state, is_water, set_fire_ticks};
 use endstone::entity::EquipmentSlot;
+use endstone::entity::NodeKind;
+pub use endstone::entity::ai::Float;
 use endstone::entity::ai::goals::standable;
 use endstone::entity::ai::{Ai, Goal, GoalFlags, MeleeAttack, RangedAttack, eye_height, eye_position, is_attackable};
 use endstone::entity::meta::MetadataValue;
@@ -28,6 +31,8 @@ use endstone::instance::block::block_name;
 use endstone::player::gamemode::GameMode;
 use endstone::sandstone::protocol::game::world::block_states::{AIR, DIRT};
 use endstone::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
+use endstone::sandstone::protocol::packets::{Packet, SetBlockDestroyStagePacket, WorldEventPacket};
+use endstone::sandstone::protocol_types::datatypes::game_types::{Position, WorldEventType};
 use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
 use endstone::{BlockPos, EntityId, EntityRef, PlayerId, Vec3};
 
@@ -163,6 +168,11 @@ impl Goal for MobTick {
 			ai.mob.navigator.set_shade_eye_height(ai.ctx, keep_cover.then(|| eye_height(kind.entity_type())));
 			tick_sun(ai);
 		}
+		if kind.is_zombie() {
+			// Paths go through doors only when the zombie can break them.
+			let can_break = s.can_break_doors && difficulty(ai.ctx) == Difficulty::Hard && MobRules::get(ai.ctx).mob_griefing;
+			ai.mob.navigator.options.open_doors = can_break;
+		}
 		match kind {
 			MobKind::Chicken => tick_chicken(ai, &s),
 			MobKind::Spider => tick_spider(ai),
@@ -266,14 +276,11 @@ fn tick_chicken(ai: &mut Ai, s: &MobState) {
 	}
 }
 
-/// A spider climbs a wall that it walks into.
+/// A spider climbs a wall that it walks into (`Physics::climbs_walls`): the clients see the
+/// climb.
 fn tick_spider(ai: &mut Ai) {
 	let Some(e) = ai.ctx.entities.get_mut(ai.entity) else { return };
 	let climbing = e.physics().is_some_and(|p| p.collided_horizontally());
-	if climbing {
-		let v = e.velocity();
-		e.set_velocity(Vec3::new(v.x, v.y.max(0.2), v.z));
-	}
 	e.metadata_mut().set(index::SPIDER_FLAGS, MetadataValue::Byte(climbing as u8));
 }
 
@@ -315,30 +322,6 @@ pub fn explode_creeper(ctx: &mut endstone::GameContext, entity: EntityId) {
 // ---------------------------------------------------------------------------------------------
 // Movement goals
 // ---------------------------------------------------------------------------------------------
-
-/// Swims up in water (vanilla `FloatGoal`): the feet go up while the water is 0.4 blocks above
-/// them.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Float;
-
-impl Goal for Float {
-	fn flags(&self) -> GoalFlags {
-		GoalFlags::JUMP
-	}
-
-	fn can_start(&mut self, ai: &mut Ai) -> bool {
-		in_water(ai, 0.4)
-	}
-
-	fn tick(&mut self, ai: &mut Ai) {
-		if ai.random().chance(0.8)
-			&& let Some(e) = ai.ctx.entities.get_mut(ai.entity)
-		{
-			let v = e.velocity();
-			e.set_velocity(Vec3::new(v.x, (v.y + 0.12).min(0.1), v.z));
-		}
-	}
-}
 
 /// Runs to random points after damage from an attacker in the last 100 ticks, or while it burns
 /// (vanilla `PanicGoal`).
@@ -1124,4 +1107,131 @@ pub fn shoot_bow(ai: &mut Ai, target: EntityRef, _power: f32) {
 	let velocity = Vec3::new(d[0] * speed, d[1] * speed, d[2] * speed);
 	let damage = 2.0 + level as f32 * 0.11;
 	crate::pvp::projectile::shoot_arrow(ai.ctx, ai.entity, from, velocity, damage);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Doors
+// ---------------------------------------------------------------------------------------------
+
+/// The vanilla time to break a door: 240 ticks.
+pub const DOOR_BREAK_TICKS: u32 = 240;
+
+/// A zombie breaks a wooden door on its path (vanilla `BreakDoorGoal`), in hard difficulty with
+/// `mob_griefing`: the next two nodes of the path have a closed wooden door less than 1.5 blocks
+/// away. It hits the door (a sound and a swing now and then) and the crack grows for 240 ticks;
+/// then the door breaks. It stops if the door opens or the zombie goes away. It has no flags.
+#[derive(Debug, Clone, Default)]
+pub struct BreakDoor {
+	door: Option<BlockPos>,
+	ticks: u32,
+	stage: i8,
+}
+
+impl BreakDoor {
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// The closed wooden door (the lower half) on the next nodes of the path, if it is near.
+	fn find_door(ai: &Ai) -> Option<BlockPos> {
+		let path = ai.mob.navigator.path()?;
+		let next = ai.mob.navigator.next_index();
+		let position = ai.position();
+		path.nodes()
+			.iter()
+			.skip(next.saturating_sub(1))
+			.take(3)
+			.filter(|n| n.kind == NodeKind::Door)
+			.map(|n| n.pos)
+			.find(|pos| {
+				let (dx, dy, dz) = (pos.x as f64 + 0.5 - position.x, pos.y as f64 - position.y, pos.z as f64 + 0.5 - position.z);
+				dx * dx + dy * dy + dz * dz <= 2.25 && is_closed_wooden_door(ai, *pos)
+			})
+	}
+
+	fn set_stage(&mut self, ai: &mut Ai, stage: i8) {
+		if self.stage == stage {
+			return;
+		}
+		self.stage = stage;
+		let (Some(door), Some(id)) = (self.door, ai.ctx.entities.get(ai.entity).map(|e| e.network_id())) else {
+			return;
+		};
+		let packet = Packet::SetBlockDestroyStage(SetBlockDestroyStagePacket::new(VarInt(id), position(door), stage));
+		send_near(ai, door, packet);
+	}
+}
+
+fn position(pos: BlockPos) -> Position {
+	Position::new(pos.x as i64, pos.y as i64, pos.z as i64)
+}
+
+fn send_near(ai: &Ai, at: BlockPos, packet: Packet) {
+	for p in ai.ctx.players.in_instance(ai.instance()) {
+		if (p.position.x - at.x as f64).powi(2) + (p.position.z - at.z as f64).powi(2) <= 64.0 * 64.0 {
+			p.connection.send(packet.clone());
+		}
+	}
+}
+
+fn is_closed_wooden_door(ai: &Ai, pos: BlockPos) -> bool {
+	block_at(ai, pos).is_some_and(|state| block_name(state).is_some_and(|n| n.ends_with("_door") && n != "minecraft:iron_door") && endstone::instance::block::property(state, "open") == Some("false"))
+}
+
+impl Goal for BreakDoor {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::NONE
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		if difficulty(ai.ctx) != Difficulty::Hard || !MobRules::get(ai.ctx).mob_griefing || !state(ai).is_some_and(|s| s.can_break_doors) {
+			return false;
+		}
+		self.door = Self::find_door(ai);
+		self.door.is_some()
+	}
+
+	fn can_continue(&mut self, ai: &mut Ai) -> bool {
+		let Some(door) = self.door else { return false };
+		let p = ai.position();
+		let (dx, dz) = (door.x as f64 + 0.5 - p.x, door.z as f64 + 0.5 - p.z);
+		self.ticks <= DOOR_BREAK_TICKS && dx * dx + dz * dz < 4.0 && is_closed_wooden_door(ai, door) && difficulty(ai.ctx) == Difficulty::Hard
+	}
+
+	fn start(&mut self, _ai: &mut Ai) {
+		self.ticks = 0;
+		self.stage = -1;
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		let Some(door) = self.door else { return };
+		ai.look_at(Vec3::new(door.x as f64 + 0.5, door.y as f64 + 1.0, door.z as f64 + 0.5));
+		if ai.random().below(20) == 0 {
+			send_near(ai, door, Packet::WorldEvent(WorldEventPacket::new(WorldEventType::ZombieAttacksWoodenDoor, position(door), 0, false)));
+			if let Some(e) = ai.ctx.entities.get_mut(ai.entity) {
+				e.swing(endstone::Hand::Main);
+			}
+		}
+		self.ticks += 1;
+		let stage = (self.ticks as f32 / DOOR_BREAK_TICKS as f32 * 10.0) as i8;
+		self.set_stage(ai, stage.min(9));
+		if self.ticks >= DOOR_BREAK_TICKS {
+			let instance = ai.instance();
+			let state = block_at(ai, door);
+			if let Some(world) = ai.ctx.instances.get_mut(instance) {
+				world.set_block(door, AIR);
+				world.set_block(BlockPos::new(door.x, door.y + 1, door.z), AIR);
+			}
+			send_near(ai, door, Packet::WorldEvent(WorldEventPacket::new(WorldEventType::ZombieBreaksWoodenDoor, position(door), 0, false)));
+			if let Some(state) = state {
+				send_near(ai, door, Packet::WorldEvent(WorldEventPacket::new(WorldEventType::BlockBreak, position(door), state, false)));
+			}
+		}
+	}
+
+	fn stop(&mut self, ai: &mut Ai) {
+		self.set_stage(ai, -1);
+		self.door = None;
+		self.ticks = 0;
+	}
 }

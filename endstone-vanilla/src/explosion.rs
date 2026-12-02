@@ -6,6 +6,10 @@
 //! `power * (0.7 to 1.3)` that the blocks on the way make smaller (by their blast resistance).
 //! The entity part uses the vanilla damage: `(impact^2 + impact) / 2 * 7 * 2 * power + 1`, where
 //! `impact` is `(1 - distance / (2 * power))` times the part of the entity that the center sees.
+//!
+//! Each broken block drops its item (`block_drops::block_drop`) with a chance of `1 / power`,
+//! like the vanilla explosion decay (so a creeper drops a third of the blocks). Use
+//! `explode_with` and `ExplosionOptions` to change that.
 
 use endstone::entity::ai::{Random, bounding_box, eye_position, line_of_sight};
 use endstone::entity::damage::{DamageSource, DamageType};
@@ -78,10 +82,46 @@ pub fn blast_resistance(state: i32) -> f32 {
 	hard
 }
 
+/// What an explosion does to blocks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExplosionOptions {
+	/// The blocks break (the vanilla game rule `mob_griefing` for mobs). The default is true.
+	pub break_blocks: bool,
+	/// The broken blocks drop their items, each with a chance of `1 / power` (vanilla). The
+	/// default is true.
+	pub drop_blocks: bool,
+}
+
+impl Default for ExplosionOptions {
+	fn default() -> Self {
+		Self {
+			break_blocks: true,
+			drop_blocks: true,
+		}
+	}
+}
+
 /// An explosion of `power` at `center` (a creeper: 3, a charged creeper: 6, TNT: 4). `cause` is the
 /// entity that exploded (it gets the kill credit and takes no damage). With `break_blocks`, the
-/// blocks break (the vanilla game rule `mob_griefing` for mobs). The blocks do not drop items.
+/// blocks break (the vanilla game rule `mob_griefing` for mobs) and drop their items with a
+/// chance of `1 / power`.
 pub fn explode(ctx: &mut GameContext, instance: InstanceId, center: Vec3, power: f32, cause: Option<EntityId>, break_blocks: bool) -> ExplosionResult {
+	explode_with(
+		ctx,
+		instance,
+		center,
+		power,
+		cause,
+		ExplosionOptions {
+			break_blocks,
+			drop_blocks: true,
+		},
+	)
+}
+
+/// An explosion with options (see `explode`).
+pub fn explode_with(ctx: &mut GameContext, instance: InstanceId, center: Vec3, power: f32, cause: Option<EntityId>, options: ExplosionOptions) -> ExplosionResult {
+	let break_blocks = options.break_blocks;
 	let mut random = Random::new(ctx.tick ^ center.x.to_bits().rotate_left(17) ^ center.z.to_bits());
 	let mut result = ExplosionResult::default();
 	if power <= 0.0 || !ctx.instances.contains(instance) {
@@ -123,10 +163,25 @@ pub fn explode(ctx: &mut GameContext, instance: InstanceId, center: Vec3, power:
 			}
 		}
 		let world = ctx.instances.get_mut(instance).expect("checked above");
+		let mut drops = Vec::new();
+		let mut broken: Vec<BlockPos> = broken.into_iter().collect();
+		broken.sort_unstable_by_key(|p| (p.x, p.y, p.z));
 		for pos in broken {
+			let Some(state) = world.get_block(pos) else { continue };
 			if world.set_block(pos, AIR) {
 				result.blocks.push(pos);
+				if options.drop_blocks
+					&& random.float() < 1.0 / power.max(1.0) as f64
+					&& let Some(item) = crate::block_drops::block_drop(state)
+				{
+					drops.push((pos, item));
+				}
 			}
+		}
+		for (pos, item) in drops {
+			let at = Vec3::new(pos.x as f64 + 0.5, pos.y as f64 + 0.25, pos.z as f64 + 0.5);
+			let v = Vec3::new(random.range(-0.1, 0.1), 0.2, random.range(-0.1, 0.1));
+			crate::death::spawn_item(ctx, instance, at, item, v);
 		}
 	}
 

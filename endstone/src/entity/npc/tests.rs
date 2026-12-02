@@ -161,3 +161,47 @@ fn opens_menu_opens_the_menu_on_a_click() {
 	assert_eq!(menu.kind(), MenuKind::Chest(3));
 	assert!(client.packets().iter().any(|p| matches!(p, Packet::OpenScreen(_))));
 }
+
+/// A text display name tag rides on the NPC, hides the profile name with a team, follows the NPC,
+/// and goes away with it. A team name tag uses the team of the profile name.
+#[test]
+fn name_tags_use_teams_and_a_text_display() {
+	use crate::entity::display;
+	let (mut ctx, instance) = context();
+	let npc = PlayerNpc::new("Guide", at(0, 0))
+		.name_tag(NpcNameTag::text("§6The Guide\n§7Click me"))
+		.spawn(&mut ctx, instance)
+		.unwrap();
+	let shown = ctx.entities.get(npc).unwrap().get::<NpcNameDisplay>().copied().unwrap().0;
+	let d = ctx.entities.get(shown).unwrap();
+	assert_eq!(d.entity_type().name(), "minecraft:text_display");
+	assert_eq!(d.vehicle(), Some(EntityRef::Entity(npc)));
+	assert_eq!(ctx.entities.get(npc).unwrap().passengers(), &[EntityRef::Entity(shown)]);
+	assert_eq!(ctx.teams.team_of("Guide"), Some("npc:Guide"));
+	assert_eq!(ctx.teams.get("npc:Guide").unwrap().name_tags, NameTagVisibility::Never);
+
+	// A new text changes the same display.
+	assert!(set_name_tag(&mut ctx, npc, NpcNameTag::text("Other")));
+	assert_eq!(ctx.entities.get(npc).unwrap().get::<NpcNameDisplay>().unwrap().0, shown);
+	assert!(ctx.entities.get(shown).unwrap().metadata().get(display::index::CONTENT).is_some());
+
+	// The display follows the NPC.
+	ctx.entities.get_mut(npc).unwrap().set_position(at(5, 5));
+	run(&mut ctx, 2);
+	assert_eq!(ctx.entities.get(shown).unwrap().position(), at(5, 5));
+
+	// A team name tag: the display goes away.
+	assert!(set_name_tag(&mut ctx, npc, NpcNameTag::prefixed("§c[Shop] ", "")));
+	assert!(ctx.entities.get(shown).is_none());
+	assert_eq!(ctx.teams.get("npc:Guide").unwrap().name_tags, NameTagVisibility::Always);
+	assert_eq!(ctx.teams.team_of("Guide"), Some("npc:Guide"));
+	assert!(set_name_tag(&mut ctx, npc, NpcNameTag::Profile));
+	assert_eq!(ctx.teams.team_of("Guide"), None);
+
+	// The display goes away with the NPC.
+	assert!(set_name_tag(&mut ctx, npc, NpcNameTag::text("Bye")));
+	let shown = ctx.entities.get(npc).unwrap().get::<NpcNameDisplay>().unwrap().0;
+	ctx.remove_entity(npc);
+	run(&mut ctx, 1);
+	assert!(ctx.entities.get(shown).is_none());
+}

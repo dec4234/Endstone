@@ -1,4 +1,4 @@
-//! Entity physics: gravity, drag, block collision, step-up and entity push.
+//! Entity physics: gravity, drag, block collision, step-up, entity push, fluids and climbing.
 //!
 //! Physics is optional for each entity. An entity without a `Physics` component uses no physics
 //! time: it moves only when a plugin moves it. Give an entity physics with
@@ -8,10 +8,19 @@
 //! each axis: Y first, then X and Z (the axis with the smaller move last), the same order as the
 //! client, so that the client and the server agree.
 //!
+//! Living entities (see `Physics::fluid_physics`) swim: in water the drag is 0.8 (or
+//! `Physics::water_drag`) and the gravity is 1/16, in lava the drag is 0.5 and the gravity is 1/4.
+//! An entity that wants to go up (`Physics::jumping`) swims up, and an entity that swims into a
+//! wall with space above it jumps out of the fluid. On ladders, vines and scaffolding (and on
+//! walls, for an entity with `Physics::climbs_walls`, such as a spider) the speed is at most 0.15
+//! blocks in each tick, the entity does not fall faster than 0.15, and it climbs up at 0.2 when
+//! it walks into a wall or wants to go up. A flying entity (`Physics::with_flying`) has no gravity.
+//!
 //! Players are different: the client moves the player. The server keeps only the on-ground flag
 //! and the fall distance from the movement packets (see `Player::fall_distance`).
 
 use crate::entity::EntityType;
+use crate::entity::path::{CLIMBABLE, LAVA, WATER, block_flags};
 use crate::instance::Instance;
 use crate::instance::block::{BlockPos, block_name};
 use crate::instance::chunk::ChunkPos;
@@ -135,8 +144,23 @@ pub struct Physics {
 	/// velocity of 0.42 goes up 1.25 blocks. False (items, falling blocks, projectiles): subtract
 	/// the gravity, then move.
 	pub gravity_after_move: bool,
+	/// The entity swims in water and lava (the drag and the gravity of the fluid). True for
+	/// living entities.
+	pub fluid_physics: bool,
+	/// The drag in water on X and Z (vanilla 0.8; 0.9 for fish). The drag on Y is 0.8.
+	pub water_drag: f64,
+	/// The entity climbs ladders, vines and scaffolding. True for living entities.
+	pub can_climb: bool,
+	/// The entity climbs a wall that it walks into (a spider).
+	pub climbs_walls: bool,
+	/// The entity wants to go up in this tick (the vanilla `jumping`): it swims up in a fluid and
+	/// climbs up a ladder. The AI `JumpControl` sets it in each tick.
+	pub jumping: bool,
 	fall_distance: f64,
 	horizontal_collision: bool,
+	in_water: bool,
+	in_lava: bool,
+	climbing: bool,
 }
 
 impl Physics {
@@ -153,8 +177,16 @@ impl Physics {
 			collides: true,
 			pushable: true,
 			gravity_after_move: true,
+			fluid_physics: true,
+			water_drag: 0.8,
+			can_climb: true,
+			climbs_walls: false,
+			jumping: false,
 			fall_distance: 0.0,
 			horizontal_collision: false,
+			in_water: false,
+			in_lava: false,
+			climbing: false,
 		}
 	}
 
@@ -164,6 +196,8 @@ impl Physics {
 		let mut physics = Self::new(width, height);
 		let name = entity_type.name().trim_start_matches("minecraft:");
 		physics.gravity_after_move = entity_type.is_living();
+		physics.fluid_physics = entity_type.is_living();
+		physics.can_climb = entity_type.is_living();
 		match name {
 			"item" | "falling_block" | "tnt" => {
 				physics.gravity = 0.04;
@@ -199,10 +233,38 @@ impl Physics {
 			}
 			"armor_stand" => {
 				physics.step_height = 0.0;
+				physics.can_climb = false;
 			}
+			"spider" | "cave_spider" => physics.climbs_walls = true,
+			_ if is_flying_type(name) => physics = physics.with_flying(),
+			_ if is_aquatic_type(name) => physics.water_drag = 0.9,
 			_ => {}
 		}
 		physics
+	}
+
+	/// No gravity, and the vanilla air drag of a flying mob (0.91 on all axes).
+	pub fn with_flying(mut self) -> Self {
+		self.gravity = 0.0;
+		self.vertical_drag = 0.91;
+		self.horizontal_drag = 0.91;
+		self
+	}
+
+	/// True if the entity is in water (the box touches a water block or a waterlogged block).
+	/// Updated in each physics step.
+	pub fn in_water(&self) -> bool {
+		self.in_water
+	}
+
+	/// True if the entity is in lava. Updated in each physics step.
+	pub fn in_lava(&self) -> bool {
+		self.in_lava
+	}
+
+	/// True if the entity climbs now (on a ladder, or on a wall with `climbs_walls`).
+	pub fn is_climbing(&self) -> bool {
+		self.climbing
 	}
 
 	/// Set the push flag (see `pushable`).
@@ -385,11 +447,31 @@ fn clamp_speed(v: Vec3) -> Vec3 {
 /// (then the entity does not move).
 pub(crate) fn step(instance: &Instance, physics: &mut Physics, position: Vec3, velocity: Vec3, on_ground: bool, boxes: &mut Vec<Aabb>) -> Option<Step> {
 	let mut velocity = velocity;
+	let aabb = physics.bounding_box(position);
+	let (in_water, in_lava) = if physics.fluid_physics {
+		fluids(instance, &aabb)
+	} else {
+		(false, false)
+	};
+	physics.in_water = in_water;
+	physics.in_lava = in_lava;
+	let climbing = physics.can_climb && (on_climbable(instance, position) || (physics.climbs_walls && physics.horizontal_collision));
+	physics.climbing = climbing;
+	if climbing {
+		// The vanilla `handleOnClimbable`.
+		velocity.x = velocity.x.clamp(-0.15, 0.15);
+		velocity.z = velocity.z.clamp(-0.15, 0.15);
+		velocity.y = velocity.y.max(-0.15);
+		physics.fall_distance = 0.0;
+	}
+	if (in_water || in_lava) && physics.jumping {
+		// The vanilla `jumpInLiquid`.
+		velocity.y += 0.04;
+	}
 	if !physics.gravity_after_move {
 		velocity.y -= physics.gravity;
 	}
 	let movement = clamp_speed(velocity);
-	let aabb = physics.bounding_box(position);
 
 	let moved = if physics.collides {
 		let area = aabb.expand_towards(movement).expand_towards(Vec3::new(0.0, physics.step_height, 0.0));
@@ -428,6 +510,44 @@ pub(crate) fn step(instance: &Instance, physics: &mut Physics, position: Vec3, v
 		physics.fall_distance = 0.0;
 	} else if moved.y < 0.0 {
 		physics.fall_distance -= moved.y;
+	}
+	if climbing && (physics.horizontal_collision || physics.jumping) {
+		velocity.y = 0.2;
+	}
+
+	if in_water || in_lava {
+		// The vanilla `travelInFluid`.
+		let (drag, vertical, gravity) = if in_lava {
+			(0.5, 0.5, physics.gravity / 4.0)
+		} else {
+			(physics.water_drag, 0.8, physics.gravity / 16.0)
+		};
+		velocity.x *= drag;
+		velocity.z *= drag;
+		velocity.y = velocity.y * vertical - gravity;
+		if in_water {
+			physics.fall_distance = 0.0;
+		} else {
+			physics.fall_distance *= 0.5;
+		}
+		// Swim into a wall with space above: jump out of the fluid.
+		if physics.horizontal_collision && physics.collides {
+			let above = physics.bounding_box(position).offset(Vec3::new(velocity.x, velocity.y + 0.6 - moved.y, velocity.z));
+			if !boxes.iter().any(|b| b.intersects(&above)) {
+				velocity.y = 0.3;
+			}
+		}
+		for axis in 0..3 {
+			if get(velocity, axis).abs() < MIN_VELOCITY {
+				set(&mut velocity, axis, 0.0);
+			}
+		}
+		return Some(Step {
+			position,
+			velocity,
+			on_ground,
+			landed,
+		});
 	}
 
 	let horizontal = physics.horizontal_drag
@@ -471,6 +591,43 @@ pub(crate) fn push_between(a: (Vec3, &Aabb), b: (Vec3, &Aabb)) -> Option<Vec3> {
 	dz /= distance;
 	let scale = (1.0 / distance).min(1.0) * PUSH_STRENGTH;
 	Some(Vec3::new(-dx * scale, 0.0, -dz * scale))
+}
+
+/// The types that fly (no gravity, see `Physics::with_flying`).
+pub(crate) fn is_flying_type(name: &str) -> bool {
+	matches!(name, "allay" | "bat" | "bee" | "ghast" | "happy_ghast" | "phantom" | "vex")
+}
+
+/// The types that live in water (see `NavMode::Swim`).
+pub(crate) fn is_aquatic_type(name: &str) -> bool {
+	matches!(
+		name,
+		"cod" | "salmon" | "tropical_fish" | "pufferfish" | "squid" | "glow_squid" | "dolphin" | "guardian" | "elder_guardian" | "tadpole"
+	)
+}
+
+/// The fluids that the box touches: `(water, lava)`.
+fn fluids(instance: &Instance, aabb: &Aabb) -> (bool, bool) {
+	let b = aabb.inflate(-0.001, -0.001, -0.001);
+	let (mut water, mut lava) = (false, false);
+	for x in b.min.x.floor() as i32..=b.max.x.floor() as i32 {
+		for y in b.min.y.floor() as i32..=b.max.y.floor() as i32 {
+			for z in b.min.z.floor() as i32..=b.max.z.floor() as i32 {
+				if let Some(state) = instance.get_block(BlockPos::new(x, y, z)) {
+					let flags = block_flags(state);
+					water |= flags & WATER != 0;
+					lava |= flags & LAVA != 0;
+				}
+			}
+		}
+	}
+	(water, lava)
+}
+
+/// True if the block at the feet is a ladder, a vine or scaffolding.
+pub(crate) fn on_climbable(instance: &Instance, position: Vec3) -> bool {
+	let pos = BlockPos::new(position.x.floor() as i32, position.y.floor() as i32, position.z.floor() as i32);
+	instance.get_block(pos).is_some_and(|s| block_flags(s) & CLIMBABLE != 0)
 }
 
 impl EntityType {

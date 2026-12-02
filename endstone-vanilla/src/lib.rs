@@ -11,12 +11,15 @@
 //! on walls.
 
 pub mod attributes;
+pub mod block_drops;
 pub mod blocks;
 pub mod commands;
 pub mod death;
 pub mod effects;
 pub mod enchantment;
+pub mod experience;
 pub mod explosion;
+pub mod lightning;
 pub mod mobs;
 pub mod potion;
 pub mod respawn;

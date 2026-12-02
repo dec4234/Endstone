@@ -13,17 +13,21 @@
 //! | `Flee` | move | Runs away from players or entities. |
 //! | `NearestAttackableTarget` | target | Makes the nearest player or entity the target. |
 //! | `HurtByTarget` | target | Makes the last attacker the target. |
+//! | `Float` | jump | Swims up in water and lava, and lets the navigator swim across water. |
+//! | `CloseDoors` | none | Closes the doors that the mob opened, after it goes through. |
 //!
 //! Put the target goals in `AiBehavior::targets` (with `target_goal`), and the others in
 //! `AiBehavior::goals` (with `goal`).
 
 use super::control::LookYaw;
-use super::{Ai, Goal, GoalFlags, TargetFilter, bounding_box, distance_sq, eye_position, is_attackable, knockback};
+use super::{Ai, Goal, GoalFlags, Mob, TargetFilter, bounding_box, distance_sq, eye_height, eye_position, is_attackable, knockback, set_door_open, set_mob_target};
 use crate::entity::damage::DamageSource;
-use crate::entity::path::node_floor;
+use crate::entity::path::{LAVA, WATER, block_flags, node_floor};
 use crate::entity::physics::Aabb;
 use crate::entity::{EntityRef, EntityType};
+use crate::event::TargetReason;
 use crate::instance::block::BlockPos;
+use crate::instance::chunk::ChunkPos;
 use crate::player::gamemode::GameMode;
 use crate::player::{Hand, PlayerId, Vec3};
 use std::f64::consts::TAU;
@@ -943,13 +947,15 @@ impl Goal for NearestAttackableTarget {
 	}
 
 	fn start(&mut self, ai: &mut Ai) {
-		ai.set_target(self.target);
+		if !ai.change_target(self.target, TargetReason::Closest) {
+			self.target = None;
+		}
 		self.unseen = 0;
 	}
 
 	fn stop(&mut self, ai: &mut Ai) {
-		if ai.target() == self.target {
-			ai.set_target(None);
+		if self.target.is_some() && ai.target() == self.target {
+			ai.change_target(None, TargetReason::Forgotten);
 		}
 		self.target = None;
 	}
@@ -1027,10 +1033,8 @@ impl HurtByTarget {
 			if other.entity_type() != ty || distance_sq(position, other.position()) > self.range * self.range {
 				continue;
 			}
-			if let Some(other_ai) = other.ai_mut()
-				&& other_ai.mob.target().is_none()
-			{
-				other_ai.mob.set_target(Some(attacker));
+			if other.ai_mut().is_some_and(|other_ai| other_ai.mob.target().is_none()) {
+				set_mob_target(ai.ctx, id, Some(attacker), TargetReason::Alerted);
 			}
 		}
 	}
@@ -1064,7 +1068,9 @@ impl Goal for HurtByTarget {
 	}
 
 	fn start(&mut self, ai: &mut Ai) {
-		ai.set_target(self.target);
+		if !ai.change_target(self.target, TargetReason::HurtBy) {
+			self.target = None;
+		}
 		self.unseen = 0;
 		if self.alert_others
 			&& let Some(attacker) = self.target
@@ -1074,8 +1080,8 @@ impl Goal for HurtByTarget {
 	}
 
 	fn stop(&mut self, ai: &mut Ai) {
-		if ai.target() == self.target {
-			ai.set_target(None);
+		if self.target.is_some() && ai.target() == self.target {
+			ai.change_target(None, TargetReason::Forgotten);
 		}
 		self.target = None;
 	}
@@ -1087,4 +1093,112 @@ impl Goal for HurtByTarget {
 			0.0
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fluids and doors
+// ---------------------------------------------------------------------------------------------
+
+/// Swims up in water and lava (vanilla `FloatGoal`): while the fluid is 0.4 blocks above the
+/// feet (or at the eyes, for a small mob), the mob wants to go up with a chance of 0.8 in each
+/// tick (`JumpControl`, so `Physics::jumping`). When it is added, the navigator can swim across
+/// water (`PathOptions::can_float`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Float;
+
+impl Goal for Float {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::JUMP
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		let Some(e) = ai.ctx.entities.get(ai.entity) else { return false };
+		if !e.physics().is_some_and(|p| p.in_water() || p.in_lava()) {
+			return false;
+		}
+		let p = e.position();
+		let threshold = eye_height(e.entity_type()).min(0.4);
+		let pos = BlockPos::new(p.x.floor() as i32, (p.y + threshold).floor() as i32, p.z.floor() as i32);
+		ai.ctx.instances.get(e.instance()).and_then(|w| w.get_block(pos)).is_some_and(|s| block_flags(s) & (WATER | LAVA) != 0)
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		if ai.random().chance(0.8) {
+			ai.mob.jump_control.jump();
+		}
+	}
+
+	fn on_add(&mut self, mob: &mut Mob) {
+		mob.navigator.options.can_float = true;
+	}
+}
+
+/// Closes the doors that the mob opened (the vanilla `OpenDoorGoal` that closes the door): a
+/// door closes `delay` ticks after the mob opened it, when the mob is out of the door block and
+/// no player or entity is in it. Use it with `AiBehavior::with_open_doors`. It has no flags.
+#[derive(Debug, Clone)]
+pub struct CloseDoors {
+	/// The default is 20 ticks.
+	pub delay: u64,
+}
+
+impl Default for CloseDoors {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+impl CloseDoors {
+	pub fn new() -> Self {
+		Self {
+			delay: 20,
+		}
+	}
+}
+
+impl Goal for CloseDoors {
+	fn flags(&self) -> GoalFlags {
+		GoalFlags::NONE
+	}
+
+	fn can_start(&mut self, ai: &mut Ai) -> bool {
+		!ai.mob.opened_doors.is_empty()
+	}
+
+	fn tick(&mut self, ai: &mut Ai) {
+		let (now, position, instance) = (ai.ctx.tick, ai.position(), ai.instance());
+		let doors = std::mem::take(&mut ai.mob.opened_doors);
+		let mut keep = Vec::new();
+		for (pos, opened) in doors {
+			let center = Vec3::new(pos.x as f64 + 0.5, pos.y as f64, pos.z as f64 + 0.5);
+			let (dx, dz) = (center.x - position.x, center.z - position.z);
+			// A door far away (the mob was moved) is forgotten.
+			if dx * dx + dz * dz > 16.0 * 16.0 {
+				continue;
+			}
+			if now.saturating_sub(opened) < self.delay || is_occupied(ai, pos) {
+				keep.push((pos, opened));
+				continue;
+			}
+			if let Some(world) = ai.ctx.instances.get_mut(instance) {
+				set_door_open(world, pos, false);
+			}
+		}
+		ai.mob.opened_doors = keep;
+	}
+}
+
+/// True if a player or an entity (the mob too) is in the two blocks of a door.
+fn is_occupied(ai: &Ai, pos: BlockPos) -> bool {
+	let door = Aabb::new(
+		Vec3::new(pos.x as f64, pos.y as f64, pos.z as f64),
+		Vec3::new(pos.x as f64 + 1.0, pos.y as f64 + 2.0, pos.z as f64 + 1.0),
+	);
+	let Some(world) = ai.ctx.instances.get(ai.instance()) else { return false };
+	world
+		.entity_grid()
+		.near(ChunkPos::new(pos.x >> 4, pos.z >> 4), 1)
+		.chain(std::iter::once(EntityRef::Entity(ai.entity)))
+		.filter_map(|other| bounding_box(ai.ctx, other))
+		.any(|b| b.intersects(&door))
 }

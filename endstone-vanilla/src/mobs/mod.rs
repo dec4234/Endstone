@@ -16,6 +16,18 @@
 //! | Creeper | float, swell and explode, avoid cats and ocelots, chase, stroll, look; targets: players, last attacker; flint and steel ignites it |
 //! | Spider | float, leap at the target, melee attack (it forgets the target in the light), stroll, look; targets: last attacker, players (only in the dark); climbs walls |
 //! | Cow, pig, sheep, chicken | float, panic, breed, tempt, follow the parent, stroll, look; the sheep eats grass and can be sheared; the cow gives milk; the chicken lays eggs and falls slowly |
+//! | Husk | the zombie goals; does not burn in the sun; its hit gives hunger; spawns in deserts |
+//! | Stray | the skeleton goals; its arrows give slowness; spawns in snowy biomes |
+//! | Zombie villager | the zombie goals; a zombie that kills a villager makes one (normal: 50 %, hard: always) |
+//! | Villager | float, flee zombies, open and close doors, stroll, look; lightning makes it a witch |
+//!
+//! Zombies (and husks and zombie villagers) break wooden doors in hard difficulty (`BreakDoor`).
+//! Natural monsters get random armor and zombies a random iron sword or shovel, more often in hard
+//! difficulty (`equip_randomly`); a mob killed by a player drops each piece with a chance of
+//! 8.5 %. A creeper that lightning hits (`lightning::strike`, or `charge_creeper`) is charged:
+//! its explosion has a power of 6, and the first zombie, skeleton or creeper that it kills drops
+//! its head. A mob that a player killed (or hit in the last 100 ticks) drops experience orbs
+//! (`experience::mob_experience`).
 //!
 //! There is no day and night cycle in the core. `MobRules::sky_darkness` is the vanilla "sky
 //! darken" value (0 at noon, 11 at midnight): the spawn light, the burn in the sun and the spider
@@ -26,15 +38,20 @@ pub mod spawning;
 #[cfg(test)]
 mod tests;
 
+use crate::effects::{Effect, EffectType, add_effect};
 use crate::survival::{Difficulty, SurvivalRules};
-use endstone::entity::ai::{AiBehavior, HurtByTarget, LookAtPlayer, NearestAttackableTarget, RandomLookAround, RandomStroll, TargetFilter};
+use endstone::entity::EquipmentSlot;
+use endstone::entity::ai::{AiBehavior, CloseDoors, Flee, HurtByTarget, LookAtPlayer, NearestAttackableTarget, Random, RandomLookAround, RandomStroll, TargetFilter};
+use endstone::entity::damage::DamageType;
 use endstone::entity::meta::MetadataValue;
-use endstone::event::{EntityDeath, ServerTick};
+use endstone::event::{Cancellable, EntityDamage, EntityDeath, ServerTick};
 use endstone::player::gamemode::GameMode;
 use endstone::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
+use endstone::sandstone::protocol::packets::{Packet, WorldEventPacket};
+use endstone::sandstone::protocol_types::datatypes::game_types::{Position, WorldEventType};
 use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
-use endstone::{BlockPos, Entity, EntityId, EntityRef, EntityType, GameContext, Hand, InstanceId, ItemStack, PlayerId, Plugin, Vec3};
-use goals::{Breed, ChaseTarget, EatGrass, FleeSun, Float, FollowParent, LeapAtTarget, MobTick, Panic, SpiderAttack, Swell, Tempt, WhenDark, bow_attack, zombie_attack};
+use endstone::{BlockPos, Entity, EntityId, EntityRef, EntityType, GameContext, Hand, InstanceId, ItemStack, PlayerId, Plugin, Priority, Vec3};
+use goals::{BreakDoor, Breed, ChaseTarget, EatGrass, FleeSun, Float, FollowParent, LeapAtTarget, MobTick, Panic, SpiderAttack, Swell, Tempt, WhenDark, bow_attack, zombie_attack};
 
 /// The metadata indexes of the mob classes (Java Edition 26.3).
 pub mod index {
@@ -77,6 +94,10 @@ pub enum MobKind {
 	Pig,
 	Sheep,
 	Chicken,
+	Husk,
+	Stray,
+	ZombieVillager,
+	Villager,
 }
 
 /// The vanilla spawn category of a mob (each has its own mob cap).
@@ -84,10 +105,12 @@ pub enum MobKind {
 pub enum MobCategory {
 	Monster,
 	Creature,
+	/// No natural spawning and no mob cap (a villager).
+	Misc,
 }
 
 impl MobKind {
-	pub const ALL: [MobKind; 8] = [
+	pub const ALL: [MobKind; 12] = [
 		MobKind::Zombie,
 		MobKind::Skeleton,
 		MobKind::Creeper,
@@ -96,6 +119,10 @@ impl MobKind {
 		MobKind::Pig,
 		MobKind::Sheep,
 		MobKind::Chicken,
+		MobKind::Husk,
+		MobKind::Stray,
+		MobKind::ZombieVillager,
+		MobKind::Villager,
 	];
 
 	/// The vanilla entity type name, for example `"zombie"`.
@@ -109,6 +136,10 @@ impl MobKind {
 			MobKind::Pig => "pig",
 			MobKind::Sheep => "sheep",
 			MobKind::Chicken => "chicken",
+			MobKind::Husk => "husk",
+			MobKind::Stray => "stray",
+			MobKind::ZombieVillager => "zombie_villager",
+			MobKind::Villager => "villager",
 		}
 	}
 
@@ -123,9 +154,20 @@ impl MobKind {
 
 	pub fn category(self) -> MobCategory {
 		match self {
-			MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider => MobCategory::Monster,
+			MobKind::Zombie | MobKind::Skeleton | MobKind::Creeper | MobKind::Spider | MobKind::Husk | MobKind::Stray | MobKind::ZombieVillager => MobCategory::Monster,
+			MobKind::Villager => MobCategory::Misc,
 			_ => MobCategory::Creature,
 		}
+	}
+
+	/// True for the zombies: the zombie, the husk and the zombie villager.
+	pub fn is_zombie(self) -> bool {
+		matches!(self, MobKind::Zombie | MobKind::Husk | MobKind::ZombieVillager)
+	}
+
+	/// True for the skeletons: the skeleton and the stray.
+	pub fn is_skeleton(self) -> bool {
+		matches!(self, MobKind::Skeleton | MobKind::Stray)
 	}
 
 	/// True for the mobs that can breed (and have babies).
@@ -135,7 +177,17 @@ impl MobKind {
 
 	/// True for the undead mobs that burn in the sun.
 	pub fn burns_in_sun(self) -> bool {
-		matches!(self, MobKind::Zombie | MobKind::Skeleton)
+		matches!(self, MobKind::Zombie | MobKind::Skeleton | MobKind::Stray | MobKind::ZombieVillager)
+	}
+
+	/// The head that the mob drops when a charged creeper kills it.
+	pub fn head(self) -> Option<&'static str> {
+		match self {
+			MobKind::Zombie => Some("zombie_head"),
+			MobKind::Skeleton => Some("skeleton_skull"),
+			MobKind::Creeper => Some("creeper_head"),
+			_ => None,
+		}
 	}
 
 	/// The items that make the animal follow a player, and that it eats for the love mode.
@@ -183,6 +235,10 @@ pub struct MobState {
 	/// A mob that never despawns (a mob from breeding or from `spawn`). Natural monsters are not
 	/// persistent.
 	pub persistent: bool,
+	/// A zombie that breaks wooden doors in hard difficulty (`BreakDoor`). True for zombies.
+	pub can_break_doors: bool,
+	/// A charged creeper that made a mob drop its head (one head for each explosion).
+	pub head_dropped: bool,
 }
 
 impl MobState {
@@ -201,6 +257,8 @@ impl MobState {
 			charged: false,
 			sun_fire: false,
 			persistent: true,
+			can_break_doors: kind.is_zombie(),
+			head_dropped: false,
 		}
 	}
 
@@ -306,17 +364,17 @@ pub fn create_baby(kind: MobKind, position: Vec3) -> Entity {
 
 fn create_with(kind: MobKind, position: Vec3, baby: bool) -> Entity {
 	let ty = kind.entity_type();
-	let baby = baby && (kind.is_animal() || kind == MobKind::Zombie);
+	let baby = baby && (kind.is_animal() || kind.is_zombie() || kind == MobKind::Villager);
 	let mut ai = goal_set(kind, ty);
 	let mut random = endstone::entity::ai::Random::from_counter();
 	let mut state = MobState::new(kind);
 	if baby {
-		state.age = if kind == MobKind::Zombie {
+		state.age = if kind.is_zombie() {
 			-1
 		} else {
 			BABY_AGE
 		};
-		if kind == MobKind::Zombie {
+		if kind.is_zombie() {
 			// Vanilla: a baby zombie is 50 % faster.
 			ai.mob.movement_speed *= 1.5;
 		}
@@ -342,7 +400,7 @@ fn create_with(kind: MobKind, position: Vec3, baby: bool) -> Entity {
 		e.metadata_mut().set(index::BABY, MetadataValue::Boolean(true));
 	}
 	match kind {
-		MobKind::Skeleton => e.set_equipment(endstone::entity::EquipmentSlot::MainHand, ItemStack::of("bow")),
+		MobKind::Skeleton | MobKind::Stray => e.set_equipment(EquipmentSlot::MainHand, ItemStack::of("bow")),
 		MobKind::Sheep => e.metadata_mut().set(index::SHEEP_WOOL, MetadataValue::Byte(state.color)),
 		MobKind::Creeper => e.metadata_mut().set(index::CREEPER_STATE, MetadataValue::VarInt(VarInt(-1))),
 		_ => {}
@@ -360,8 +418,10 @@ fn goal_set(kind: MobKind, ty: EntityType) -> AiBehavior {
 		ai
 	};
 	let iron_golem = EntityType::from_name("iron_golem").expect("vanilla");
+	let types = |names: &[&str]| names.iter().filter_map(|n| EntityType::from_name(n)).collect::<Vec<_>>();
 	match kind {
-		MobKind::Zombie => ai
+		MobKind::Zombie | MobKind::Husk | MobKind::ZombieVillager => ai
+			.goal(1, BreakDoor::new())
 			.goal(2, zombie_attack())
 			.goal(7, RandomStroll::new(1.0))
 			.goal(8, LookAtPlayer::new(8.0))
@@ -373,11 +433,8 @@ fn goal_set(kind: MobKind, ty: EntityType) -> AiBehavior {
 				NearestAttackableTarget::new(TargetFilter::types(["villager", "wandering_trader"].iter().filter_map(|n| EntityType::from_name(n))), 35.0).with_must_see(false),
 			)
 			.target_goal(3, NearestAttackableTarget::new(TargetFilter::types([iron_golem]), 35.0)),
-		MobKind::Skeleton => ai
-			.goal(
-				3,
-				endstone::entity::ai::Flee::new(TargetFilter::types([EntityType::from_name("wolf").expect("vanilla")]), 6.0, 1.0, 1.2),
-			)
+		MobKind::Skeleton | MobKind::Stray => ai
+			.goal(3, Flee::new(TargetFilter::types([EntityType::from_name("wolf").expect("vanilla")]), 6.0, 1.0, 1.2))
 			.goal(4, bow_attack())
 			.goal(5, RandomStroll::new(1.0))
 			.goal(6, LookAtPlayer::new(8.0))
@@ -420,6 +477,18 @@ fn goal_set(kind: MobKind, ty: EntityType) -> AiBehavior {
 			.goal(5, EatGrass::new())
 			.goal(6, RandomStroll::new(1.0))
 			.goal(7, LookAtPlayer::new(6.0))
+			.goal(8, RandomLookAround::new()),
+		MobKind::Villager => ai
+			.with_open_doors(true)
+			.goal(0, Float)
+			.goal(
+				1,
+				Flee::new(TargetFilter::types(types(&["zombie", "husk", "zombie_villager", "drowned", "zombified_piglin"])), 8.0, 0.6, 0.7),
+			)
+			.goal(2, Panic::new(0.7))
+			.goal(3, CloseDoors::new())
+			.goal(6, RandomStroll::new(0.6))
+			.goal(7, LookAtPlayer::new(8.0))
 			.goal(8, RandomLookAround::new()),
 	}
 }
@@ -600,8 +669,9 @@ pub fn loot(state: &MobState, on_fire: bool, killed_by_player: bool) -> Vec<(&'s
 		}
 	};
 	match state.kind {
-		MobKind::Zombie => vec![("rotten_flesh", 0, 2)],
-		MobKind::Skeleton => vec![("bone", 0, 2), ("arrow", 0, 2)],
+		MobKind::Zombie | MobKind::Husk | MobKind::ZombieVillager => vec![("rotten_flesh", 0, 2)],
+		MobKind::Skeleton | MobKind::Stray => vec![("bone", 0, 2), ("arrow", 0, 2)],
+		MobKind::Villager => Vec::new(),
 		MobKind::Creeper => vec![("gunpowder", 0, 2)],
 		MobKind::Spider => {
 			let mut v = vec![("string", 0, 2)];
@@ -634,14 +704,45 @@ fn drop_loot(ctx: &mut GameContext, e: &mut EntityDeath) {
 	let on_fire = entity.metadata().has_flag(endstone::entity::meta::EntityFlag::ON_FIRE);
 	let by_player = matches!(e.source.attacker, Some(EntityRef::Player(_)));
 	let mut random = endstone::entity::ai::Random::new(ctx.tick ^ position.x.to_bits() ^ position.z.to_bits().rotate_left(13));
+	let mut items = Vec::new();
 	for (item, min, max) in loot(&state, on_fire, by_player) {
 		let count = min + random.below(max - min + 1);
 		if count == 0 {
 			continue;
 		}
-		let Some(stack) = ItemStack::of(item).map(|s| s.with_count(count as i32)) else { continue };
+		if let Some(stack) = ItemStack::of(item).map(|s| s.with_count(count as i32)) {
+			items.push(stack);
+		}
+	}
+	let equipment: Vec<ItemStack> = EquipmentSlot::ALL.iter().filter_map(|slot| entity.equipment().get(*slot).cloned()).collect();
+	if by_player {
+		items.extend(equipment.iter().filter(|_| random.chance(EQUIPMENT_DROP_CHANCE)).cloned());
+	}
+	// A charged creeper: the first mob with a head that it kills drops the head.
+	if let Some(EntityRef::Entity(creeper)) = e.source.attacker
+		&& e.source.damage_type == DamageType::EXPLOSION
+		&& let Some(head) = state.kind.head()
+		&& mob_state(ctx, creeper).is_some_and(|s| s.charged && !s.head_dropped)
+	{
+		if let Some(s) = mob_state_mut(ctx, creeper) {
+			s.head_dropped = true;
+		}
+		items.extend(ItemStack::of(head));
+	}
+	for stack in items {
 		let v = Vec3::new(random.range(-0.1, 0.1), 0.2, random.range(-0.1, 0.1));
 		crate::death::spawn_item(ctx, e.instance, Vec3::new(position.x, position.y + 0.5, position.z), stack, v);
+	}
+	// Experience for a kill by a player, or after a hit from a player in the last 100 ticks.
+	let hit_by_player = ctx
+		.health(id)
+		.and_then(|h| h.last_attacker())
+		.is_some_and(|(a, tick)| matches!(a, EntityRef::Player(_)) && ctx.tick.saturating_sub(tick) <= 100);
+	if by_player || hit_by_player {
+		let xp = mob_experience(&state, equipment.len(), &mut random);
+		if xp > 0 {
+			crate::experience::spawn_orbs(ctx, e.instance, position, xp);
+		}
 	}
 }
 
@@ -697,7 +798,206 @@ impl Plugin for MobsPlugin {
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		ctx.resources.insert(self.rules.clone());
 		crate::pvp::projectile::start_flights(ctx);
-		ctx.events.on(drop_loot);
+		// LOW: before the drops, so that an infected villager drops nothing.
+		ctx.events.listen::<EntityDeath>().priority(Priority::LOW).ignore_cancelled().handle(infect_villager);
+		ctx.events.listen::<EntityDeath>().ignore_cancelled().handle(drop_loot);
+		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(hit_effects);
 		ctx.events.on(|ctx, e: &mut ServerTick| spawning::tick(ctx, e.tick));
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Special behaviors
+// ---------------------------------------------------------------------------------------------
+
+/// Charge a creeper (lightning): its explosion has a power of 6, and the clients show the charge.
+/// Returns false if the entity is not a creeper of this module.
+pub fn charge_creeper(ctx: &mut GameContext, entity: EntityId) -> bool {
+	let Some(e) = ctx.entities.get_mut(entity) else { return false };
+	let Some(state) = e.get_mut::<MobState>().filter(|s| s.kind == MobKind::Creeper) else {
+		return false;
+	};
+	state.charged = true;
+	e.metadata_mut().set(index::CREEPER_CHARGED, MetadataValue::Boolean(true));
+	true
+}
+
+/// Replace a mob with a mob of another type at the same place (a conversion): `to` is a kind of
+/// this module, or another vanilla type (it gets simple goals: float, stroll and look). The new
+/// mob keeps the rotation, the baby state, the custom name and the equipment, and is persistent.
+/// Returns the new mob.
+pub fn convert(ctx: &mut GameContext, entity: EntityId, to: &str) -> Option<EntityId> {
+	let e = ctx.entities.get(entity)?;
+	let (instance, position, yaw, pitch) = (e.instance(), e.position(), e.yaw(), e.pitch());
+	let baby = e.get::<MobState>().is_some_and(|s| s.is_baby());
+	let name = e.metadata().get(endstone::entity::meta::index::CUSTOM_NAME).cloned();
+	let equipment: Vec<_> = EquipmentSlot::ALL.iter().filter_map(|slot| e.equipment().get(*slot).cloned().map(|i| (*slot, i))).collect();
+	let mut new = match MobKind::from_name(to) {
+		Some(kind) if baby => create_baby(kind, position),
+		Some(kind) => create(kind, position),
+		None => {
+			let ty = EntityType::from_name(to)?;
+			Entity::new(ty, position).with_ai(
+				AiBehavior::new(ty)
+					.goal(0, Float)
+					.goal(5, RandomStroll::new(1.0))
+					.goal(6, LookAtPlayer::new(8.0))
+					.goal(7, RandomLookAround::new()),
+			)
+		}
+	}
+	.with_rotation(yaw, pitch);
+	if let Some(name) = name {
+		new.metadata_mut().set(endstone::entity::meta::index::CUSTOM_NAME, name);
+	}
+	for (slot, item) in equipment {
+		new.set_equipment(slot, Some(item));
+	}
+	ctx.remove_entity(entity);
+	ctx.spawn_entity(instance, new)
+}
+
+/// A zombie kills a villager: the villager becomes a zombie villager (normal difficulty: 50 %,
+/// hard: always, like vanilla).
+fn infect_villager(ctx: &mut GameContext, e: &mut EntityDeath) {
+	let EntityRef::Entity(victim) = e.target else { return };
+	if mob_state(ctx, victim).is_none_or(|s| s.kind != MobKind::Villager) {
+		return;
+	}
+	let Some(EntityRef::Entity(attacker)) = e.source.attacker else { return };
+	if mob_state(ctx, attacker).is_none_or(|s| !s.kind.is_zombie()) {
+		return;
+	}
+	let chance = match difficulty(ctx) {
+		Difficulty::Hard => 1.0,
+		Difficulty::Normal => 0.5,
+		_ => 0.0,
+	};
+	let position = e.instance;
+	let mut random = Random::new(ctx.tick ^ at_bits(ctx, victim));
+	if !random.chance(chance) {
+		return;
+	}
+	let at = ctx.entities.get(victim).map(|v| v.position()).unwrap_or_default();
+	e.cancel();
+	if convert(ctx, victim, "zombie_villager").is_some() {
+		world_event(ctx, position, at, WorldEventType::ZombieInfects);
+	}
+}
+
+/// Bits of the position of an entity, for a random seed.
+fn at_bits(ctx: &GameContext, entity: EntityId) -> u64 {
+	ctx.entities.get(entity).map(|e| e.position().x.to_bits() ^ e.position().z.to_bits().rotate_left(11)).unwrap_or(0)
+}
+
+fn world_event(ctx: &GameContext, instance: InstanceId, at: Vec3, event: WorldEventType) {
+	let packet = Packet::WorldEvent(WorldEventPacket::new(event, Position::new(at.x.floor() as i64, at.y.floor() as i64, at.z.floor() as i64), 0, false));
+	for p in ctx
+		.players
+		.in_instance(instance)
+		.filter(|p| (p.position.x - at.x).powi(2) + (p.position.z - at.z).powi(2) <= 64.0 * 64.0)
+	{
+		p.connection.send(packet.clone());
+	}
+}
+
+/// The effects of a hit: a husk gives hunger (7 seconds, more in hard difficulty), and a stray
+/// arrow gives slowness (30 seconds).
+fn hit_effects(ctx: &mut GameContext, e: &mut EntityDamage) {
+	let Some(EntityRef::Entity(attacker)) = e.source.attacker else { return };
+	let Some(kind) = mob_state(ctx, attacker).map(|s| s.kind) else { return };
+	match kind {
+		MobKind::Husk if e.source.direct == Some(EntityRef::Entity(attacker)) => {
+			let seconds = match difficulty(ctx) {
+				Difficulty::Hard => 14,
+				_ => 7,
+			};
+			add_effect(ctx, e.target, Effect::new(EffectType::HUNGER, seconds * 20, 0));
+		}
+		MobKind::Stray if e.source.damage_type == DamageType::ARROW => {
+			add_effect(ctx, e.target, Effect::new(EffectType::SLOWNESS, 600, 0));
+		}
+		_ => {}
+	}
+}
+
+/// Random armor and weapons of a natural monster (vanilla `populateDefaultEquipmentSlots`): armor
+/// with a chance of `0.15 * multiplier` (the multiplier is 0 in easy, 0.5 in normal and 1 in
+/// hard difficulty), from the feet up, in leather, gold, chain, iron or diamond; and an iron
+/// sword or shovel for a zombie (1 % of zombies, 5 % in hard difficulty).
+pub fn equip_randomly(entity: &mut Entity, kind: MobKind, difficulty: Difficulty, random: &mut Random) {
+	if kind.category() != MobCategory::Monster {
+		return;
+	}
+	let multiplier = match difficulty {
+		Difficulty::Hard => 1.0,
+		Difficulty::Normal => 0.5,
+		_ => 0.0,
+	};
+	if random.float() < 0.15 * multiplier {
+		let mut tier = random.below(2);
+		for _ in 0..3 {
+			if random.float() < 0.095 {
+				tier += 1;
+			}
+		}
+		let material = ["leather", "golden", "chainmail", "iron", "diamond"][tier.min(4) as usize];
+		let stop = if difficulty == Difficulty::Hard {
+			0.1
+		} else {
+			0.25
+		};
+		for (i, (slot, piece)) in [
+			(EquipmentSlot::Feet, "boots"),
+			(EquipmentSlot::Legs, "leggings"),
+			(EquipmentSlot::Chest, "chestplate"),
+			(EquipmentSlot::Head, "helmet"),
+		]
+		.into_iter()
+		.enumerate()
+		{
+			if i > 0 && random.float() < stop {
+				break;
+			}
+			if entity.equipment().get(slot).is_none() {
+				entity.set_equipment(slot, ItemStack::of(&format!("{material}_{piece}")));
+			}
+		}
+	}
+	let weapon_chance = if difficulty == Difficulty::Hard {
+		0.05
+	} else {
+		0.01
+	};
+	if kind.is_zombie() && random.float() < weapon_chance {
+		let weapon = if random.below(3) == 0 {
+			"iron_sword"
+		} else {
+			"iron_shovel"
+		};
+		entity.set_equipment(EquipmentSlot::MainHand, ItemStack::of(weapon));
+	}
+}
+
+/// The vanilla chance that a mob killed by a player drops each piece of its equipment.
+pub const EQUIPMENT_DROP_CHANCE: f64 = 0.085;
+
+/// The vanilla experience of a mob kill: 5 for a monster (2.5 times for a baby zombie) and 1 to 3
+/// more for each piece of equipment, 1 to 3 for an adult animal, and 0 for a baby animal or a
+/// villager.
+pub fn mob_experience(state: &MobState, equipment: usize, random: &mut Random) -> i32 {
+	match state.kind.category() {
+		MobCategory::Monster => {
+			let mut xp = 5;
+			for _ in 0..equipment {
+				xp += 1 + random.below(3) as i32;
+			}
+			if state.kind.is_zombie() && state.is_baby() {
+				xp = (xp as f64 * 2.5) as i32;
+			}
+			xp
+		}
+		MobCategory::Creature if !state.is_baby() => 1 + random.below(3) as i32,
+		_ => 0,
 	}
 }

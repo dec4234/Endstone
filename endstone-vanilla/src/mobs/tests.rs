@@ -501,3 +501,173 @@ fn damage_scales_with_difficulty() {
 	assert_eq!(scale_damage(1.0, Difficulty::Easy), 1.0);
 	assert_eq!(scale_damage(3.0, Difficulty::Peaceful), 0.0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Milestone 15 follow-ups
+// ---------------------------------------------------------------------------------------------
+
+fn set_difficulty(w: &mut World, difficulty: Difficulty) {
+	crate::survival::SurvivalRules::get_mut(&mut w.ctx).unwrap().difficulty = difficulty;
+}
+
+/// A wall at x 5 from z -40 to 40 (3 high) with an oak door at z 0.
+fn door_wall(w: &mut World) -> BlockPos {
+	use endstone::instance::block::with_property;
+	use endstone::sandstone::protocol::game::world::block_states::OAK_DOOR;
+	let world = w.ctx.instances.get_mut(w.instance).unwrap();
+	for z in -40..=40 {
+		for y in FLOOR as i32..FLOOR as i32 + 3 {
+			world.set_block(BlockPos::new(5, y, z), STONE);
+		}
+	}
+	let door = BlockPos::new(5, FLOOR as i32, 0);
+	let state = with_property(OAK_DOOR, "facing", "west").unwrap();
+	world.set_block(door, state);
+	world.set_block(BlockPos::new(5, FLOOR as i32 + 1, 0), with_property(state, "half", "upper").unwrap());
+	door
+}
+
+#[test]
+fn a_zombie_breaks_a_door_only_in_hard_difficulty() {
+	for (difficulty, breaks) in [(Difficulty::Normal, false), (Difficulty::Hard, true)] {
+		let mut w = World::new();
+		set_difficulty(&mut w, difficulty);
+		let door = door_wall(&mut w);
+		w.ctx.players.get_mut(w.player).unwrap().teleport(Vec3::new(9.5, FLOOR, 0.5), 0.0, 0.0);
+		testing::confirm_teleport(&mut w.ctx, w.player);
+		let zombie = w.spawn(MobKind::Zombie, 1.5, 0.5);
+		let player = w.player;
+		w.ctx.entities.get_mut(zombie).unwrap().ai_mut().unwrap().mob.set_target(Some(player.into()));
+		w.ticks(400);
+		let block = w.ctx.instances.get(w.instance).unwrap().get_block(door).unwrap();
+		assert_eq!(block == 0, breaks, "{difficulty:?}: the door is {}", endstone::instance::block::block_name(block).unwrap_or("?"));
+	}
+}
+
+#[test]
+fn lightning_charges_a_creeper_and_its_explosion_drops_a_head() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	let creeper = w.spawn(MobKind::Creeper, 10.5, 10.5);
+	let (_, hit) = crate::lightning::strike(&mut w.ctx, w.instance, Vec3::new(10.5, FLOOR, 10.5), crate::lightning::LightningOptions::default());
+	assert!(hit.contains(&EntityRef::Entity(creeper)));
+	assert!(mob_state(&w.ctx, creeper).unwrap().charged);
+	assert_eq!(w.ctx.entities.get(creeper).unwrap().metadata().get(index::CREEPER_CHARGED), Some(&MetadataValue::Boolean(true)));
+	let zombie = w.spawn(MobKind::Zombie, 11.5, 10.5);
+	w.ctx.entities.get_mut(zombie).unwrap().health_mut().unwrap().set(1.0);
+	w.ticks(1);
+	goals::explode_creeper(&mut w.ctx, creeper);
+	w.ticks(1);
+	let items = w.items();
+	assert!(items.iter().any(|i| i == "minecraft:zombie_head"), "{items:?}");
+	assert_eq!(items.iter().filter(|i| i.ends_with("_head") || i.ends_with("_skull")).count(), 1);
+}
+
+#[test]
+fn a_zombie_turns_a_villager_into_a_zombie_villager() {
+	let mut w = World::new();
+	set_difficulty(&mut w, Difficulty::Hard);
+	let villager = w.spawn(MobKind::Villager, 10.5, 10.5);
+	let zombie = w.spawn(MobKind::Zombie, 12.5, 10.5);
+	w.ctx.kill(villager, DamageSource::mob_attack(zombie));
+	w.ticks(1);
+	assert!(w.ctx.entities.get(villager).is_none());
+	let converted = w.mobs(MobKind::ZombieVillager);
+	assert_eq!(converted.len(), 1);
+	let p = w.ctx.entities.get(converted[0]).unwrap().position();
+	assert!((p.x - 10.5).abs() < 0.5 && (p.z - 10.5).abs() < 0.5, "{p:?}");
+	assert!(w.items().is_empty(), "the villager did not die");
+	// Easy difficulty: no conversion.
+	set_difficulty(&mut w, Difficulty::Easy);
+	let villager = w.spawn(MobKind::Villager, -10.5, -10.5);
+	w.ctx.kill(villager, DamageSource::mob_attack(zombie));
+	w.ticks(1);
+	assert_eq!(w.mobs(MobKind::ZombieVillager).len(), 1);
+}
+
+#[test]
+fn a_mob_killed_by_a_player_drops_experience_that_the_player_picks_up() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	let zombie = w.spawn(MobKind::Zombie, 3.5, 0.5);
+	w.ctx.kill(zombie, DamageSource::player_attack(w.player));
+	w.ticks(1);
+	let orb = EntityType::from_name("experience_orb").unwrap();
+	let orbs: Vec<_> = w.ctx.entities.iter().filter(|(_, e)| e.entity_type() == orb).map(|(id, _)| id).collect();
+	let total: i32 = orbs.iter().filter_map(|id| crate::experience::orb_value(&w.ctx, *id)).sum();
+	assert_eq!(total, 5, "a zombie with no equipment gives 5");
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
+	w.ticks(60);
+	assert!(w.ctx.entities.iter().all(|(_, e)| e.entity_type() != orb), "the player took the orbs");
+	let xp = crate::experience::experience(&w.ctx, w.player);
+	assert_eq!(xp.total, 5);
+	// A mob that dies with no player gives nothing.
+	let cow = w.spawn(MobKind::Cow, -6.5, 0.5);
+	w.ctx.kill(cow, DamageSource::generic());
+	w.ticks(1);
+	assert!(w.ctx.entities.iter().all(|(_, e)| e.entity_type() != orb));
+}
+
+#[test]
+fn explosions_drop_some_blocks() {
+	let mut w = World::new();
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	let result = crate::explosion::explode(&mut w.ctx, w.instance, Vec3::new(20.5, FLOOR, 20.5), 3.0, None, true);
+	assert!(!result.blocks.is_empty());
+	let items = w.items();
+	assert!(!items.is_empty() && items.len() < result.blocks.len(), "about a third drop: {} of {}", items.len(), result.blocks.len());
+	assert!(items.iter().all(|i| i == "minecraft:dirt" || i == "minecraft:cobblestone"), "{items:?}");
+	let options = crate::explosion::ExplosionOptions {
+		break_blocks: true,
+		drop_blocks: false,
+	};
+	let before = w.items().len();
+	crate::explosion::explode_with(&mut w.ctx, w.instance, Vec3::new(-20.5, FLOOR, -20.5), 3.0, None, options);
+	assert_eq!(w.items().len(), before);
+}
+
+#[test]
+fn natural_monsters_get_more_armor_in_hard_difficulty() {
+	let mut random = endstone::entity::ai::Random::new(7);
+	let armored = |difficulty: Difficulty, random: &mut endstone::entity::ai::Random| {
+		(0..1000)
+			.filter(|_| {
+				let mut e = create(MobKind::Zombie, Vec3::default());
+				equip_randomly(&mut e, MobKind::Zombie, difficulty, random);
+				e.equipment().get(EquipmentSlot::Feet).is_some()
+			})
+			.count()
+	};
+	assert_eq!(armored(Difficulty::Easy, &mut random), 0);
+	let normal = armored(Difficulty::Normal, &mut random);
+	let hard = armored(Difficulty::Hard, &mut random);
+	assert!((40..120).contains(&normal), "{normal}");
+	assert!((100..200).contains(&hard), "{hard}");
+	let mut cow = create(MobKind::Cow, Vec3::default());
+	equip_randomly(&mut cow, MobKind::Cow, Difficulty::Hard, &mut random);
+	assert!(EquipmentSlot::ALL.iter().all(|s| cow.equipment().get(*s).is_none()));
+}
+
+#[test]
+fn a_husk_gives_hunger_and_does_not_burn() {
+	let mut w = World::new();
+	assert!(!MobKind::Husk.burns_in_sun() && MobKind::Stray.burns_in_sun());
+	w.spawn(MobKind::Husk, 3.5, 0.5);
+	for _ in 0..200 {
+		w.ticks(1);
+		if crate::effects::has_effect(&w.ctx, w.player, EffectType::HUNGER) {
+			break;
+		}
+	}
+	assert!(w.health() < 20.0);
+	assert!(crate::effects::has_effect(&w.ctx, w.player, EffectType::HUNGER));
+}
+
+#[test]
+fn new_kinds_spawn_in_their_biomes() {
+	assert!(spawn_entries("minecraft:desert", MobCategory::Monster).iter().any(|e| e.0 == MobKind::Husk));
+	assert!(spawn_entries("minecraft:snowy_plains", MobCategory::Monster).iter().any(|e| e.0 == MobKind::Stray));
+	assert!(spawn_entries("minecraft:plains", MobCategory::Monster).iter().any(|e| e.0 == MobKind::ZombieVillager));
+	assert!(spawn_entries("minecraft:plains", MobCategory::Misc).is_empty());
+	assert_eq!(MobKind::from_name("minecraft:zombie_villager"), Some(MobKind::ZombieVillager));
+}

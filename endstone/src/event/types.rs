@@ -615,6 +615,70 @@ impl Event for EntityMove {
 	}
 }
 
+/// Why the target of a mob changes (see `MobTargetChange`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TargetReason {
+	/// The mob took damage from the target (`HurtByTarget`).
+	HurtBy,
+	/// A mob of the same type near the mob took damage from the target (`HurtByTarget` with
+	/// `alert_others`).
+	Alerted,
+	/// The target is the nearest one (`NearestAttackableTarget`).
+	Closest,
+	/// The target goal stopped: the target went too far, or the mob did not see it for a long
+	/// time.
+	Forgotten,
+	/// The target died, left the game, or went to another instance.
+	TargetLost,
+	/// A goal of a plugin (`Ai::set_target`).
+	Custom,
+}
+
+/// The target of a mob with AI changes. Target goals and `Ai::set_target` fire it before the
+/// change. A listener can change `target`, or cancel the event so that the mob keeps
+/// `previous`. A `TargetReason::TargetLost` change cannot be cancelled: the target is gone.
+///
+/// The mob is in its AI tick: `Entity::ai_mut` of the mob gives `None` in the listeners.
+#[derive(Debug, Clone)]
+pub struct MobTargetChange {
+	pub entity: EntityId,
+	pub instance: InstanceId,
+	/// The target before the change.
+	pub previous: Option<EntityRef>,
+	/// The new target. `None`: the mob has no target.
+	pub target: Option<EntityRef>,
+	pub reason: TargetReason,
+	cancelled: bool,
+}
+
+impl MobTargetChange {
+	pub fn new(entity: EntityId, instance: InstanceId, previous: Option<EntityRef>, target: Option<EntityRef>, reason: TargetReason) -> Self {
+		Self {
+			entity,
+			instance,
+			previous,
+			target,
+			reason,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for MobTargetChange {
+	fn player(&self) -> Option<PlayerId> {
+		self.target.and_then(player_of)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(MobTargetChange);
+
 /// A player or an entity with physics touched the ground after a fall. The core does no fall
 /// damage: a plugin uses `fall_distance` for it.
 ///

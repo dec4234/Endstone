@@ -1,8 +1,8 @@
 # Endstone extended plan
 
 See [PLAN.md](PLAN.md) for shipped features and the short backlog. Milestone numbers are kept
-for reference. Milestones 13 (physics), 14 (damage, survival, and PvP follow-ups), and 18 (player UI) have
-moved into PLAN.md.
+for reference. Milestones 13 (physics), 14 (damage, survival, and PvP follow-ups), 15 (entity AI and NPC
+follow-ups), and 18 (player UI) have moved into PLAN.md.
 
 Keep game state on the game loop and expose Rust types, typed events, IDs, and attachments to
 plugins. Put optional vanilla mechanics in `endstone-vanilla`.
@@ -12,14 +12,15 @@ can build on existing templates and UI while those milestones proceed. Use the v
 harness to establish a baseline before pursuing scale (22). World generation (16), remote
 administration (17), custom content (19), and permissions (20) can proceed independently.
 
-## Milestone 15: Entity AI and NPC follow-ups
+## Milestone 15: Entity AI and NPC follow-ups (remaining)
 
-- Add swimming, flying, and climbing navigation, including floating and door-closing goals.
-- Fire a typed event when a mob changes targets.
-- Expand biome-specific mobs, equipment, and special behaviors such as zombie door breaking,
-  villager conversion, and charged creepers. Add experience and explosion block drops.
-- Add NPC name-tag customization through teams and display entities, and verify it in the NPC testbed.
+The main work is in PLAN.md. These parts are left:
+
 - Persist mobs through milestone 25 and drive spawning light rules from world time in milestone 28.
+- Wall climbing for wide mobs: a spider (1.4 wide) does not fit next to a wall on the block grid, so only narrow climbers get wall paths.
+- Give the door-breaking ability to a random part of the zombies (vanilla), not to all of them.
+- Cure zombie villagers (weakness and a golden apple), give the witch its own goals, and add drowned and aquatic natural spawning.
+- Save player experience with the player data, and send it again after a respawn that keeps the inventory.
 
 ## Milestone 16: World generation plugin
 
