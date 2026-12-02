@@ -1,5 +1,7 @@
 use super::gear::enchantment;
 use endstone::entity::damage::{DamageSource, DamageType};
+use endstone::entity::ai::Random;
+use endstone::entity::meta::MetadataValue;
 use endstone::entity::physics::{Aabb, Physics};
 use endstone::event::{ItemUse, PlayerReleaseItem, ServerTick};
 use endstone::player::gamemode::GameMode;
@@ -19,6 +21,8 @@ enum Kind {
 	Snowball,
 	Egg,
 	Pearl,
+	SplashPotion,
+	LingeringPotion,
 }
 
 struct Flight {
@@ -27,10 +31,16 @@ struct Flight {
 	damage: f32,
 	expires: u64,
 	item: ItemStack,
+	/// A critical arrow (a bow at full power): more random damage, and the viewers see the crit
+	/// particles.
+	critical: bool,
 }
 
 #[derive(Default)]
 struct Flights(Vec<EntityId>);
+
+/// The metadata index of the item of a thrown item projectile (Slot).
+const THROWN_ITEM: u8 = 8;
 
 pub(super) fn listen(ctx: &mut GameContext) {
 	start_flights(ctx);
@@ -68,6 +78,7 @@ pub fn shoot_arrow(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity:
 		damage,
 		expires: ctx.tick.saturating_add(1200),
 		item: ItemStack::of("arrow")?,
+		critical: false,
 	});
 	ctx.resources.get_or_insert_with(Flights::default).0.push(id);
 	Some(id)
@@ -100,6 +111,8 @@ fn use_item(ctx: &mut GameContext, e: &mut ItemUse) {
 		"minecraft:snowball" => Kind::Snowball,
 		"minecraft:egg" | "minecraft:brown_egg" | "minecraft:blue_egg" => Kind::Egg,
 		"minecraft:ender_pearl" if !super::combat_tagged(ctx, e.player) => Kind::Pearl,
+		"minecraft:splash_potion" => Kind::SplashPotion,
+		"minecraft:lingering_potion" => Kind::LingeringPotion,
 		"minecraft:trident" => {
 			ctx.start_using_item(e.player, e.hand);
 			return;
@@ -131,7 +144,13 @@ fn use_item(ctx: &mut GameContext, e: &mut ItemUse) {
 		}
 		_ => return,
 	};
-	if launch(ctx, e.player, kind, e.item.copy_with_count(1), 1.5, 0.0, 0.0) {
+	// Vanilla throws a potion slower and 20 degrees higher.
+	let speed = if matches!(kind, Kind::SplashPotion | Kind::LingeringPotion) {
+		0.5
+	} else {
+		1.5
+	};
+	if launch(ctx, e.player, kind, e.item.copy_with_count(1), speed, 0.0, 0.0) {
 		consume(ctx, e.player, slot);
 	}
 }
@@ -151,31 +170,27 @@ fn release(ctx: &mut GameContext, e: &mut PlayerReleaseItem) {
 			}
 			let Some((ammo_slot, arrow)) = ammo(ctx, e.player) else { return };
 			let level = enchantment(item, 26);
-			if launch(
-				ctx,
-				e.player,
-				Kind::Arrow,
-				arrow,
-				3.0 * power,
-				2.0 + if level > 0 {
-					0.5 * (level + 1) as f32
-				} else {
-					0.0
-				},
-				0.0,
-			) && enchantment(item, 16) == 0
-			{
+			let damage = 2.0 + if level > 0 {
+				0.5 * (level + 1) as f32
+			} else {
+				0.0
+			};
+			let Some(id) = launch_entity(ctx, e.player, Kind::Arrow, arrow, 3.0 * power, damage, 0.0) else { return };
+			// Vanilla: an arrow at full power is critical.
+			if power >= 1.0 {
+				set_critical(ctx, id);
+			}
+			if enchantment(item, 16) == 0 {
 				consume(ctx, e.player, ammo_slot);
 			}
 		}
 		"minecraft:crossbow" if e.ticks_used >= (25 - 5 * enchantment(item, 30)).max(1) as u64 => {
 			load_crossbow(ctx, e.player, e.hand, item);
 		}
-		"minecraft:trident" if e.ticks_used >= 10 => {
-			if launch(ctx, e.player, Kind::Trident, item.copy_with_count(1), 2.5, 8.0, 0.0) {
+		"minecraft:trident" if e.ticks_used >= 10
+			&& launch(ctx, e.player, Kind::Trident, item.copy_with_count(1), 2.5, 8.0, 0.0) => {
 				consume(ctx, e.player, slot);
 			}
-		}
 		_ => {}
 	}
 }
@@ -200,18 +215,40 @@ fn load_crossbow(ctx: &mut GameContext, id: PlayerId, hand: Hand, item: &ItemSta
 	}
 }
 
+/// The metadata index of the flags of an arrow (Byte, 0x01: critical).
+const ARROW_FLAGS: u8 = 8;
+
+fn set_critical(ctx: &mut GameContext, id: EntityId) {
+	let Some(e) = ctx.entities.get_mut(id) else { return };
+	e.metadata_mut().set(ARROW_FLAGS, MetadataValue::Byte(0x01));
+	if let Some(flight) = e.get_mut::<Flight>() {
+		flight.critical = true;
+	}
+}
+
 fn launch(ctx: &mut GameContext, owner: PlayerId, kind: Kind, item: ItemStack, speed: f64, damage: f32, yaw_offset: f64) -> bool {
-	let Some(p) = ctx.players.get(owner) else { return false };
+	launch_entity(ctx, owner, kind, item, speed, damage, yaw_offset).is_some()
+}
+
+fn launch_entity(ctx: &mut GameContext, owner: PlayerId, kind: Kind, item: ItemStack, speed: f64, damage: f32, yaw_offset: f64) -> Option<EntityId> {
+	let p = ctx.players.get(owner)?;
 	let name = match kind {
 		Kind::Arrow => "arrow",
 		Kind::Trident => "trident",
 		Kind::Snowball => "snowball",
 		Kind::Egg => "egg",
 		Kind::Pearl => "ender_pearl",
+		Kind::SplashPotion => "splash_potion",
+		Kind::LingeringPotion => "lingering_potion",
 	};
-	let Some(ty) = EntityType::from_name(name) else { return false };
+	let ty = EntityType::from_name(name)?;
+	let pitch_offset = if matches!(kind, Kind::SplashPotion | Kind::LingeringPotion) {
+		-20.0
+	} else {
+		0.0
+	};
 	let yaw = (p.yaw as f64 + yaw_offset).to_radians();
-	let pitch = (p.pitch as f64).to_radians();
+	let pitch = (p.pitch as f64 + pitch_offset).to_radians();
 	let mut position = p.eye_position();
 	position.y -= 0.1;
 	let velocity = Vec3::new(-yaw.sin() * pitch.cos() * speed, -pitch.sin() * speed, yaw.cos() * pitch.cos() * speed);
@@ -221,16 +258,21 @@ fn launch(ctx: &mut GameContext, owner: PlayerId, kind: Kind, item: ItemStack, s
 		.with_data(p.entity_id())
 		.with_physics(Physics::for_type(ty).with_pushable(false).with_step_height(0.0));
 	entity.set_velocity(velocity);
-	let Some(id) = ctx.spawn_entity(instance, entity) else { return false };
-	ctx.entities.get_mut(id).unwrap().attach(Flight {
+	if matches!(kind, Kind::SplashPotion | Kind::LingeringPotion) {
+		// The item of a thrown item: the client shows the color of the potion.
+		entity.metadata_mut().set(THROWN_ITEM, MetadataValue::Slot(item.to_slot()));
+	}
+	let id = ctx.spawn_entity(instance, entity)?;
+	ctx.entities.get_mut(id)?.attach(Flight {
 		owner: owner.into(),
 		kind,
 		damage,
 		expires: ctx.tick.saturating_add(1200),
 		item,
+		critical: false,
 	});
-	ctx.resources.get_mut::<Flights>().unwrap().0.push(id);
-	true
+	ctx.resources.get_or_insert_with(Flights::default).0.push(id);
+	Some(id)
 }
 
 pub(super) fn targets(ctx: &GameContext, instance: InstanceId) -> impl Iterator<Item = EntityRef> + '_ {
@@ -311,7 +353,7 @@ fn block_hit(ctx: &GameContext, instance: InstanceId, from: Vec3, delta: Vec3) -
 				};
 				let offset = Vec3::new(x as f64, y as f64, z as f64);
 				for &[x0, y0, z0, x1, y1, z1] in shapes {
-					let b = Aabb::new(Vec3::new(x0 as f64, y0 as f64, z0 as f64), Vec3::new(x1 as f64, y1 as f64, z1 as f64)).offset(offset);
+					let b = Aabb::new(Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1)).offset(offset);
 					if let Some(time) = ray(from, delta, b) {
 						nearest = Some(nearest.map_or(time, |old| old.min(time)));
 					}
@@ -363,7 +405,9 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 		ctx.remove_entity(id);
 		return false;
 	}
-	let mut delta = e.velocity();
+	// Vanilla uses the speed before the gravity of this tick for the arrow damage.
+	let velocity = e.velocity();
+	let mut delta = velocity;
 	delta.y -= e.physics().map_or(0.0, |p| p.gravity);
 	let block = block_hit(ctx, instance, from, delta);
 	let target = targets(ctx, instance)
@@ -382,6 +426,7 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 	let impact = at(from, delta, (time - 1e-3).max(0.0));
 	let item = flight.item.clone();
 	let damage = flight.damage;
+	let critical = flight.critical;
 	match kind {
 		Kind::Pearl if owner.as_player().is_none_or(|owner| super::combat_tagged(ctx, owner)) => {}
 		Kind::Pearl => {
@@ -395,7 +440,12 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 		Kind::Arrow | Kind::Trident => {
 			if let Some((_, victim)) = target {
 				let (ty, amount) = if kind == Kind::Arrow {
-					(DamageType::ARROW, (damage * delta.x.hypot(delta.y).hypot(delta.z) as f32).ceil())
+					let mut amount = (damage * velocity.x.hypot(velocity.y).hypot(velocity.z) as f32).ceil();
+					// Vanilla: a critical arrow adds a random 0 to amount / 2 + 1.
+					if critical {
+						amount += Random::from_counter().below(amount as u32 / 2 + 2) as f32;
+					}
+					(DamageType::ARROW, amount)
 				} else {
 					(DamageType::TRIDENT, damage)
 				};
@@ -412,6 +462,12 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 			{
 				ctx.damage(victim, 3.0, DamageSource::indirect(DamageType::THROWN, id, Some(owner)).with_position(from));
 			}
+		}
+		Kind::SplashPotion => {
+			crate::potion::splash(ctx, instance, impact, &item, target.map(|(_, t)| t), Some(owner));
+		}
+		Kind::LingeringPotion => {
+			crate::potion::linger(ctx, instance, impact, &item, Some(owner));
 		}
 		Kind::Egg => {
 			let slot = item.to_slot();

@@ -17,6 +17,7 @@ use sandstone::protocol::packets::{GameEventPacket, LoginInfoPacket, Packet, Res
 use sandstone::protocol::serialization::serializer_error::SerializingErr;
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::game_types::Position;
+use sandstone::protocol_types::datatypes::internal_types::Identifier;
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 
 /// Make the player, add it to `ctx.players` and send all join packets.
@@ -47,6 +48,7 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result<(), SerializingErr> {
 	let config = &ctx.config;
 	let dimension_names = ctx.instances.dimension_keys().into_iter().map(|k| k.identifier()).collect::<Result<Vec<_>, _>>()?;
+	let death = death_location(player)?;
 	player.connection.send(LoginInfoPacket::new(
 		player.entity_id(),
 		false,
@@ -64,9 +66,9 @@ fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result
 		GameMode::previous_to_protocol(player.previous_game_mode),
 		false,
 		instance.flat,
-		false,
-		None,
-		None,
+		death.is_some(),
+		death.as_ref().map(|d| d.0.clone()),
+		death.map(|d| d.1),
 		VarInt(0),
 		VarInt(instance.dimension_type.sea_level),
 		ctx.login.authenticator().is_some_and(|a| a.enforces_secure_chat()),
@@ -75,9 +77,17 @@ fn send_login(ctx: &GameContext, player: &Player, instance: &Instance) -> Result
 	Ok(())
 }
 
+/// The last death location of a player for Login and Respawn (the recovery compass).
+fn death_location(player: &Player) -> Result<Option<(Identifier, Position)>, SerializingErr> {
+	let Some(death) = player.last_death_location() else { return Ok(None) };
+	let p = death.position;
+	Ok(Some((death.dimension.identifier()?, Position::new(p.x as i64, p.y as i64, p.z as i64))))
+}
+
 /// `keep_metadata`: the client keeps the metadata of the old player. A respawn after a death
 /// does not keep it (like vanilla), so the client does not copy the health of 0.
 fn send_respawn(player: &Player, instance: &Instance, keep_metadata: bool) -> Result<(), SerializingErr> {
+	let death = death_location(player)?;
 	player.connection.send(RespawnPacket::new(
 		VarInt(instance.dimension_type.registry_id()),
 		instance.dimension_key.identifier()?,
@@ -86,9 +96,9 @@ fn send_respawn(player: &Player, instance: &Instance, keep_metadata: bool) -> Re
 		GameMode::previous_to_protocol(player.previous_game_mode),
 		false,
 		instance.flat,
-		false,
-		None,
-		None,
+		death.is_some(),
+		death.as_ref().map(|d| d.0.clone()),
+		death.map(|d| d.1),
 		VarInt(0),
 		VarInt(instance.dimension_type.sea_level),
 		// The player is the same entity, so the client keeps the attributes (the max health).
@@ -131,6 +141,8 @@ fn send_view(config: &ServerConfig, player: &mut Player, instance: &mut Instance
 /// `instance` already. See `send_respawn` for `keep_metadata`.
 fn respawn(config: &ServerConfig, player: &mut Player, instance: &mut Instance, position: Vec3, yaw: f32, pitch: f32, keep_metadata: bool) -> Result<(), SerializingErr> {
 	send_respawn(player, instance, keep_metadata)?;
+	// The client makes a new level with no rain.
+	player.client_weather = (false, 0.0, 0.0);
 	if !keep_metadata && let Some(metadata) = player.tracked.metadata.full() {
 		// The client made the player with the default metadata, so send all values again.
 		player.connection.send(Packet::SetEntityMetadata(SetEntityMetadataPacket::new(VarInt(player.entity_id()), metadata)));

@@ -859,6 +859,7 @@ mod tests {
 			game_mode: GameMode::Creative,
 			previous_game_mode: None,
 			permission_level: 0,
+			last_death: None,
 		};
 		let id = join::place_new_player(ctx, ConnectionHandle::new(ConnectionId(n), tx), profile, spawn).unwrap();
 		(id, rx)

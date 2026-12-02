@@ -72,6 +72,7 @@ pub fn add_player(ctx: &mut GameContext, name: &str, instance: InstanceId, posit
 		game_mode,
 		previous_game_mode: None,
 		permission_level: 0,
+		last_death: None,
 	};
 	let player = join::place_new_player(ctx, ConnectionHandle::new(ConnectionId(n), tx), profile, spawn).expect("the login packets serialize");
 	(

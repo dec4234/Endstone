@@ -15,21 +15,27 @@
 //! - jump boost and slow falling (less fall damage, see `survival::fall`), water breathing (no
 //!   drowning).
 //!
-//! The other effects (speed, haste, night vision...) show their icon, and the client applies
-//! the visual part (night vision, blindness, darkness, nausea). The movement and mining effects
-//! need attribute modifiers: they are not done yet. The viewers of a player or an entity do not
-//! see the effect particles yet.
+//! The viewers see the effect particles (in the colors of the effects), an invisible target
+//! (invisibility) and the outline of a glowing target (glowing). Speed and slowness change the
+//! movement speed attribute of a player (see `attributes`) and the walk speed of a mob. Haste and
+//! mining fatigue change the attack speed. The client of a player applies jump boost, slow
+//! falling, levitation and the visual effects (night vision, blindness, darkness, nausea) itself.
+//! Levitation and slow falling also move mobs with physics.
 //!
 //! ```ignore
 //! effects::add_effect(ctx, player, Effect::new(EffectType::REGENERATION, 200, 1));
 //! if effects::has_effect(ctx, player, EffectType::POISON) { ... }
 //! ```
 
+use crate::attributes::{self, Operation};
+use endstone::entity::attribute;
 use endstone::entity::damage::DamageType;
+use endstone::entity::meta::{EntityFlag, MetadataValue, index};
 use endstone::event::EntityDamage;
+use endstone::sandstone::protocol::game::effects::particle::Particle;
 use endstone::sandstone::protocol::packets::{EntityEffectPacket, Packet, RemoveEntityEffectPacket};
 use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
-use endstone::{Attachments, Cancellable, EntityRef, EntityType, GameContext, InstanceId};
+use endstone::{Attachments, Cancellable, EntityRef, EntityType, GameContext, InstanceId, Vec3};
 use std::fmt::{Debug, Formatter};
 
 /// An entry of the built-in `minecraft:mob_effect` registry. The value is the protocol ID.
@@ -78,6 +84,14 @@ const NAMES: &[&str] = &[
 	"oozing",
 	"infested",
 	"breath_of_the_nautilus",
+];
+
+/// The particle colors of the vanilla effects (RGB), in protocol ID order.
+const COLORS: [u32; 40] = [
+	0x33EBFF, 0x8BAFE0, 0xD9C043, 0x4A4217, 0xFFC700, 0xF82423, 0xA9656A, 0xFDFF84, 0x551D4A, 0xCD5CAB, 0x9146F0, 0xFF9900, 0x98DAC0, 0xF6F6F6, 0x1F1F23, 0xC2FF66,
+	0x587653, 0x484D48, 0x87A363, 0x736156, 0xF87D23, 0x2552A5, 0xF82423, 0x94A061, 0xCEFFFF, 0x59C106, 0xC0A44D, 0xF3CFB9, 0x1DC2D1, 0x88A3BE, 0x0B6138, 0x44FF44,
+	// The color of breath of the nautilus is not from the vanilla data.
+	0x292721, 0x16A6A6, 0xDE4058, 0xBDC9FF, 0x78695A, 0x99FFA3, 0x8C9B8C, 0x2F7FBF,
 ];
 
 impl EffectType {
@@ -145,6 +159,11 @@ impl EffectType {
 	/// The name with the namespace, for example `"minecraft:speed"`.
 	pub fn name(self) -> String {
 		format!("minecraft:{}", NAMES[self.0 as usize])
+	}
+
+	/// The particle color (RGB).
+	pub fn color(self) -> u32 {
+		COLORS[self.0 as usize]
 	}
 
 	/// True for the effects that act one time and are not kept (instant health, instant damage).
@@ -257,6 +276,10 @@ pub struct ActiveEffects {
 	/// The instance of the player when the client last got the effects. A transfer to another
 	/// instance (a Respawn) removes the effects on the client, so they are sent again.
 	client_instance: Option<InstanceId>,
+	/// The walk speed of a mob with no speed and slowness.
+	mob_speed: Option<f64>,
+	/// The gravity of a mob with no levitation and slow falling.
+	mob_gravity: Option<f64>,
 }
 
 impl ActiveEffects {
@@ -410,6 +433,17 @@ pub(crate) fn forget_effects(ctx: &mut GameContext, target: EntityRef) {
 	{
 		health.set_max(health.max() - effects.health_boost);
 	}
+	for kind in effects.iter().map(|e| e.kind).collect::<Vec<_>>() {
+		update_modifiers(ctx, target, kind, None);
+	}
+	restore_mob(ctx, target, &effects);
+	set_visuals(ctx, target, &[]);
+	if effects.get(EffectType::INVISIBILITY).is_some() {
+		set_flag(ctx, target, EntityFlag::INVISIBLE, false);
+	}
+	if effects.get(EffectType::GLOWING).is_some() {
+		set_flag(ctx, target, EntityFlag::GLOWING, false);
+	}
 }
 
 fn apply_instant(ctx: &mut GameContext, target: EntityRef, kind: EffectType, amplifier: u8) {
@@ -423,8 +457,24 @@ fn apply_instant(ctx: &mut GameContext, target: EntityRef, kind: EffectType, amp
 	}
 }
 
-/// The vanilla side effects of a change of an effect: absorption and health boost.
+/// The vanilla side effects of a change of an effect: the particles and the flags that the
+/// viewers see, the attribute modifiers, absorption and health boost.
 fn on_change(ctx: &mut GameContext, target: EntityRef, kind: EffectType, amplifier: Option<u8>) {
+	let all = effects(ctx, target);
+	set_visuals(ctx, target, &all);
+	if kind == EffectType::INVISIBILITY {
+		set_flag(ctx, target, EntityFlag::INVISIBLE, amplifier.is_some());
+	}
+	if kind == EffectType::GLOWING {
+		set_flag(ctx, target, EntityFlag::GLOWING, amplifier.is_some());
+	}
+	update_modifiers(ctx, target, kind, amplifier);
+	if matches!(kind, EffectType::SPEED | EffectType::SLOWNESS) {
+		update_mob_speed(ctx, target);
+	}
+	if amplifier.is_none() && matches!(kind, EffectType::LEVITATION | EffectType::SLOW_FALLING) {
+		move_mob(ctx, target);
+	}
 	let level = amplifier.map_or(0.0, |a| a as f32 + 1.0);
 	if kind == EffectType::ABSORPTION
 		&& let Some(health) = ctx.health_mut(target)
@@ -448,6 +498,132 @@ fn on_change(ctx: &mut GameContext, target: EntityRef, kind: EffectType, amplifi
 		if let Some(effects) = attachments_mut(ctx, target).and_then(|a| a.get_mut::<ActiveEffects>()) {
 			effects.health_boost = new;
 		}
+	}
+}
+
+fn metadata_mut(ctx: &mut GameContext, target: EntityRef) -> Option<&mut endstone::entity::meta::Metadata> {
+	match target {
+		EntityRef::Player(id) => ctx.players.get_mut(id).map(|p| p.metadata_mut()),
+		EntityRef::Entity(id) => ctx.entities.get_mut(id).map(|e| e.metadata_mut()),
+	}
+}
+
+fn set_flag(ctx: &mut GameContext, target: EntityRef, flag: EntityFlag, on: bool) {
+	if let Some(m) = metadata_mut(ctx, target)
+		&& m.has_flag(flag) != on
+	{
+		m.set_flag(flag, on);
+	}
+}
+
+/// The particle of one effect: `entity_effect` in the color of the effect, more transparent if
+/// the effect is ambient (vanilla alpha 0.15).
+pub fn particle(effect: &Effect) -> Particle {
+	let alpha: u32 = if effect.ambient {
+		38
+	} else {
+		255
+	};
+	Particle::EntityEffect(((alpha << 24) | effect.kind.color()) as i32)
+}
+
+/// The vanilla effect particles for the viewers: one colored particle for each effect with
+/// particles, and the ambient flag if all of them are ambient (from a beacon or a conduit).
+fn set_visuals(ctx: &mut GameContext, target: EntityRef, effects: &[Effect]) {
+	let visible: Vec<&Effect> = effects.iter().filter(|e| e.show_particles).collect();
+	let particles: Vec<Particle> = visible.iter().map(|e| particle(e)).collect();
+	let ambient = !visible.is_empty() && visible.iter().all(|e| e.ambient);
+	let Some(m) = metadata_mut(ctx, target) else { return };
+	if particles.is_empty() && m.get(index::EFFECT_PARTICLES).is_none() {
+		return;
+	}
+	m.set(index::EFFECT_PARTICLES, MetadataValue::Particles(particles.into()));
+	m.set(index::EFFECT_AMBIENT, MetadataValue::Boolean(ambient));
+}
+
+/// The vanilla attribute modifier of an effect: the attribute and the amount for each level
+/// (all are `AddMultipliedTotal`). Only the modifiers that the client needs: the movement
+/// speed and the attack speed.
+fn modifier(kind: EffectType) -> Option<(i32, f64)> {
+	Some(match kind {
+		EffectType::SPEED => (attribute::MOVEMENT_SPEED, 0.2),
+		EffectType::SLOWNESS => (attribute::MOVEMENT_SPEED, -0.15),
+		EffectType::HASTE => (attribute::ATTACK_SPEED, 0.1),
+		EffectType::MINING_FATIGUE => (attribute::ATTACK_SPEED, -0.1),
+		_ => return None,
+	})
+}
+
+fn modifier_id(kind: EffectType) -> String {
+	format!("minecraft:effect.{}", NAMES[kind.0 as usize])
+}
+
+fn update_modifiers(ctx: &mut GameContext, target: EntityRef, kind: EffectType, amplifier: Option<u8>) {
+	let (EntityRef::Player(player), Some((id, amount))) = (target, modifier(kind)) else { return };
+	match amplifier {
+		Some(a) => attributes::set_modifier(ctx, player, id, &modifier_id(kind), amount * (a as f64 + 1.0), Operation::AddMultipliedTotal),
+		None => {
+			attributes::remove_modifier(ctx, player, id, &modifier_id(kind));
+		}
+	}
+}
+
+/// Speed and slowness change the walk speed of a mob (the vanilla movement speed modifiers).
+fn update_mob_speed(ctx: &mut GameContext, target: EntityRef) {
+	let EntityRef::Entity(id) = target else { return };
+	let level = |kind| amplifier(ctx, target, kind).map_or(0.0, |a| a as f64 + 1.0);
+	let factor = (1.0 + 0.2 * level(EffectType::SPEED)) * (1.0 - 0.15 * level(EffectType::SLOWNESS)).max(0.0);
+	let Some(entity) = ctx.entities.get_mut(id) else { return };
+	let saved = entity.get::<ActiveEffects>().and_then(|e| e.mob_speed);
+	let Some(ai) = entity.ai_mut() else { return };
+	let base = saved.unwrap_or(ai.mob.movement_speed);
+	ai.mob.movement_speed = base * factor;
+	let changed = factor != 1.0;
+	if let Some(effects) = entity.get_mut::<ActiveEffects>() {
+		effects.mob_speed = changed.then_some(base);
+	}
+}
+
+/// Put back the walk speed and the gravity of a mob that lost all effects.
+fn restore_mob(ctx: &mut GameContext, target: EntityRef, effects: &ActiveEffects) {
+	let EntityRef::Entity(id) = target else { return };
+	let Some(entity) = ctx.entities.get_mut(id) else { return };
+	if let Some(speed) = effects.mob_speed
+		&& let Some(ai) = entity.ai_mut()
+	{
+		ai.mob.movement_speed = speed;
+	}
+	if let Some(gravity) = effects.mob_gravity
+		&& let Some(physics) = entity.physics_mut()
+	{
+		physics.gravity = gravity;
+	}
+}
+
+/// Levitation and slow falling move a mob with physics (the client moves a player).
+fn move_mob(ctx: &mut GameContext, target: EntityRef) {
+	let EntityRef::Entity(id) = target else { return };
+	let levitation = amplifier(ctx, target, EffectType::LEVITATION);
+	let slow_falling = has_effect(ctx, target, EffectType::SLOW_FALLING);
+	let Some(entity) = ctx.entities.get_mut(id) else { return };
+	let Some(saved) = entity.get::<ActiveEffects>().map(|e| e.mob_gravity) else { return };
+	let Some(base) = saved.or_else(|| entity.physics().map(|p| p.gravity)) else { return };
+	let velocity = entity.velocity();
+	let gravity = if let Some(a) = levitation {
+		// Vanilla: the vertical speed moves 20% of the way to 0.05 for each level.
+		let target_speed = 0.05 * (a as f64 + 1.0);
+		entity.set_velocity(Vec3::new(velocity.x, velocity.y + (target_speed - velocity.y) * 0.2, velocity.z));
+		0.0
+	} else if slow_falling && velocity.y <= 0.0 {
+		base.min(0.01)
+	} else {
+		base
+	};
+	if let Some(physics) = entity.physics_mut() {
+		physics.gravity = gravity;
+	}
+	if let Some(effects) = entity.get_mut::<ActiveEffects>() {
+		effects.mob_gravity = (gravity != base).then_some(base);
 	}
 }
 
@@ -537,6 +713,7 @@ fn tick_target(ctx: &mut GameContext, target: EntityRef) {
 	for kind in ended {
 		remove_effect(ctx, target, kind);
 	}
+	move_mob(ctx, target);
 }
 
 /// After a Respawn to a new dimension, the client has no effects: send them again.

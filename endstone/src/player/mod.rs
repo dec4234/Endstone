@@ -8,6 +8,8 @@ use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::damage::{CHANGED_HEALTH, Health};
 use crate::entity::meta::{EntityFlag, MetadataValue, Pose, index};
 use crate::entity::{Animation, EntityId, EntityRef, Equipment, PLAYER_VIEW_DISTANCE, SentState, Tracked};
+use crate::instance::block::BlockPos;
+use crate::instance::dimension::DimensionKey;
 use crate::instance::view::ChunkTracker;
 use crate::instance::{ChunkView, InstanceId};
 use crate::inventory::sync::WindowSync;
@@ -30,7 +32,7 @@ use sandstone::protocol::packets::{
 };
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -125,6 +127,15 @@ pub struct Player {
 	/// The instant respawn value that the client has (Login sends false). The sync pass sends
 	/// the value of the instance when it is different.
 	pub(crate) client_immediate_respawn: bool,
+	/// The weather that the client has: raining, the rain level and the thunder level. Login and
+	/// Respawn make a new level with no rain. The sync pass sends the weather of the instance.
+	pub(crate) client_weather: (bool, f32, f32),
+	/// The place of the last death. See `last_death_location`.
+	pub(crate) last_death: Option<DeathLocation>,
+	/// The last accepted movements, oldest first. See `movement_samples`.
+	pub(crate) movement_samples: VecDeque<MovementSample>,
+	/// The server moved the player after the last sample: the next sample has `teleport` set.
+	moved_by_server: bool,
 
 	/// The chunks that the client has and the chunks that wait to be sent.
 	pub(crate) chunks: ChunkTracker,
@@ -206,6 +217,10 @@ impl Player {
 			saturation: 5.0,
 			permission_level: spawn.permission_level.min(4),
 			client_immediate_respawn: false,
+			client_weather: (false, 0.0, 0.0),
+			last_death: spawn.last_death.clone(),
+			movement_samples: VecDeque::with_capacity(MOVEMENT_SAMPLES),
+			moved_by_server: true,
 			chunks: ChunkTracker::new(),
 			inventory: PlayerInventory::new(),
 			menu: None,
@@ -488,6 +503,7 @@ impl Player {
 		self.pitch = pitch;
 		self.fall_distance = 0.0;
 		self.pending_teleport = Some(id);
+		self.moved_by_server = true;
 		self.connection.send(Packet::SyncPlayerPosition(SyncPlayerPositionPacket::new(
 			VarInt(id),
 			position.x,
@@ -519,6 +535,42 @@ impl Player {
 		if distance.is_finite() {
 			self.fall_distance = distance.max(0.0);
 		}
+	}
+
+	/// Where the player last died, if the player died. The server sets it at each death. The
+	/// client gets it in Login and Respawn (the recovery compass), and the player store saves
+	/// it.
+	pub fn last_death_location(&self) -> Option<&DeathLocation> {
+		self.last_death.as_ref()
+	}
+
+	/// Change the last death location. The client gets the change at the next Respawn (a
+	/// respawn or a move to another dimension type).
+	pub fn set_last_death_location(&mut self, location: Option<DeathLocation>) {
+		self.last_death = location;
+	}
+
+	/// The last movements that the server accepted (at most `MOVEMENT_SAMPLES`), oldest first.
+	/// Validation plugins can use them to check the speed, the flight and the ground state.
+	/// The first sample after a teleport has `teleport` set.
+	pub fn movement_samples(&self) -> impl DoubleEndedIterator<Item = &MovementSample> + ExactSizeIterator {
+		self.movement_samples.iter()
+	}
+
+	/// Add a sample of the current location.
+	pub(crate) fn add_movement_sample(&mut self, tick: u64) {
+		let sample = MovementSample {
+			tick,
+			position: self.position,
+			yaw: self.yaw,
+			pitch: self.pitch,
+			on_ground: self.on_ground,
+			teleport: std::mem::take(&mut self.moved_by_server),
+		};
+		if self.movement_samples.len() >= MOVEMENT_SAMPLES {
+			self.movement_samples.pop_front();
+		}
+		self.movement_samples.push_back(sample);
 	}
 
 	/// True if the client says that the player flies.
@@ -746,6 +798,35 @@ pub struct PlayerSpawn {
 	pub game_mode: GameMode,
 	pub previous_game_mode: Option<GameMode>,
 	pub permission_level: u8,
+	/// The place of the last death (from the saved data). The client gets it in Login.
+	pub last_death: Option<DeathLocation>,
+}
+
+/// Where a player died: the dimension key of the instance and the block. The client gets it in
+/// Login and Respawn, and a recovery compass points to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeathLocation {
+	pub dimension: DimensionKey,
+	pub position: BlockPos,
+}
+
+/// The number of movement samples that a player keeps (`Player::movement_samples`): 2 seconds at
+/// 20 TPS.
+pub const MOVEMENT_SAMPLES: usize = 40;
+
+/// One accepted movement of a player, for validation plugins (speed, flight and reach checks).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovementSample {
+	/// The server tick of the movement packet.
+	pub tick: u64,
+	/// The position of the feet after the movement.
+	pub position: Vec3,
+	pub yaw: f32,
+	pub pitch: f32,
+	pub on_ground: bool,
+	/// The server moved the player (a teleport, or a listener changed the movement). The
+	/// distance from the sample before is not a movement of the client.
+	pub teleport: bool,
 }
 
 /// All online players.

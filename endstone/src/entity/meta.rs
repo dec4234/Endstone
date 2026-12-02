@@ -35,6 +35,14 @@ pub mod index {
 	pub const LIVING_FLAGS: u8 = 8;
 	/// Living entity, Float: health.
 	pub const HEALTH: u8 = 9;
+	/// Living entity, Particles: the particles of the status effects.
+	pub const EFFECT_PARTICLES: u8 = 10;
+	/// Living entity, Boolean: all visible effects are ambient (fewer particles).
+	pub const EFFECT_AMBIENT: u8 = 11;
+	/// Living entity, VarInt: the arrows in the entity.
+	pub const ARROWS: u8 = 12;
+	/// Living entity, Optional Position: the bed of a sleeping entity.
+	pub const SLEEPING_POSITION: u8 = 14;
 	/// Avatar (players and mannequins), Byte: the displayed skin parts.
 	pub const SKIN_PARTS: u8 = 16;
 	/// Player, Float: the absorption (the yellow hearts).

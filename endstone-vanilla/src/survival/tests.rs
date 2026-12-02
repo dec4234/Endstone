@@ -20,17 +20,17 @@ use endstone::testing::{self, TestClient};
 use endstone::{BlockPos, ChunkPos, Entity, EntityType, Instance, InstanceId, ItemStack, PlayerId, Vec3};
 
 /// The top of the stone floor (4 layers from y -64).
-const FLOOR: f64 = -60.0;
+pub(super) const FLOOR: f64 = -60.0;
 
-struct World {
-	ctx: GameContext,
-	instance: InstanceId,
-	player: PlayerId,
-	client: TestClient,
+pub(super) struct World {
+	pub(super) ctx: GameContext,
+	pub(super) instance: InstanceId,
+	pub(super) player: PlayerId,
+	pub(super) client: TestClient,
 }
 
 impl World {
-	fn new(rules: SurvivalPlugin) -> Self {
+	pub(super) fn new(rules: SurvivalPlugin) -> Self {
 		let mut ctx = testing::context();
 		let ty = DimensionType::OVERWORLD;
 		let mut instance = Instance::new(ty, FlatGenerator::new(&ty, &[FlatLayer::new(STONE, 4)], "minecraft:plains"));
@@ -55,33 +55,33 @@ impl World {
 		world
 	}
 
-	fn ticks(&mut self, n: u32) {
+	pub(super) fn ticks(&mut self, n: u32) {
 		for _ in 0..n {
 			testing::tick(&mut self.ctx);
 		}
 	}
 
-	fn set_block(&mut self, pos: BlockPos, name: &str) {
+	pub(super) fn set_block(&mut self, pos: BlockPos, name: &str) {
 		let state = endstone::instance::block::default_state(name).unwrap();
 		assert!(self.ctx.instances.get_mut(self.instance).unwrap().set_block(pos, state));
 	}
 
-	fn health(&self) -> f32 {
+	pub(super) fn health(&self) -> f32 {
 		self.ctx.players.get(self.player).unwrap().health().current()
 	}
 
-	fn player_mut(&mut self) -> &mut endstone::Player {
+	pub(super) fn player_mut(&mut self) -> &mut endstone::Player {
 		self.ctx.players.get_mut(self.player).unwrap()
 	}
 
-	fn move_to(&mut self, y: f64, on_ground: bool) {
+	pub(super) fn move_to(&mut self, y: f64, on_ground: bool) {
 		let packet = Packet::SetPlayerPosition(SetPlayerPositionPacket::new(0.5, y, 0.5, PlayerPositionFlags::new(on_ground, false)));
 		testing::receive(&mut self.ctx, self.player, packet);
 	}
 
 	/// Fall from `height` blocks above the floor like a vanilla client: the velocity goes down
 	/// by 0.08 and then times 0.98 each tick, with one movement packet each tick.
-	fn fall(&mut self, height: f64) {
+	pub(super) fn fall(&mut self, height: f64) {
 		self.player_mut().teleport(Vec3::new(0.5, FLOOR + height, 0.5), 0.0, 0.0);
 		testing::confirm_teleport(&mut self.ctx, self.player);
 		let (mut y, mut velocity) = (FLOOR + height, 0.0);
@@ -96,17 +96,17 @@ impl World {
 		}
 	}
 
-	fn hold(&mut self, item: &str, count: i32) {
+	pub(super) fn hold(&mut self, item: &str, count: i32) {
 		let stack = ItemStack::of(item).unwrap().with_count(count);
 		let slot = self.player_mut().hand_slot(endstone::Hand::Main);
 		self.player_mut().inventory_mut().set(slot, stack);
 	}
 
-	fn held(&self) -> Option<ItemStack> {
+	pub(super) fn held(&self) -> Option<ItemStack> {
 		self.ctx.players.get(self.player).unwrap().item_in_hand(endstone::Hand::Main).cloned()
 	}
 
-	fn use_item(&mut self) {
+	pub(super) fn use_item(&mut self) {
 		testing::receive(&mut self.ctx, self.player, Packet::UseItem(UseItemPacket::new(UseItemHand::MainHand, VarInt(1), 0.0, 0.0)));
 	}
 }

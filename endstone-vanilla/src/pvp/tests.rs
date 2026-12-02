@@ -120,3 +120,80 @@ fn snowballs_and_eggs_show_an_impact_without_hurting_or_moving_a_golem() {
 		);
 	}
 }
+
+#[test]
+fn a_splash_potion_is_weaker_far_from_the_impact() {
+	let (mut ctx, instance, attacker, victim) = duel(CombatStyle::Modern);
+	let harming = crate::potion::potion_item("splash_potion", "harming").unwrap();
+	// The victim is at z 0.5 (the middle of its box is 0.9 up), the attacker 2 blocks away.
+	crate::potion::splash(&mut ctx, instance, Vec3::new(0.5, -59.1, 0.5), &harming, Some(victim.into()), Some(attacker.into()));
+	assert_eq!(ctx.health(victim).unwrap().current(), 14.0, "a direct hit: 6 damage");
+	let far = ctx.health(attacker).unwrap().current();
+	assert!(far > 14.0 && far < 20.0, "less damage 2 blocks away: {far}");
+	assert_eq!(kill_credit(&ctx, victim), Some(attacker.into()));
+
+	let regeneration = crate::potion::potion_item("splash_potion", "regeneration").unwrap();
+	crate::potion::splash(&mut ctx, instance, Vec3::new(0.5, -59.1, 0.5), &regeneration, Some(victim.into()), None);
+	assert_eq!(effects::effect(&ctx, victim, EffectType::REGENERATION).unwrap().duration, 900);
+}
+
+#[test]
+fn a_thrown_lingering_potion_makes_an_effect_cloud() {
+	let (mut ctx, instance, attacker, victim) = duel(CombatStyle::Modern);
+	let (far, _) = testing::add_player(&mut ctx, "Far", instance, Vec3::new(0.5, -60.0, 7.5), GameMode::Survival);
+	let item = crate::potion::potion_item("lingering_potion", "poison").unwrap();
+	ctx.players.get_mut(attacker).unwrap().pitch = 90.0;
+	ctx.players.get_mut(attacker).unwrap().inventory_mut().set(36, item);
+	testing::receive(&mut ctx, attacker, Packet::UseItem(UseItemPacket::new(UseItemHand::MainHand, VarInt(1), 0.0, 90.0)));
+	for _ in 0..40 {
+		testing::tick(&mut ctx);
+	}
+	let cloud = ctx.entities.in_instance(instance).find(|(_, e)| e.entity_type().name() == "minecraft:area_effect_cloud").map(|(id, _)| id);
+	assert!(cloud.is_some(), "a cloud");
+	// The cloud is under the attacker: the attacker gets a quarter of the poison (900 / 4).
+	let poison = effects::effect(&ctx, attacker, EffectType::POISON).expect("poison from the cloud");
+	assert!(poison.duration > 200 && poison.duration <= 225, "{}", poison.duration);
+	// Vanilla: the radius is 3, so the victim 2 blocks away also gets poison, but not a player
+	// 5 blocks away.
+	assert!(effects::has_effect(&ctx, victim, EffectType::POISON), "the victim is 2 blocks away");
+	assert!(!effects::has_effect(&ctx, far, EffectType::POISON), "a player 5 blocks away");
+	assert!(ctx.players.get(attacker).unwrap().inventory().get(36).is_none());
+}
+
+#[test]
+fn combat_checks_cancel_far_and_fast_attacks() {
+	let (mut ctx, _, attacker, victim) = duel(CombatStyle::Legacy);
+	checks::CombatChecksPlugin {
+		max_reach: Some(3.0),
+		rewind_ticks: 0,
+		max_attacks_per_second: Some(3),
+	}
+	.on_enable(&mut ctx);
+	let failed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+	let log = failed.clone();
+	ctx.events.on(move |_, e: &mut checks::CombatCheckFailed| log.lock().unwrap().push(e.check));
+	testing::tick(&mut ctx);
+	let victim_id = ctx.players.get(victim).unwrap().entity_id();
+	let attack = |ctx: &mut GameContext| testing::receive(ctx, attacker, Packet::Attack(endstone::sandstone::protocol::packets::AttackPacket::new(VarInt(victim_id))));
+
+	// 2 blocks: inside the reach.
+	assert!((checks::reach_distance(&ctx, attacker, victim.into()).unwrap() - 1.7).abs() < 1e-6);
+	attack(&mut ctx);
+	assert!(ctx.health(victim).unwrap().current() < 20.0);
+	assert!(failed.lock().unwrap().is_empty());
+
+	// 5 blocks away: the reach check fails, but the vanilla rule (6) allows it.
+	ctx.players.get_mut(victim).unwrap().position = Vec3::new(0.5, -60.0, -2.5);
+	assert!(checks::within_vanilla_reach(&ctx, attacker, victim.into()));
+	let health = ctx.health(victim).unwrap().current();
+	attack(&mut ctx);
+	assert_eq!(ctx.health(victim).unwrap().current(), health, "the attack was cancelled");
+	assert!(matches!(failed.lock().unwrap()[0], checks::CombatCheck::Reach { .. }));
+
+	// More than 3 attacks in one second.
+	ctx.players.get_mut(victim).unwrap().position = Vec3::new(0.5, -60.0, 0.5);
+	attack(&mut ctx);
+	attack(&mut ctx);
+	assert!(matches!(failed.lock().unwrap().last(), Some(checks::CombatCheck::AttackRate { per_second: 4, max: 3 })));
+	assert_eq!(checks::attacks_per_second(&ctx, attacker), 4);
+}

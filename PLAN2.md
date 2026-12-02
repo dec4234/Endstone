@@ -1,7 +1,8 @@
 # Endstone extended plan
 
 See [PLAN.md](PLAN.md) for shipped features and the short backlog. Milestone numbers are kept
-for reference. Milestones 13 (physics) and 18 (player UI) have moved into PLAN.md.
+for reference. Milestones 13 (physics), 14 (damage, survival, and PvP follow-ups), and 18 (player UI) have
+moved into PLAN.md.
 
 Keep game state on the game loop and expose Rust types, typed events, IDs, and attachments to
 plugins. Put optional vanilla mechanics in `endstone-vanilla`.
@@ -10,15 +11,6 @@ Start with repeatable verification (24) and persistent worlds (25). The minigame
 can build on existing templates and UI while those milestones proceed. Use the verification
 harness to establish a baseline before pursuing scale (22). World generation (16), remote
 administration (17), custom content (19), and permissions (20) can proceed independently.
-
-## Milestone 14: Damage, survival, and PvP follow-ups
-
-- Finish status-effect behavior for viewers and movement, and add potions, chorus fruit,
-  Respiration, Frost Walker, rain, and powder snow interactions.
-- Add bed and respawn-anchor spawn points, and send the last death location for recovery compasses.
-- Verify modern and legacy melee, shields, projectiles, and death in a repeatable two-client duel.
-  Compare damage, knockback, critical hits, and cooldowns with the supported vanilla client.
-- Add optional reach and attack-rate helpers and expose movement samples for validation plugins.
 
 ## Milestone 15: Entity AI and NPC follow-ups
 

@@ -406,6 +406,12 @@ impl GameContext {
 			player.pitch = to.pitch;
 			self.update_player_physics(id, to.position.y - from.position.y, on_ground);
 		}
+		let tick = self.tick;
+		if let Some(player) = self.players.get_mut(id)
+			&& player.pending_teleport.is_none()
+		{
+			player.add_movement_sample(tick);
+		}
 	}
 }
 
@@ -580,6 +586,7 @@ impl Game {
 			game_mode: pre_join.game_mode,
 			previous_game_mode: pre_join.previous_game_mode,
 			permission_level: pre_join.permission_level,
+			last_death: pre_join.saved.as_ref().and_then(|s| s.last_death.clone()),
 		};
 
 		let saved = pre_join.saved;
@@ -676,6 +683,7 @@ impl GameContext {
 		ctx.tick_deaths();
 		ctx.apply_commands();
 		ctx.sync_respawn_screens();
+		ctx.sync_weather();
 		ctx.sync_commands();
 		ctx.sync_blocks();
 		ctx.send_chunks();
@@ -739,6 +747,7 @@ pub(crate) mod tests {
 			game_mode: GameMode::Creative,
 			previous_game_mode: None,
 			permission_level: 0,
+			last_death: None,
 		};
 		let player = join::place_new_player(&mut ctx, handle, profile, spawn).unwrap();
 		(ctx, player, [a, b, end], rx)
@@ -857,6 +866,49 @@ pub(crate) mod tests {
 		walk(&mut ctx, player, 3.0, 4.0);
 		assert_eq!(ctx.players.get(player).unwrap().position, Vec3::new(3.0, -60.0, 4.0));
 		assert!(packets(&mut rx).is_empty());
+	}
+
+	#[test]
+	fn movement_samples_keep_the_last_accepted_moves() {
+		use crate::player::MOVEMENT_SAMPLES;
+		let (mut ctx, player, _, mut rx) = setup(1);
+		ready(&mut ctx, player, &mut rx);
+		let samples = |ctx: &GameContext| ctx.players.get(player).unwrap().movement_samples().copied().collect::<Vec<_>>();
+		assert!(samples(&ctx).is_empty());
+
+		// The first move after the join teleport has `teleport` set, but it is now too old.
+		for i in 0..MOVEMENT_SAMPLES + 10 {
+			ctx.tick = i as u64;
+			walk(&mut ctx, player, 0.5 + 0.1 * i as f64, 0.5);
+		}
+		let all = samples(&ctx);
+		assert_eq!(all.len(), MOVEMENT_SAMPLES);
+		assert_eq!(all[0].tick, 10, "the oldest samples are gone");
+		assert!(all.windows(2).all(|w| w[0].tick < w[1].tick), "oldest first");
+		let last = all.last().unwrap();
+		assert_eq!(last.tick, (MOVEMENT_SAMPLES + 9) as u64);
+		assert!((last.position.x - (0.5 + 0.1 * (MOVEMENT_SAMPLES + 9) as f64)).abs() < 1e-9);
+		assert!(all.iter().all(|s| !s.teleport));
+
+		// A cancelled move adds no sample. The first move after the server teleport has
+		// `teleport` set, and the next move does not.
+		ctx.events.on(|_, e: &mut PlayerMove| {
+			if e.to.position.x > 50.0 {
+				e.cancel();
+			}
+		});
+		walk(&mut ctx, player, 60.0, 0.5);
+		assert_eq!(samples(&ctx).len(), MOVEMENT_SAMPLES);
+		assert_eq!(samples(&ctx).last().unwrap().tick, last.tick);
+		ready(&mut ctx, player, &mut rx);
+		ctx.tick += 1;
+		walk(&mut ctx, player, 5.0, 0.5);
+		ctx.tick += 1;
+		walk(&mut ctx, player, 5.1, 0.5);
+		let all = samples(&ctx);
+		let [.., moved, next] = &all[..] else { unreachable!() };
+		assert!(moved.teleport && !next.teleport);
+		assert_eq!(next.position, Vec3::new(5.1, -60.0, 0.5));
 	}
 
 	#[test]

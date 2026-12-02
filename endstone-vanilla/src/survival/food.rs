@@ -10,8 +10,13 @@
 //! The values come from the `food` and `consumable` components of a stack, if it has them (custom
 //! foods), else from the vanilla table (`vanilla_consumable`).
 //!
-//! Not done yet: potions (the `potion_contents` component), the chorus fruit teleport, the
-//! suspicious stew effects, and the sounds of the server (the client plays the eat sounds).
+//! Potions give the effects of their `potion_contents` component (see `potion`). Chorus fruit
+//! teleports the player to a random safe place up to 8 blocks away, and then the player cannot
+//! eat chorus fruit for 1 second. The `on_consume_effects` of a `consumable` component replace
+//! the vanilla effects of the item.
+//!
+//! Not done yet: the suspicious stew effects, and the sounds of the server (the client plays the
+//! eat sounds).
 
 use crate::effects::{self, Effect, EffectType};
 use crate::survival::hunger;
@@ -19,8 +24,16 @@ use endstone::event::ItemUse;
 use endstone::player::gamemode::GameMode;
 use endstone::sandstone::protocol::game::player::inventory::components::StructuredComponent;
 use endstone::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
-use endstone::sandstone::protocol::packets::{EntityEventPacket, Packet};
-use endstone::{GameContext, Hand, ItemStack, PlayerId, Priority, Vec3};
+use endstone::entity::Aabb;
+use endstone::entity::ai::Random;
+use endstone::instance::block::block_name;
+use endstone::sandstone::protocol::game::world::block_physics::collision_shape;
+use endstone::sandstone::protocol::packets::packet_parts::effects::ConsumeEffect;
+use endstone::sandstone::protocol::packets::{EntityEventPacket, Packet, SetCooldownPacket};
+use endstone::sandstone::protocol_types::datatypes::internal_types::Identifier;
+use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
+use endstone::{BlockPos, GameContext, Hand, ItemStack, PlayerId, Priority, Vec3};
+use std::str::FromStr;
 
 /// The `minecraft:data_component_type` IDs of the food components.
 const FOOD_COMPONENT: i32 = 23;
@@ -46,6 +59,8 @@ pub struct Consumable {
 	pub clears_effects: bool,
 	/// The item that stays after the use, for example `"bowl"`.
 	pub remainder: Option<&'static str>,
+	/// Teleport the player to a random safe place in a cube of this size (chorus fruit: 16).
+	pub teleport: Option<f32>,
 }
 
 impl Consumable {
@@ -58,6 +73,7 @@ impl Consumable {
 			cures: Vec::new(),
 			clears_effects: false,
 			remainder: None,
+			teleport: None,
 		}
 	}
 
@@ -96,7 +112,10 @@ pub fn vanilla_consumable(item: &str) -> Option<Consumable> {
 		"bread" => f(5, 6.0),
 		"carrot" => f(3, 3.6),
 		"chicken" => f(2, 1.2).effect(E::HUNGER, 600, 0, 0.3),
-		"chorus_fruit" => f(4, 2.4).always(),
+		"chorus_fruit" => Consumable {
+			teleport: Some(16.0),
+			..f(4, 2.4).always()
+		},
 		"cod" => f(2, 0.4),
 		"cooked_beef" => f(8, 12.8),
 		"cooked_chicken" => f(6, 7.2),
@@ -136,6 +155,11 @@ pub fn vanilla_consumable(item: &str) -> Option<Consumable> {
 		"suspicious_stew" => f(6, 7.2).always().remainder("bowl"),
 		"sweet_berries" => f(2, 0.4),
 		"tropical_fish" => f(1, 0.2),
+		"potion" => Consumable {
+			food: None,
+			can_always_eat: true,
+			..f(0, 0.0).remainder("glass_bottle")
+		},
 		"milk_bucket" => Consumable {
 			food: None,
 			clears_effects: true,
@@ -164,6 +188,11 @@ pub fn consumable(stack: &ItemStack) -> Option<Consumable> {
 		c.food = Some((food.nutrition.0, food.saturation));
 		c.can_always_eat = food.can_always_eat;
 	}
+	if let Some(c) = &mut c
+		&& stack.name() == "minecraft:potion"
+	{
+		c.effects = crate::potion::effects_of(stack).into_iter().map(|e| (e, 1.0)).collect();
+	}
 	if let Some(StructuredComponent::Consumable(consumable)) = stack.component(CONSUMABLE_COMPONENT) {
 		let c = c.get_or_insert_with(|| Consumable {
 			food: None,
@@ -171,11 +200,115 @@ pub fn consumable(stack: &ItemStack) -> Option<Consumable> {
 			..Consumable::food(0, 0.0)
 		});
 		c.consume_ticks = (consumable.consume_seconds.max(0.0) * 20.0).round() as u64;
+		if !consumable.effects.slice().is_empty() {
+			apply_consume_effects(c, consumable.effects.slice());
+		}
 	}
 	// Vanilla eats only an item with a `consumable` component. The vanilla foods have it by
 	// default; another item needs it in its patch.
 	let vanilla = vanilla_consumable(stack.name()).is_some();
 	c.filter(|_| vanilla || stack.component(CONSUMABLE_COMPONENT).is_some())
+}
+
+/// The `on_consume_effects` of a `consumable` component replace the vanilla effects. A
+/// removal by tag is not supported.
+fn apply_consume_effects(c: &mut Consumable, list: &[ConsumeEffect]) {
+	c.effects.clear();
+	c.cures.clear();
+	c.clears_effects = false;
+	c.teleport = None;
+	for effect in list {
+		match effect {
+			ConsumeEffect::ApplyEffects(effects, chance) => {
+				for e in effects.slice() {
+					let Some(kind) = EffectType::from_id(e.type_id.0) else { continue };
+					let d = &e.detail;
+					let effect = Effect::new(kind, d.duration.0, d.amplifier.0.clamp(0, 255) as u8)
+						.ambient(d.ambient)
+						.with_particles(d.show_particles)
+						.with_icon(d.show_icon);
+					c.effects.push((effect, *chance));
+				}
+			}
+			ConsumeEffect::RemoveEffects(set) => {
+				c.cures.extend(set.ids.iter().flatten().filter_map(|id| EffectType::from_id(id.0)));
+			}
+			ConsumeEffect::ClearAllEffects => c.clears_effects = true,
+			ConsumeEffect::TeleportRandomly(diameter) => c.teleport = Some(*diameter),
+			ConsumeEffect::PlaySound(_) => {}
+		}
+	}
+}
+
+/// The tick when a player can eat chorus fruit again (an attachment).
+struct ChorusCooldown(u64);
+
+/// The vanilla cooldown of chorus fruit after a teleport (1 second).
+pub const CHORUS_COOLDOWN_TICKS: u64 = 20;
+
+/// Teleport a player to a random safe place in a cube of size `diameter` around it (vanilla
+/// `TeleportRandomlyConsumeEffect`): 16 tries, each goes down to the ground and needs space for
+/// the player and no liquid. Returns false if no try found a place.
+pub fn teleport_randomly(ctx: &mut GameContext, id: PlayerId, diameter: f32) -> bool {
+	let Some(p) = ctx.players.get(id) else { return false };
+	let Some(world) = ctx.instances.get(p.instance()) else { return false };
+	let (min_y, max_y) = (world.dimension_type.min_y, world.dimension_type.min_y + world.dimension_type.height - 1);
+	let start = p.position;
+	let diameter = diameter.max(1.0) as f64;
+	let mut random = Random::from_counter();
+	let mut found = None;
+	for _ in 0..16 {
+		let x = start.x + (random.float() - 0.5) * diameter;
+		let y = (start.y + (random.below(diameter as u32) as f64 - diameter / 2.0)).clamp(min_y as f64, max_y as f64);
+		let z = start.z + (random.float() - 0.5) * diameter;
+		if let Some(position) = safe_place(world, x, y, z) {
+			found = Some(position);
+			break;
+		}
+	}
+	let Some(position) = found else { return false };
+	ctx.dismount(id);
+	let Some(p) = ctx.players.get_mut(id) else { return false };
+	p.teleport(position, p.yaw, p.pitch);
+	p.set_fall_distance(0.0);
+	true
+}
+
+/// The vanilla `randomTeleport`: go down to a block with collision, then check the space of a
+/// player there.
+fn safe_place(world: &endstone::Instance, x: f64, y: f64, z: f64) -> Option<Vec3> {
+	let min_y = world.dimension_type.min_y;
+	let (bx, bz) = (x.floor() as i32, z.floor() as i32);
+	let mut by = y.floor() as i32;
+	let solid = |pos: BlockPos| world.get_block(pos).and_then(collision_shape).is_some_and(|s| !s.is_empty());
+	while by > min_y && !solid(BlockPos::new(bx, by - 1, bz)) {
+		by -= 1;
+	}
+	if !solid(BlockPos::new(bx, by - 1, bz)) {
+		return None;
+	}
+	let position = Vec3::new(x, by as f64, z);
+	let body = Aabb::of_entity(position, 0.6, 1.8);
+	for cx in body.min.x.floor() as i32..=body.max.x.floor() as i32 {
+		for cy in body.min.y.floor() as i32..=body.max.y.floor() as i32 {
+			for cz in body.min.z.floor() as i32..=body.max.z.floor() as i32 {
+				let Some(state) = world.get_block(BlockPos::new(cx, cy, cz)) else { return None };
+				if crate::survival::environment::is_water(state) || block_name(state) == Some("minecraft:lava") {
+					return None;
+				}
+				let offset = Vec3::new(cx as f64, cy as f64, cz as f64);
+				let blocked = collision_shape(state).unwrap_or(&[]).iter().any(|&[x0, y0, z0, x1, y1, z1]| {
+					Aabb::new(Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1))
+						.offset(offset)
+						.intersects(&body)
+				});
+				if blocked {
+					return None;
+				}
+			}
+		}
+	}
+	Some(position)
 }
 
 /// A player eats or drinks (an attachment).
@@ -201,6 +334,9 @@ pub(crate) fn listen(ctx: &mut GameContext) {
 	ctx.events.listen::<ItemUse>().priority(Priority::NORMAL).ignore_cancelled().handle(|ctx, e| {
 		let Some(consumable) = consumable(&e.item) else { return };
 		let Some(p) = ctx.players.get(e.player) else { return };
+		if consumable.teleport.is_some() && p.get::<ChorusCooldown>().is_some_and(|c| ctx.tick < c.0) {
+			return;
+		}
 		let can_eat = consumable.food.is_none() || consumable.can_always_eat || p.food() < 20 || p.game_mode == GameMode::Creative;
 		if !can_eat || !ctx.start_using_item(e.player, e.hand) {
 			return;
@@ -262,6 +398,15 @@ fn finish(ctx: &mut GameContext, id: PlayerId, eating: Eating) {
 		let roll = (random >> 11) as f64 / (1u64 << 53) as f64;
 		if roll < *chance as f64 {
 			effects::add_effect(ctx, id, *effect);
+		}
+	}
+	if let Some(diameter) = c.teleport
+		&& teleport_randomly(ctx, id, diameter)
+		&& let Some(p) = ctx.players.get_mut(id)
+	{
+		p.attach(ChorusCooldown(ctx.tick + CHORUS_COOLDOWN_TICKS));
+		if let Ok(item) = Identifier::from_str(eating.item.name()) {
+			p.connection.send(Packet::SetCooldown(SetCooldownPacket::new(item, VarInt(CHORUS_COOLDOWN_TICKS as i32))));
 		}
 	}
 	if !creative {

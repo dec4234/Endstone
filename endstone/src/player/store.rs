@@ -6,7 +6,7 @@
 //!
 //! The store saves the position, the look direction, the instance (by its name, see
 //! `Instance::with_name`), the game mode, the health, the absorption, the food, the inventory (not the crafting grid, which goes back
-//! into the inventory when a player leaves), the held slot, and the attachments whose types are
+//! into the inventory when a player leaves), the held slot, the last death location, and the attachments whose types are
 //! in `ctx.saved_attachments`.
 
 use crate::attachment::Attachments;
@@ -14,7 +14,7 @@ use crate::instance::Instances;
 use crate::inventory::slot;
 use crate::item::ItemStack;
 use crate::player::gamemode::GameMode;
-use crate::player::{Player, Vec3};
+use crate::player::{DeathLocation, Player, Vec3};
 use log::warn;
 use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use std::any::Any;
@@ -47,6 +47,8 @@ pub struct SavedPlayer {
 	pub saturation: f32,
 	/// The saved attachments: one tag for each `SavedAttachment::KEY`.
 	pub attachments: NbtCompound,
+	/// The place of the last death (`Player::last_death_location`).
+	pub last_death: Option<DeathLocation>,
 }
 
 impl SavedPlayer {
@@ -67,6 +69,7 @@ impl SavedPlayer {
 			food: player.food(),
 			saturation: player.saturation(),
 			attachments: saved.save(&player.attachments),
+			last_death: player.last_death_location().cloned(),
 		}
 	}
 }

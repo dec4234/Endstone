@@ -13,6 +13,7 @@
 pub mod environment;
 pub mod fall;
 pub mod food;
+pub mod frost;
 pub mod hunger;
 pub mod hurt;
 
@@ -46,6 +47,9 @@ pub enum Difficulty {
 /// - `void_damage`: damage below the world. Entities with no health fall out of the world and
 ///   are removed.
 /// - `contact_damage`: cactus, sweet berry bushes, magma blocks and campfires.
+/// - `freezing`: powder snow freezes players and mobs (see `environment`).
+/// - `frost_walker`: Frost Walker boots freeze water into frosted ice, which melts later (see
+///   `frost`).
 /// - `effects`: the status effects tick, with the vanilla rules (see `effects`).
 /// - `hurt_cooldown`: the vanilla invulnerability time after damage (see `hurt`). The other
 ///   damage rules need it: without it, lava gives damage in each tick.
@@ -61,6 +65,8 @@ pub struct SurvivalPlugin {
 	pub suffocation: bool,
 	pub void_damage: bool,
 	pub contact_damage: bool,
+	pub freezing: bool,
+	pub frost_walker: bool,
 	pub effects: bool,
 	pub hurt_cooldown: bool,
 }
@@ -78,6 +84,8 @@ impl Default for SurvivalPlugin {
 			suffocation: true,
 			void_damage: true,
 			contact_damage: true,
+			freezing: true,
+			frost_walker: true,
 			effects: true,
 			hurt_cooldown: true,
 		}
@@ -102,6 +110,8 @@ impl SurvivalPlugin {
 			suffocation: false,
 			void_damage: false,
 			contact_damage: false,
+			freezing: false,
+			frost_walker: false,
 			effects: false,
 			hurt_cooldown: false,
 		}
@@ -157,6 +167,16 @@ impl SurvivalPlugin {
 		self
 	}
 
+	pub fn freezing(mut self, on: bool) -> Self {
+		self.freezing = on;
+		self
+	}
+
+	pub fn frost_walker(mut self, on: bool) -> Self {
+		self.frost_walker = on;
+		self
+	}
+
 	pub fn effects(mut self, on: bool) -> Self {
 		self.effects = on;
 		self
@@ -168,7 +188,7 @@ impl SurvivalPlugin {
 	}
 
 	fn environment_on(&self) -> bool {
-		self.drowning || self.fire_damage || self.suffocation || self.void_damage || self.contact_damage || self.fall_damage
+		self.drowning || self.fire_damage || self.suffocation || self.void_damage || self.contact_damage || self.fall_damage || self.freezing
 	}
 }
 
@@ -224,6 +244,9 @@ impl Plugin for SurvivalPlugin {
 			if rules.eating {
 				food::tick(ctx);
 			}
+			if rules.frost_walker {
+				frost::tick(ctx);
+			}
 		});
 
 		// A dead player loses its effects, its fire, its exhaustion and its hurt cooldown, and it
@@ -242,3 +265,5 @@ impl Plugin for SurvivalPlugin {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod world_tests;

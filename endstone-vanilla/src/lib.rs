@@ -10,12 +10,16 @@
 //! placement rules: fences and walls connect, doors have two halves and open, and torches hang
 //! on walls.
 
+pub mod attributes;
 pub mod blocks;
 pub mod commands;
 pub mod death;
 pub mod effects;
+pub mod enchantment;
 pub mod explosion;
 pub mod mobs;
+pub mod potion;
+pub mod respawn;
 pub mod pvp;
 pub mod storage;
 pub mod survival;
@@ -24,6 +28,7 @@ pub use blocks::BlocksPlugin;
 pub use death::DeathPlugin;
 pub use mobs::MobsPlugin;
 pub use pvp::{CombatStyle, PvpPlugin};
+pub use respawn::RespawnPlugin;
 pub use survival::SurvivalPlugin;
 
 use crate::storage::LevelStorage;

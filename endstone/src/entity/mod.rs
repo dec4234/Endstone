@@ -30,6 +30,7 @@
 //! `ai::AiBehavior`.
 
 pub mod ai;
+pub mod attribute;
 pub mod damage;
 pub mod display;
 pub mod item;

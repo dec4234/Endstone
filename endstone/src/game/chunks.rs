@@ -273,6 +273,7 @@ mod tests {
 			game_mode: GameMode::Creative,
 			previous_game_mode: None,
 			permission_level: 0,
+			last_death: None,
 		};
 		let handle = ConnectionHandle::new(ConnectionId(n), tx).with_compression(compression);
 		(join::place_new_player(ctx, handle, profile, spawn).unwrap(), rx)

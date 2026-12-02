@@ -1,6 +1,10 @@
 //! Optional vanilla combat rules. Install alongside `SurvivalPlugin` for the usual hurt
 //! cooldown and effect ticking. Select `CombatStyle::Legacy` for fast attacks and legacy
 //! knockback. Enable combat tagging with `PvpPlugin::combat_tag_ticks`.
+//!
+//! Melee attacks use the vanilla server reach rule (the interaction range plus 3 blocks). Add
+//! `checks::CombatChecksPlugin` for stricter reach and attack rate checks.
+pub mod checks;
 mod gear;
 pub(crate) mod projectile;
 
@@ -9,8 +13,8 @@ use endstone::entity::Animation;
 use endstone::entity::damage::{DamageSource, DamageType};
 use endstone::event::{EntityDamage, EntityDeath, ItemUse, PlayerAttackEntity, PlayerJoin, PlayerRespawn, ServerTick};
 use endstone::player::gamemode::GameMode;
-use endstone::sandstone::protocol::packets::packet_parts::{AttributeProperty, entity::EntityStatusEnum};
-use endstone::sandstone::protocol::packets::{EntityEventPacket, Packet, SetCooldownPacket, UpdateAttributesPacket};
+use endstone::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
+use endstone::sandstone::protocol::packets::{EntityEventPacket, Packet, SetCooldownPacket};
 use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
 use endstone::{BlockPos, Cancellable, EntityRef, GameContext, Hand, InstanceId, PlayerId, Plugin, Priority, Vec3};
 
@@ -116,18 +120,8 @@ impl Plugin for PvpPlugin {
 	}
 }
 
-fn sync_attack_speed(ctx: &GameContext, player: PlayerId, style: CombatStyle) {
-	if let Some(p) = ctx.players.get(player) {
-		p.connection.send(Packet::UpdateAttributes(UpdateAttributesPacket::new(
-			VarInt(p.entity_id()),
-			vec![AttributeProperty {
-				id: VarInt(gear::ATTACK_SPEED),
-				value: base_attack_speed(style),
-				modifiers: Vec::new().into(),
-			}]
-			.into(),
-		)));
-	}
+fn sync_attack_speed(ctx: &mut GameContext, player: PlayerId, style: CombatStyle) {
+	crate::attributes::set_base(ctx, player, gear::ATTACK_SPEED, base_attack_speed(style));
 }
 
 fn base_attack_speed(style: CombatStyle) -> f64 {
@@ -143,16 +137,13 @@ fn attack(ctx: &mut GameContext, player: PlayerId, instance: InstanceId, target:
 	if target_instance != instance || target == player.into() || p.is_dead() || p.game_mode == GameMode::Spectator {
 		return;
 	}
-	let eye = p.eye_position();
-	let bounds = projectile::bounds(ctx, target);
-	let reach: f64 = if p.game_mode == GameMode::Creative {
-		5.0
-	} else {
-		3.0
-	};
-	if bounds.is_none_or(|b| projectile::distance_squared(eye, b) > reach.powi(2)) || ctx.health(target).is_none() {
+	// The vanilla server rule: the interaction range plus 3 blocks. `checks` has stricter checks.
+	if !checks::within_vanilla_reach(ctx, player, target) || ctx.health(target).is_none() {
 		return;
 	}
+	// Haste and mining fatigue: the vanilla attack speed modifiers of the effects.
+	let level = |kind| effects::amplifier(ctx, player, kind).map_or(0.0, |a| a as f64 + 1.0);
+	let effect_factor = (1.0 + 0.1 * level(EffectType::HASTE)) * (1.0 - 0.1 * level(EffectType::MINING_FATIGUE));
 	let Some(p) = ctx.players.get_mut(player) else { return };
 	let item = p.item_in_hand(Hand::Main).cloned();
 	let weapon = item.as_ref().map(|item| item.copy_with_count(1));
@@ -164,7 +155,7 @@ fn attack(ctx: &mut GameContext, player: PlayerId, instance: InstanceId, target:
 	};
 	state.last_weapon = weapon;
 	state.last_attack = Some(ctx.tick);
-	let speed = gear::weapon_attribute(item.as_ref(), gear::ATTACK_SPEED, base_attack_speed(style)).clamp(0.0, 1024.0);
+	let speed = (gear::weapon_attribute(item.as_ref(), gear::ATTACK_SPEED, base_attack_speed(style)) * effect_factor).clamp(0.0, 1024.0);
 	let strength = (((elapsed as f64 + 0.5) * speed) / 20.0).min(1.0) as f32;
 	let full = strength > 0.9;
 	let sprint = full && p.is_sprinting();
@@ -334,3 +325,5 @@ fn totem(ctx: &mut GameContext, e: &mut EntityDeath) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod duel_tests;

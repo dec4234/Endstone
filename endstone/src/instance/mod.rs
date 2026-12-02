@@ -21,6 +21,7 @@ pub mod schematic;
 pub(crate) mod stream;
 pub mod template;
 pub mod view;
+pub mod weather;
 
 use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::SpatialGrid;
@@ -123,6 +124,8 @@ pub struct Instance {
 	/// Item entities near each other merge into one stack, as vanilla does (see
 	/// `entity::item`). The default is true.
 	pub merge_items: bool,
+	/// The rain and the thunder. See `weather`.
+	weather: weather::Weather,
 	generator: Box<dyn ChunkGenerator>,
 	loader: Option<Arc<dyn ChunkLoader>>,
 	/// The map that this instance was made from. Its chunks come after the loader and before the
@@ -172,6 +175,7 @@ impl Instance {
 			immediate_respawn: false,
 			item_lifetime: crate::entity::ItemLifetime::VANILLA,
 			merge_items: true,
+			weather: weather::Weather::default(),
 			generator: Box::new(generator),
 			loader: None,
 			template: None,
@@ -222,6 +226,22 @@ impl Instance {
 	/// Set instant respawn (see `immediate_respawn`).
 	pub fn with_immediate_respawn(mut self, immediate_respawn: bool) -> Self {
 		self.immediate_respawn = immediate_respawn;
+		self
+	}
+
+	/// The rain and the thunder.
+	pub fn weather(&self) -> &weather::Weather {
+		&self.weather
+	}
+
+	/// Change the rain and the thunder. The players in the instance see the change.
+	pub fn weather_mut(&mut self) -> &mut weather::Weather {
+		&mut self.weather
+	}
+
+	/// Start with rain (and thunder), at full level.
+	pub fn with_weather(mut self, raining: bool, thundering: bool) -> Self {
+		self.weather.set_now(raining, thundering);
 		self
 	}
 

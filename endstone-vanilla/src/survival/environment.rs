@@ -1,22 +1,35 @@
 //! The damage of the world: drowning, fire and lava, suffocation, the void, cactus, sweet berry
-//! bushes, magma blocks and campfires. It also stops the fall distance in water, on ladders and
-//! in cobwebs.
+//! bushes, magma blocks, campfires and powder snow. It also stops the fall distance in water, in
+//! powder snow, on ladders and in cobwebs.
+//!
+//! - Respiration on the helmet makes the air last longer (vanilla: each level is a chance that
+//!   the air does not go down).
+//! - Water, rain and powder snow put out fire. Rain needs an open sky above the target. The
+//!   biome is not checked, so it also rains in dry biomes.
+//! - In powder snow a target freezes: after 7 seconds it takes freeze damage every 2 seconds, and
+//!   a frozen player is slower. Leather armor protects from freezing. A burning target melts the
+//!   powder snow.
+//! - Frost Walker boots protect from magma blocks (see `frost` for the ice).
 //!
 //! Each tick checks the blocks around each player (survival and adventure mode) and each living
 //! entity with physics. The state that the core does not keep (the air and the fire time) is in
 //! the attachment `EnvState`. The client sees the air (the bubbles, the `AIR_TICKS` metadata) and
 //! the fire (the `ON_FIRE` flag).
 
+use crate::attributes::{self, Operation};
 use crate::effects::{self, EffectType, attachments, attachments_mut};
+use crate::enchantment;
 use crate::survival::SurvivalPlugin;
-use endstone::entity::Aabb;
+use endstone::entity::ai::Random;
+use endstone::entity::attribute;
+use endstone::entity::{Aabb, EquipmentSlot};
 use endstone::entity::damage::{DamageSource, DamageType};
 use endstone::entity::meta::{EntityFlag, MetadataValue, Pose, index};
 use endstone::instance::block::{block_name, property};
 use endstone::player::gamemode::GameMode;
 use endstone::sandstone::protocol::game::world::block_physics::collision_shape;
 use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
-use endstone::{BlockPos, EntityRef, EntityType, GameContext, Instance, InstanceId, Vec3};
+use endstone::{BlockPos, EntityRef, EntityType, GameContext, Instance, InstanceId, ItemStack, Vec3};
 
 /// The air of a player out of water, in ticks.
 pub const MAX_AIR: i32 = 300;
@@ -26,6 +39,10 @@ pub const LAVA_FIRE_TICKS: i32 = 300;
 pub const FIRE_BLOCK_FIRE_TICKS: i32 = 160;
 /// The void damage starts this far below the bottom of the world.
 pub const VOID_DEPTH: f64 = 64.0;
+/// The ticks in powder snow until a target is fully frozen (vanilla `TICKS_TO_FREEZE`).
+pub const TICKS_TO_FREEZE: i32 = 140;
+/// The vanilla movement speed modifier of a freezing player.
+pub const POWDER_SNOW_MODIFIER: &str = "minecraft:powder_snow";
 
 /// The air and the fire time of a player or an entity (an attachment).
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +52,8 @@ pub struct EnvState {
 	pub air: i32,
 	/// The ticks of fire that are left. 0: the target does not burn.
 	pub fire_ticks: i32,
+	/// The ticks in powder snow (0 to `TICKS_TO_FREEZE`). It goes down by 2 out of powder snow.
+	pub frozen_ticks: i32,
 	last_position: Option<Vec3>,
 }
 
@@ -43,6 +62,7 @@ impl Default for EnvState {
 		Self {
 			air: MAX_AIR,
 			fire_ticks: 0,
+			frozen_ticks: 0,
 			last_position: None,
 		}
 	}
@@ -140,14 +160,82 @@ fn set_air(ctx: &mut GameContext, target: EntityRef, air: i32) {
 	}
 }
 
-/// The air and the fire of a dead target go back to the start (a respawned player gets the
-/// metadata again).
+fn set_frozen(ctx: &mut GameContext, target: EntityRef, ticks: i32) {
+	let metadata = match target {
+		EntityRef::Player(id) => ctx.players.get_mut(id).map(|p| p.metadata_mut()),
+		EntityRef::Entity(id) => ctx.entities.get_mut(id).map(|e| e.metadata_mut()),
+	};
+	if let Some(m) = metadata
+		&& (ticks != 0 || m.get(index::TICKS_FROZEN).is_some())
+	{
+		m.set(index::TICKS_FROZEN, MetadataValue::VarInt(VarInt(ticks)));
+	}
+	// Vanilla `tryAddFrost`: a freezing player is slower, up to -0.05 when fully frozen.
+	if let EntityRef::Player(id) = target {
+		if ticks > 0 {
+			let amount = -0.05 * ticks.min(TICKS_TO_FREEZE) as f64 / TICKS_TO_FREEZE as f64;
+			attributes::set_modifier(ctx, id, attribute::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER, amount, Operation::AddValue);
+		} else {
+			attributes::remove_modifier(ctx, id, attribute::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER);
+		}
+	}
+}
+
+/// The air, the fire and the frost of a dead target go back to the start (a respawned player
+/// gets the metadata again).
 pub(crate) fn reset(ctx: &mut GameContext, target: EntityRef) {
 	if let Some(a) = attachments_mut(ctx, target) {
 		a.remove::<EnvState>();
 	}
 	set_air(ctx, target, MAX_AIR);
 	set_flag(ctx, target, EntityFlag::ON_FIRE, false);
+	set_frozen(ctx, target, 0);
+}
+
+/// The armor item of a player or an entity in a slot.
+pub(crate) fn armor(ctx: &GameContext, target: EntityRef, slot: EquipmentSlot) -> Option<&ItemStack> {
+	match target {
+		EntityRef::Player(id) => ctx.players.get(id)?.inventory().equipment(slot),
+		EntityRef::Entity(id) => ctx.entities.get(id)?.equipment().get(slot),
+	}
+}
+
+/// The vanilla mobs that do not freeze (`freeze_immune_entity_types`).
+pub fn is_freeze_immune(entity_type: EntityType) -> bool {
+	matches!(entity_type.name().trim_start_matches("minecraft:"), "stray" | "polar_bear" | "snow_golem" | "wither")
+}
+
+/// The vanilla mobs that take 5 freeze damage instead of 1 (`freeze_hurts_extra_types`).
+fn freeze_hurts_extra(entity_type: EntityType) -> bool {
+	matches!(entity_type.name().trim_start_matches("minecraft:"), "blaze" | "magma_cube" | "strider")
+}
+
+/// Vanilla `canFreeze`: no leather armor (`freeze_immune_wearables`).
+fn wears_leather(ctx: &GameContext, target: EntityRef) -> bool {
+	[EquipmentSlot::Head, EquipmentSlot::Chest, EquipmentSlot::Legs, EquipmentSlot::Feet, EquipmentSlot::Body]
+		.into_iter()
+		.any(|slot| armor(ctx, target, slot).is_some_and(|item| item.name().starts_with("minecraft:leather_")))
+}
+
+/// True if no block that stops movement or holds a liquid is above `pos` (the vanilla
+/// `canSeeSky` with the `MOTION_BLOCKING` height map).
+fn open_sky(world: &Instance, pos: BlockPos) -> bool {
+	let top = world.dimension_type.min_y + world.dimension_type.height;
+	(pos.y + 1..top).all(|y| {
+		let Some(state) = world.get_block(BlockPos::new(pos.x, y, pos.z)) else { return true };
+		!is_water(state) && block_name(state) != Some("minecraft:lava") && collision_shape(state).is_none_or(|s| s.is_empty())
+	})
+}
+
+/// The vanilla `isInRain`: it rains in the instance, and the feet or the top of the target are
+/// under an open sky.
+pub fn is_in_rain(world: &Instance, position: Vec3, height: f64) -> bool {
+	if !world.weather().is_raining() || !world.dimension_type.has_skylight {
+		return false;
+	}
+	let feet = BlockPos::containing(position.x, position.y, position.z);
+	let top = BlockPos::containing(position.x, position.y + height, position.z);
+	open_sky(world, feet) || open_sky(world, top)
 }
 
 /// A player or an entity to check.
@@ -183,6 +271,8 @@ struct Contacts {
 	/// A ladder, a vine, scaffolding or a cobweb at the feet: the fall stops.
 	stops_fall: bool,
 	on_magma: bool,
+	/// A powder snow block in the bounding box.
+	powder_snow: Option<BlockPos>,
 }
 
 fn contacts(world: &Instance, t: &Target) -> Contacts {
@@ -209,6 +299,10 @@ fn contacts(world: &Instance, t: &Target) -> Contacts {
 					"cactus" => c.cactus = true,
 					"sweet_berry_bush" if property(state, "age").is_some_and(|a| a != "0") => c.berry_bush = true,
 					"cobweb" => c.stops_fall = true,
+					"powder_snow" => {
+						c.powder_snow = Some(BlockPos::new(x, y, z));
+						c.stops_fall = true;
+					}
 					_ => {}
 				}
 				if is_water(state) {
@@ -344,11 +438,13 @@ fn alive(ctx: &GameContext, target: EntityRef) -> bool {
 }
 
 fn tick_target(ctx: &mut GameContext, rules: &SurvivalPlugin, t: &Target) {
+	let target = t.target;
+	let mut state = attachments(ctx, target).and_then(|a| a.get::<EnvState>()).copied().unwrap_or_default();
 	let Some(world) = ctx.instances.get(t.instance) else { return };
 	let min_y = world.dimension_type.min_y as f64;
 	let c = contacts(world, t);
-	let target = t.target;
-	let mut state = attachments(ctx, target).and_then(|a| a.get::<EnvState>()).copied().unwrap_or_default();
+	// The sky check costs more, so only a burning target does it.
+	let in_rain = state.fire_ticks > 0 && is_in_rain(world, t.position, t.height);
 	let moved = state.last_position.is_some_and(|last| (t.position.x - last.x).abs() >= 0.003 || (t.position.z - last.z).abs() >= 0.003);
 	state.last_position = Some(t.position);
 
@@ -374,8 +470,18 @@ fn tick_target(ctx: &mut GameContext, rules: &SurvivalPlugin, t: &Target) {
 
 	if rules.fire_damage {
 		let immune = is_fire_immune(t.entity_type);
-		if c.water || !t.takes_damage {
+		if c.water || in_rain || !t.takes_damage {
 			state.fire_ticks = 0;
+		}
+		// Vanilla `PowderSnowBlock.entityInside`: the fire goes out, and a burning target melts
+		// the powder snow.
+		if let Some(pos) = c.powder_snow
+			&& state.fire_ticks > 0
+		{
+			state.fire_ticks = 0;
+			if let Some(world) = ctx.instances.get_mut(t.instance) {
+				world.set_block(pos, 0);
+			}
 		}
 		if immune {
 			state.fire_ticks = (state.fire_ticks - 4).max(0);
@@ -399,7 +505,10 @@ fn tick_target(ctx: &mut GameContext, rules: &SurvivalPlugin, t: &Target) {
 	if rules.drowning && t.player {
 		if c.eyes_in_water {
 			let breathes = effects::has_effect(ctx, target, EffectType::WATER_BREATHING) || effects::has_effect(ctx, target, EffectType::CONDUIT_POWER);
-			if !breathes && t.takes_damage {
+			// Respiration: vanilla `decreaseAirSupply` with the oxygen bonus of the helmet.
+			let respiration = armor(ctx, target, EquipmentSlot::Head).map_or(0, |helmet| enchantment::level(helmet, enchantment::RESPIRATION));
+			let keeps_air = respiration > 0 && Random::from_counter().float() >= 1.0 / (respiration as f64 + 1.0);
+			if !breathes && t.takes_damage && !keeps_air {
 				state.air -= 1;
 				if state.air <= -20 {
 					state.air = 0;
@@ -424,11 +533,33 @@ fn tick_target(ctx: &mut GameContext, rules: &SurvivalPlugin, t: &Target) {
 		if c.berry_bush && moved && !berry_safe {
 			damage(ctx, target, 1.0, DamageType::SWEET_BERRY_BUSH);
 		}
-		if c.on_magma && !t.sneaking {
+		let frost_walker = || armor(ctx, target, EquipmentSlot::Feet).is_some_and(|boots| enchantment::level(boots, enchantment::FROST_WALKER) > 0);
+		if c.on_magma && !t.sneaking && !frost_walker() {
 			damage(ctx, target, 1.0, DamageType::HOT_FLOOR);
 		}
 		if c.campfire > 0.0 {
 			damage(ctx, target, c.campfire, DamageType::CAMPFIRE);
+		}
+	}
+
+	if rules.freezing {
+		let can_freeze = t.takes_damage && !is_freeze_immune(t.entity_type) && !wears_leather(ctx, target);
+		let before = state.frozen_ticks;
+		state.frozen_ticks = if c.powder_snow.is_some() && can_freeze {
+			(state.frozen_ticks + 1).min(TICKS_TO_FREEZE)
+		} else {
+			(state.frozen_ticks - 2).max(0)
+		};
+		if state.frozen_ticks != before {
+			set_frozen(ctx, target, state.frozen_ticks);
+		}
+		if ctx.tick.is_multiple_of(40) && state.frozen_ticks >= TICKS_TO_FREEZE && can_freeze {
+			let amount = if freeze_hurts_extra(t.entity_type) {
+				5.0
+			} else {
+				1.0
+			};
+			damage(ctx, target, amount, DamageType::FREEZE);
 		}
 	}
 

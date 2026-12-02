@@ -42,7 +42,7 @@ pub use inventory::{ClickType, Menu, MenuClick, MenuKind, PlayerInventory};
 pub use item::ItemStack;
 pub use player::cookie::CookieError;
 pub use player::store::{PlayerStore, SavedAttachment, SavedPlayer};
-pub use player::{Hand, Location, Player, PlayerId, Players, Vec3};
+pub use player::{DeathLocation, Hand, Location, MovementSample, Player, PlayerId, Players, Vec3};
 pub use plugin::Plugin;
 pub use scheduler::{Scheduler, TaskId};
 pub use server::{Server, ServerBuilder};

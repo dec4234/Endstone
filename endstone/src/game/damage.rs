@@ -20,7 +20,7 @@ use sandstone::protocol_types::datatypes::var_types::VarInt;
 
 /// The protocol ID of the `minecraft:max_health` attribute (the built-in `minecraft:attribute`
 /// registry of 26.3).
-const MAX_HEALTH_ATTRIBUTE: i32 = 23;
+const MAX_HEALTH_ATTRIBUTE: i32 = crate::entity::attribute::MAX_HEALTH;
 
 impl GameContext {
 	/// The health of a player or a living entity.
@@ -222,6 +222,16 @@ impl GameContext {
 			EntityRef::Entity(id) => self.unmount_all(id.into()),
 			EntityRef::Player(id) => {
 				self.stop_using_item(id);
+				let dimension = self.instances.get(instance).map(|i| i.dimension_key.clone());
+				if let Some(player) = self.players.get_mut(id)
+					&& let Some(dimension) = dimension
+				{
+					let p = player.position;
+					player.last_death = Some(crate::player::DeathLocation {
+						dimension,
+						position: crate::instance::block::BlockPos::containing(p.x, p.y, p.z),
+					});
+				}
 				if let Some(player) = self.players.get(id) {
 					player.send_death_screen(event.message.unwrap_or_else(|| TextComponent::new("")));
 				}
@@ -336,6 +346,43 @@ impl GameContext {
 					0.0
 				};
 				p.connection.send(Packet::GameEvent(GameEventPacket::new(GameEventType::EnableRespawnScreen, value)));
+			}
+		}
+	}
+
+	/// Move the weather levels of each instance one step, and send the weather of the instance
+	/// to each player whose client has another weather (after a join, a transfer, or a change).
+	/// A dimension with no sky light (the nether) has no weather on the client.
+	pub(crate) fn sync_weather(&mut self) {
+		for (_, instance) in self.instances.iter_mut() {
+			instance.weather_mut().tick();
+		}
+		for (_, p) in self.players.iter_mut() {
+			let Some(instance) = self.instances.get(p.instance) else { continue };
+			let weather = instance.weather();
+			let (raining, rain, thunder) = if instance.dimension_type.has_skylight {
+				(weather.is_raining(), weather.rain_level(), weather.thunder_level())
+			} else {
+				(false, 0.0, 0.0)
+			};
+			let send = |event: GameEventType, value: f32| p.connection.send(Packet::GameEvent(GameEventPacket::new(event, value)));
+			if raining != p.client_weather.0 {
+				// The vanilla client sets its rain level to 0 at the start and to 1 at the end.
+				if raining {
+					send(GameEventType::BeginRaining, 0.0);
+					p.client_weather = (true, 0.0, p.client_weather.2);
+				} else {
+					send(GameEventType::EndRaining, 0.0);
+					p.client_weather = (false, 1.0, p.client_weather.2);
+				}
+			}
+			if rain != p.client_weather.1 {
+				send(GameEventType::RainLevelChange, rain);
+				p.client_weather.1 = rain;
+			}
+			if thunder != p.client_weather.2 {
+				send(GameEventType::ThunderLevelChange, thunder);
+				p.client_weather.2 = thunder;
 			}
 		}
 	}

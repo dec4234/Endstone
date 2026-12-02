@@ -48,6 +48,7 @@ fn join(ctx: &mut GameContext, name: &str, permission_level: u8) -> (PlayerId, R
 		game_mode: GameMode::Creative,
 		previous_game_mode: None,
 		permission_level,
+		last_death: None,
 	};
 	let id = join::place_new_player(ctx, ConnectionHandle::new(connection, tx), profile, spawn).unwrap();
 	packets(&mut rx);

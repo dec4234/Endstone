@@ -12,9 +12,9 @@ use crate::storage::{read_nbt_file, write_nbt_file};
 use endstone::instance::dimension::DimensionKey;
 use endstone::inventory::slot;
 use endstone::player::gamemode::GameMode;
-use endstone::{ItemStack, PlayerStore, SavedPlayer, Vec3};
+use endstone::{BlockPos, DeathLocation, ItemStack, PlayerStore, SavedPlayer, Vec3};
 use sandstone::protocol::game::world::anvil::DATA_VERSION;
-use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
+use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtIntArray, NbtTag};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -47,6 +47,8 @@ pub struct PlayerData {
 	pub saturation: f32,
 	/// The saved attachments (`ATTACHMENTS_TAG`).
 	pub attachments: NbtCompound,
+	/// `LastDeathLocation`: the dimension and the block of the last death.
+	pub last_death: Option<DeathLocation>,
 }
 
 /// The `equipment` tag names of the window slots.
@@ -120,6 +122,16 @@ impl PlayerData {
 		nbt.add("foodLevel", self.food);
 		nbt.add("foodSaturationLevel", self.saturation);
 		nbt.add(ATTACHMENTS_TAG, self.attachments.clone());
+		match &self.last_death {
+			Some(death) => {
+				let mut tag = NbtCompound::new_no_name();
+				tag.add("dimension", death.dimension.as_str());
+				let p = death.position;
+				tag.add("pos", NbtTag::IntArray(NbtIntArray::new(vec![p.x, p.y, p.z])));
+				nbt.add("LastDeathLocation", tag);
+			}
+			None => nbt.remove("LastDeathLocation"),
+		}
 	}
 
 	/// The saved player for the core. The instance name is the dimension key.
@@ -139,6 +151,7 @@ impl PlayerData {
 			food: self.food,
 			saturation: self.saturation,
 			attachments: self.attachments.clone(),
+			last_death: self.last_death.clone(),
 		}
 	}
 
@@ -158,6 +171,7 @@ impl PlayerData {
 			food: saved.food,
 			saturation: saved.saturation,
 			attachments: saved.attachments.clone(),
+			last_death: saved.last_death.clone(),
 		}
 	}
 
@@ -238,8 +252,21 @@ impl PlayerData {
 				}
 				_ => NbtCompound::new_no_name(),
 			},
+			last_death: last_death(nbt),
 		})
 	}
+}
+
+/// The vanilla `LastDeathLocation`: `{dimension: "minecraft:overworld", pos: [I; x, y, z]}`.
+fn last_death(nbt: &NbtCompound) -> Option<DeathLocation> {
+	let Some(NbtTag::Compound(tag)) = nbt.get("LastDeathLocation") else { return None };
+	let dimension = tag.get_string("dimension")?;
+	let Some(NbtTag::IntArray(pos)) = tag.get("pos") else { return None };
+	let [x, y, z] = pos.list[..] else { return None };
+	Some(DeathLocation {
+		dimension: DimensionKey::new(dimension),
+		position: BlockPos::new(x, y, z),
+	})
 }
 
 fn list<T>(nbt: &NbtCompound, name: &str) -> anyhow::Result<Vec<T>>
@@ -338,6 +365,10 @@ mod tests {
 			food: 17,
 			saturation: 1.5,
 			attachments,
+			last_death: Some(DeathLocation {
+				dimension: DimensionKey::the_nether(),
+				position: BlockPos::new(-4, 70, 12),
+			}),
 		}
 	}
 

@@ -420,6 +420,61 @@ impl Event for BlockPlace {
 }
 cancellable!(BlockPlace);
 
+/// A player right-clicked a block. The event comes first, before the block uses the click
+/// (`BlockUse`) and before the player places the item in the hand (`BlockPlace`).
+///
+/// Cancel the event when a plugin uses the click (for example a bed that sets the respawn
+/// point). Then the block does not use it, the player does not place the item, and the server
+/// sends the block and the item to the client again.
+#[derive(Debug, Clone)]
+pub struct PlayerInteractBlock {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub position: BlockPos,
+	/// The face that the player clicked.
+	pub face: BlockFace,
+	/// The position of the crosshair on the face, from 0 to 1 on each axis.
+	pub cursor: Vec3,
+	pub hand: Hand,
+	/// The state of the block.
+	pub block: i32,
+	/// The item in the hand, if any.
+	pub item: Option<ItemStack>,
+	cancelled: bool,
+}
+
+impl PlayerInteractBlock {
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, position: BlockPos, face: BlockFace, cursor: Vec3, hand: Hand, block: i32, item: Option<ItemStack>) -> Self {
+		Self {
+			player,
+			instance,
+			position,
+			face,
+			cursor,
+			hand,
+			block,
+			item,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerInteractBlock {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerInteractBlock);
+
 /// A player uses (right clicks) a block that has a placement rule with `block_use`, for example
 /// a door, a trapdoor or a fence gate. The event comes after the rule.
 ///

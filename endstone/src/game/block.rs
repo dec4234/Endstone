@@ -5,7 +5,7 @@
 //! client keeps the server state of each predicted block: the new block if the server changed it,
 //! or the old block if a listener cancelled the change.
 
-use crate::event::{BlockBreak, BlockPlace, BlockUse, Event};
+use crate::event::{BlockBreak, BlockPlace, BlockUse, Event, PlayerInteractBlock};
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::block::{ALL_FACES, BlockPos, block_for_item, block_name, is_air, opposite};
@@ -138,6 +138,22 @@ impl GameContext {
 		let against = BlockPos::from_position(&p.location);
 		let target = against.relative(p.face);
 		let cursor = Vec3::new(p.cursor_position_x as f64, p.cursor_position_y as f64, p.cursor_position_z as f64);
+		if self.events.has_listeners::<PlayerInteractBlock>()
+			&& let Some(player) = self.players.get(id)
+			&& let Some(block) = self.instances.get(player.instance).and_then(|i| i.get_block(against))
+			&& within_reach(player, against)
+		{
+			let mut event = PlayerInteractBlock::new(id, player.instance, against, p.face, cursor, hand, block, player.item_in_hand(hand).cloned());
+			self.fire(&mut event);
+			if event.is_cancelled() {
+				self.resend_blocks(id, &[against, target]);
+				if let Some(player) = self.players.get_mut(id) {
+					let slot = player.hand_slot(hand);
+					player.resync_slot(slot);
+				}
+				return;
+			}
+		}
 		if self.player_use_block(id, hand, against, p.face, cursor) {
 			return;
 		}
@@ -392,6 +408,7 @@ mod tests {
 			game_mode: GameMode::Creative,
 			previous_game_mode: None,
 			permission_level: 0,
+			last_death: None,
 		};
 		join::place_new_player(ctx, ConnectionHandle::new(ConnectionId(1), tx), profile, spawn).unwrap();
 		rx

@@ -12,6 +12,10 @@
 - A cancellable swap-hands event (`PlayerSwapHands`).
 - Health, damage, custom damage types, death, and respawn.
 - Optional vanilla survival, modern and legacy PvP, projectiles, and basic mobs.
+- Status effects for viewers and movement, all vanilla potions (drink, splash, lingering clouds), chorus fruit, Respiration, Frost Walker, rain, powder snow, and instance weather.
+- Bed and respawn-anchor spawn points, and the last death location for recovery compasses.
+- A repeatable two-client duel test for modern and legacy combat, checked with a vanilla client for melee damage, attack cooldown, critical hits, and arrows.
+- Optional reach and attack-rate checks, and movement samples for validation plugins.
 - Scoreboards, teams, boss bars, titles, tab lists, sounds, particles, dialogs, and display entities.
 - Multi-block placement and vanilla rules for directional, connected, and attached blocks.
 - Admin commands, online authentication, and skin support.
@@ -24,6 +28,8 @@
 - Improve chunk unloading, lighting persistence and updates, and resets for saved chunks.
 - Add block entity and entity persistence, and preserve heightmaps and schematic data.
 - Add vehicle controls and passenger movement.
+- Check player knockback and legacy combat with two vanilla clients. Send a new projectile to viewers before it can hit in its first tick.
+- Use the biome for rain (no rain in deserts) and the light level for frosted ice melt.
 - Improve item component persistence and packet support. Add recipes and more menu types.
 - Improve kick message delivery during packet floods.
 - See [PLAN2.md](PLAN2.md) and [TODO.md](TODO.md) for the extended backlog.
