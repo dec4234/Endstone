@@ -86,7 +86,8 @@ pub const AQUIFER_RANDOM: &str = "minecraft:aquifer";
 
 /// The random sources that the generation stages of one dimension take from the world seed (the
 /// seed part of `RandomState`). The noise settings select the algorithm with
-/// `legacy_random_source`: the overworld, nether, and end presets of 26.3 use Xoroshiro.
+/// `legacy_random_source`: in 26.3 the overworld uses Xoroshiro, and the nether and the end use
+/// the legacy source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GenerationSeeds {
 	seed: i64,

@@ -15,6 +15,17 @@ pub trait ChunkGenerator: Send {
 	fn surface_y(&self, x: i32, z: i32) -> i32;
 }
 
+/// A boxed generator is a generator, so code can select a generator at run time.
+impl<G: ChunkGenerator + ?Sized> ChunkGenerator for Box<G> {
+	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
+		(**self).generate(pos, chunk);
+	}
+
+	fn surface_y(&self, x: i32, z: i32) -> i32 {
+		(**self).surface_y(x, z)
+	}
+}
+
 /// One layer of a flat world: `count` blocks of the same block state, from the bottom up.
 #[derive(Debug, Clone, Copy)]
 pub struct FlatLayer {

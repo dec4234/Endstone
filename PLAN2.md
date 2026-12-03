@@ -81,6 +81,25 @@ Status: done.
 4. Verify the Overworld stages first, then apply the dimension-specific settings and algorithms
    for the Nether and End.
 
+Status: the End is done. The overworld and the nether are not started.
+
+- `worldgen::noise` ports the 26.3 noise samplers. Since 26.1 the density functions calculate in
+  `float`, and chunk generation uses the volume path (`addToVolume`), so the port follows the
+  bytecode of those paths: `SimplexNoise`, `SmearedPerlinNoise`, the `NoiseStack` octaves of
+  `BlendedNoise.createFbm`, and `old_blended_noise` as `lerp(clamp(main + 0.5, 0, 1), min, max)`.
+- `worldgen::end` has the `minecraft:end` noise router as code (the main island is now a
+  `distance_to_point` function, and the outer islands are `end_outer_islands`), the
+  `interpolated` fill of 8 x 4 x 8 cells, `squeeze`, and `TheEndBiomeSource`. `EndGenerator`
+  is a `ChunkGenerator`.
+- `vanilla_generator(dimension, seed)` gives the End terrain and flat layers for the other
+  dimensions. `VanillaPlugin::open` uses it with the level seed. The `world_generation` example
+  shows each vanilla dimension through this function.
+- Reference results for the three seeds (`compare --generator vanilla`): End biomes 100%,
+  terrain shape 99.5 to 99.6%, block states 99.0 to 99.2%. Each remaining difference is a
+  feature (obsidian spikes, chorus plants, and `end_island` in `small_end_islands`): no block
+  where vanilla has air is end stone, and each missing end stone is in a `small_end_islands`
+  chunk. The heightmaps (96.6 to 97.6%) differ for the same reason.
+
 ### 16.3 Features and structures
 
 1. Match configured and placed features in stage order, starting with ores, trees, and

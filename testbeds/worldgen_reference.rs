@@ -12,6 +12,8 @@
 //! # 3. Compare a generator with the reference chunks. The reports go to
 //! #    target/worldgen-reference/26.3/reports/.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator flat
+//! # 4. Compare the vanilla generators of Endstone (the End terrain, flat for the others).
+//! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
 //! ```
 //!
 //! `--seed <text>` (more than once) selects other seeds than the reference seeds.
@@ -21,7 +23,7 @@ use anyhow::{Context, bail};
 use endstone::Chunk;
 use endstone::instance::dimension::DimensionKey;
 use endstone::instance::generator::{ChunkGenerator, VoidGenerator};
-use endstone_vanilla::flat_vanilla_generator;
+use endstone_vanilla::{flat_vanilla_generator, vanilla_generator};
 use endstone_vanilla::storage::LevelStorage;
 use endstone_vanilla::storage::level_dat::read_world_seed;
 use endstone_vanilla::worldgen::reference::{BlockTags, DimensionReport, HeightmapRules, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, SeedReport, dimension_type};
@@ -319,11 +321,12 @@ fn unfinished_chunks(storage: &LevelStorage, scratch: &Path) -> anyhow::Result<u
 	Ok(waiting)
 }
 
-fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionType) -> anyhow::Result<Box<dyn ChunkGenerator>> {
+fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionType, seed: i64) -> anyhow::Result<Box<dyn ChunkGenerator>> {
 	match name {
 		"flat" => Ok(Box::new(flat_vanilla_generator(dimension))),
 		"void" => Ok(Box::new(VoidGenerator)),
-		other => bail!("unknown generator `{other}`: use flat or void"),
+		"vanilla" => Ok(vanilla_generator(dimension, seed)),
+		other => bail!("unknown generator `{other}`: use flat, void, or vanilla"),
 	}
 }
 
@@ -351,7 +354,8 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 		};
 		for key in [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER, DimensionKey::THE_END] {
 			let dimension = dimension_type(key).expect("a vanilla dimension");
-			let generator = candidate(&options.generator, &dimension)?;
+			let seed = report.level_seed.or(report.parsed_seed).context("the reference world has no seed")?;
+			let generator = candidate(&options.generator, &dimension, seed)?;
 			let region_dir = storage.region_dir(&DimensionKey::new(key));
 			let mut dimension_report = DimensionReport::new(key);
 			for pos in REFERENCE_AREAS.iter().filter(|a| a.dimension == key).flat_map(|a| a.chunks()) {

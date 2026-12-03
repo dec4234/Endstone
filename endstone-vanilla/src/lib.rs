@@ -41,7 +41,7 @@ use crate::storage::level_dat::{LevelData, SessionLock, WorldSpawn};
 use endstone::event::{InstanceSave, PlayerPreJoin, PlayerRespawn};
 use endstone::instance::SpawnPoint;
 use endstone::instance::dimension::{DimensionKey, DimensionType};
-use endstone::instance::generator::{FlatGenerator, FlatLayer};
+use endstone::instance::generator::{ChunkGenerator, FlatGenerator, FlatLayer};
 use endstone::{GameContext, Instance, InstanceId, Plugin, Priority, SavePolicy};
 use log::{error, info, warn};
 use sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, END_STONE, GRASS_BLOCK, NETHERRACK};
@@ -51,12 +51,41 @@ use std::collections::HashMap;
 pub const AUTOSAVE_INTERVAL_TICKS: u64 = 6000;
 
 /// The vanilla dimensions (overworld, the nether, the end) as flat instances.
-/// TODO: Replace the flat generators with terrain generators (milestone 16, see `worldgen`).
 pub fn vanilla_instances() -> Vec<Instance> {
-	[DimensionType::OVERWORLD, DimensionType::THE_NETHER, DimensionType::THE_END]
+	VANILLA_DIMENSIONS.into_iter().map(|dimension| Instance::new(dimension, flat_vanilla_generator(&dimension))).collect()
+}
+
+/// The vanilla dimensions with the vanilla terrain of the world seed `seed`, where Endstone has
+/// it (see `vanilla_generator`).
+pub fn vanilla_instances_with_seed(seed: i64) -> Vec<Instance> {
+	VANILLA_DIMENSIONS
 		.into_iter()
-		.map(|dimension| Instance::new(dimension, flat_vanilla_generator(&dimension)))
+		.map(|dimension| {
+			let mut instance = Instance::new(dimension, vanilla_generator(&dimension, seed));
+			instance.flat = !has_vanilla_terrain(&dimension);
+			instance
+		})
 		.collect()
+}
+
+const VANILLA_DIMENSIONS: [DimensionType; 3] = [DimensionType::OVERWORLD, DimensionType::THE_NETHER, DimensionType::THE_END];
+
+/// True if `vanilla_generator` makes the vanilla terrain for this dimension type, not flat layers.
+/// Now only the End has it (milestone 16.2).
+pub fn has_vanilla_terrain(dimension: &DimensionType) -> bool {
+	dimension.name == DimensionType::THE_END.name
+}
+
+/// The generator of a vanilla dimension for the world seed `seed`: the vanilla terrain for the
+/// End (`worldgen::end::EndGenerator`), and the flat layers of `flat_vanilla_generator` for the
+/// dimensions that do not have their terrain generator yet.
+/// TODO: Add the overworld and nether terrain (milestone 16.2).
+pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkGenerator> {
+	if has_vanilla_terrain(dimension) {
+		Box::new(worldgen::end::EndGenerator::new(seed, *dimension))
+	} else {
+		Box::new(flat_vanilla_generator(dimension))
+	}
 }
 
 /// The flat generator that `vanilla_instances` uses for a vanilla dimension type. Another
@@ -83,8 +112,11 @@ impl VanillaPlugin {
 	/// Open (or make) the level folder `level_name` (vanilla: `level-name`) with the vanilla
 	/// dimensions. Gives an error if another server holds the `session.lock` of the folder, or
 	/// if `level.dat` does not read.
+	///
+	/// The dimensions get the vanilla terrain of the level's seed where Endstone has it (see
+	/// `vanilla_instances_with_seed`).
 	pub fn open(level_name: impl Into<std::path::PathBuf>) -> anyhow::Result<Self> {
-		Self::open_with_instances(level_name, vanilla_instances())
+		Self::open_with(level_name, vanilla_instances_with_seed)
 	}
 
 	/// Use other instances. Each instance must have a different dimension key. New players go to
@@ -94,6 +126,12 @@ impl VanillaPlugin {
 	/// its name becomes its dimension key (the player data saves the dimension). An instance
 	/// with `SavePolicy::Never` gets `SavePolicy::Autosave` every `AUTOSAVE_INTERVAL_TICKS`.
 	pub fn open_with_instances(level_name: impl Into<std::path::PathBuf>, instances: Vec<Instance>) -> anyhow::Result<Self> {
+		Self::open_with(level_name, |_| instances)
+	}
+
+	/// Like `open_with_instances`, but `make_instances` makes the instances from the seed of the
+	/// level (a new level gets a random seed).
+	pub fn open_with(level_name: impl Into<std::path::PathBuf>, make_instances: impl FnOnce(i64) -> Vec<Instance>) -> anyhow::Result<Self> {
 		let storage = LevelStorage::new(level_name);
 		let lock = SessionLock::acquire(storage.root())?;
 		let level_data = match LevelData::read(&storage.level_dat())? {
@@ -104,7 +142,7 @@ impl VanillaPlugin {
 			None => LevelData::new(storage.root().file_name().and_then(|n| n.to_str()).unwrap_or("world")),
 		};
 
-		let instances = instances
+		let instances = make_instances(level_data.seed)
 			.into_iter()
 			.map(|instance| {
 				let key = instance.dimension_key.clone();
