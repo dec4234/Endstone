@@ -29,6 +29,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 base64 = "0.23"
 hmac = "0.13"
 sha2 = "0.11"
+md-5 = "0.11"
 
 # Use the local sandstone copy in ../ironcraft while its command changes are not on GitHub.
 # Remove this block, then run `cargo update -p sandstone`, to use the GitHub version again.

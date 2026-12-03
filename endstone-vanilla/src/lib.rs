@@ -26,6 +26,7 @@ pub mod respawn;
 pub mod pvp;
 pub mod storage;
 pub mod survival;
+pub mod worldgen;
 
 pub use blocks::BlocksPlugin;
 pub use death::DeathPlugin;
@@ -50,26 +51,22 @@ use std::collections::HashMap;
 pub const AUTOSAVE_INTERVAL_TICKS: u64 = 6000;
 
 /// The vanilla dimensions (overworld, the nether, the end) as flat instances.
-/// TODO: Replace the flat generators with terrain generators.
+/// TODO: Replace the flat generators with terrain generators (milestone 16, see `worldgen`).
 pub fn vanilla_instances() -> Vec<Instance> {
-	vec![
-		Instance::new(
-			DimensionType::OVERWORLD,
-			FlatGenerator::new(
-				&DimensionType::OVERWORLD,
-				&[FlatLayer::new(BEDROCK, 1), FlatLayer::new(DIRT, 2), FlatLayer::new(GRASS_BLOCK, 1)],
-				"minecraft:plains",
-			),
-		),
-		Instance::new(
-			DimensionType::THE_NETHER,
-			FlatGenerator::new(&DimensionType::THE_NETHER, &[FlatLayer::new(BEDROCK, 1), FlatLayer::new(NETHERRACK, 3)], "minecraft:nether_wastes"),
-		),
-		Instance::new(
-			DimensionType::THE_END,
-			FlatGenerator::new(&DimensionType::THE_END, &[FlatLayer::new(END_STONE, 4)], "minecraft:the_end"),
-		),
-	]
+	[DimensionType::OVERWORLD, DimensionType::THE_NETHER, DimensionType::THE_END]
+		.into_iter()
+		.map(|dimension| Instance::new(dimension, flat_vanilla_generator(&dimension)))
+		.collect()
+}
+
+/// The flat generator that `vanilla_instances` uses for a vanilla dimension type. Another
+/// dimension type gets the overworld layers.
+pub fn flat_vanilla_generator(dimension: &DimensionType) -> FlatGenerator {
+	match dimension.name {
+		n if n == DimensionType::THE_NETHER.name => FlatGenerator::new(dimension, &[FlatLayer::new(BEDROCK, 1), FlatLayer::new(NETHERRACK, 3)], "minecraft:nether_wastes"),
+		n if n == DimensionType::THE_END.name => FlatGenerator::new(dimension, &[FlatLayer::new(END_STONE, 4)], "minecraft:the_end"),
+		_ => FlatGenerator::new(dimension, &[FlatLayer::new(BEDROCK, 1), FlatLayer::new(DIRT, 2), FlatLayer::new(GRASS_BLOCK, 1)], "minecraft:plains"),
+	}
 }
 
 /// A vanilla-style server: one instance for each vanilla dimension, Anvil region files,

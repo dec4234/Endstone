@@ -28,4 +28,8 @@ cargo run -p endstone-testbeds --bin entities
 | [status_ping](status_ping.rs) | Server-list status response. |
 | [walker_bot](walker_bot.rs) | Player movement and visibility with an offline test server such as `entities`. |
 
+| Tool | What it does |
+| --- | --- |
+| [worldgen_reference](worldgen_reference.rs) | Downloads the vanilla 26.3 server, makes reference worlds at fixed seeds, and compares a generator with them stage by stage. Needs Java 25 or later and `--accept-eula`. |
+
 For small public API demos, see the [examples](../examples/README.md).

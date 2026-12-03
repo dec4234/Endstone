@@ -1,5 +1,9 @@
 //! `level.dat`: the spawn point, the time and the seed of a vanilla level, and `session.lock`.
 //!
+//! Since 26.1, vanilla keeps the seed in `data/minecraft/world_gen_settings.dat` (`data.seed`),
+//! not in `level.dat`. A read takes the seed from that file first, and a write sets the seed in
+//! that file too.
+//!
 //! A read and a write keep the tags that Endstone does not use, so a `level.dat` from vanilla
 //! keeps its game rules, data packs and world generation settings.
 
@@ -55,7 +59,8 @@ impl LevelData {
 		}
 	}
 
-	/// Read `level.dat`. Returns `Ok(None)` if the file does not exist.
+	/// Read `level.dat`. Returns `Ok(None)` if the file does not exist. The seed comes from
+	/// `world_gen_settings.dat` next to it when that file exists (see `read_world_seed`).
 	pub fn read(path: &Path) -> anyhow::Result<Option<Self>> {
 		if !path.exists() {
 			return Ok(None);
@@ -64,7 +69,11 @@ impl LevelData {
 		let Some(NbtTag::Compound(data)) = root.get("Data") else {
 			anyhow::bail!("{}: no Data compound", path.display());
 		};
-		Ok(Some(Self::from_nbt(data.clone())))
+		let mut level = Self::from_nbt(data.clone());
+		if let Some(seed) = world_gen_settings_seed(path)? {
+			level.seed = seed;
+		}
+		Ok(Some(level))
 	}
 
 	fn from_nbt(mut data: NbtCompound) -> Self {
@@ -155,10 +164,114 @@ impl LevelData {
 		root
 	}
 
-	/// Write `level.dat` (a temporary file, then a rename).
+	/// Write `level.dat` and the seed in `world_gen_settings.dat` (each a temporary file, then a
+	/// rename). See `write_world_gen_settings`.
 	pub fn write(&self, path: &Path) -> anyhow::Result<()> {
-		write_nbt_file(path, &self.to_nbt())
+		write_nbt_file(path, &self.to_nbt())?;
+		write_world_gen_settings(path, self.seed)
 	}
+}
+
+/// The path of `data/minecraft/world_gen_settings.dat` for the `level.dat` at `level_dat`.
+pub fn world_gen_settings_path(level_dat: &Path) -> std::path::PathBuf {
+	level_dat.parent().unwrap_or(Path::new("")).join("data").join("minecraft").join("world_gen_settings.dat")
+}
+
+/// Set the seed in `world_gen_settings.dat` for the `level.dat` at `level_dat`. An existing file
+/// keeps its other tags (the dimensions, `generate_structures` and `bonus_chest`). A new file gets
+/// the settings that vanilla 26.3 writes for a new default world: the vanilla noise generators for
+/// the three dimensions, structures on, and no bonus chest.
+pub fn write_world_gen_settings(level_dat: &Path, seed: i64) -> anyhow::Result<()> {
+	let path = world_gen_settings_path(level_dat);
+	let mut root = if path.exists() {
+		read_nbt_file(&path)?
+	} else {
+		NbtCompound::new(Some(""))
+	};
+	let mut data = match root.get("data") {
+		Some(NbtTag::Compound(data)) => data.clone(),
+		_ => default_world_gen_settings(),
+	};
+	data.add("seed", seed);
+	root.add("data", data);
+	root.add("DataVersion", DATA_VERSION);
+	write_nbt_file(&path, &root)
+}
+
+/// The `data` compound of `world_gen_settings.dat` for a new default world, without the seed.
+fn default_world_gen_settings() -> NbtCompound {
+	let dimension = |kind: &str, settings: &str, biome_source: NbtCompound| {
+		let mut generator = NbtCompound::new_no_name();
+		generator.add("type", "minecraft:noise");
+		generator.add("settings", settings);
+		generator.add("biome_source", biome_source);
+		let mut dimension = NbtCompound::new_no_name();
+		dimension.add("type", kind);
+		dimension.add("generator", generator);
+		dimension
+	};
+	let multi_noise = |preset: &str| {
+		let mut source = NbtCompound::new_no_name();
+		source.add("type", "minecraft:multi_noise");
+		source.add("preset", preset);
+		source
+	};
+	let mut end_source = NbtCompound::new_no_name();
+	end_source.add("type", "minecraft:the_end");
+
+	let mut dimensions = NbtCompound::new_no_name();
+	dimensions.add(DimensionKey::OVERWORLD, dimension(DimensionKey::OVERWORLD, "minecraft:overworld", multi_noise("minecraft:overworld")));
+	dimensions.add(DimensionKey::THE_NETHER, dimension(DimensionKey::THE_NETHER, "minecraft:nether", multi_noise("minecraft:nether")));
+	dimensions.add(DimensionKey::THE_END, dimension(DimensionKey::THE_END, "minecraft:end", end_source));
+
+	let mut data = NbtCompound::new_no_name();
+	data.add("bonus_chest", 0i8);
+	data.add("generate_structures", 1i8);
+	data.add("dimensions", dimensions);
+	data
+}
+
+/// The seed in `world_gen_settings.dat` (26.1 and later), or `None` if the file does not exist or
+/// has no seed.
+fn world_gen_settings_seed(level_dat: &Path) -> anyhow::Result<Option<i64>> {
+	let path = world_gen_settings_path(level_dat);
+	if !path.exists() {
+		return Ok(None);
+	}
+	let root = read_nbt_file(&path)?;
+	Ok(match root.get("data") {
+		Some(NbtTag::Compound(data)) => match data.get("seed") {
+			Some(NbtTag::Long(seed)) => Some(*seed),
+			_ => None,
+		},
+		_ => None,
+	})
+}
+
+/// The seed of the level at `level_dat`, as vanilla reads it: from `world_gen_settings.dat`
+/// (26.1 and later), else from `level.dat` (`WorldGenSettings.seed`, then `RandomSeed`). `None` if
+/// no file has a seed. Unlike `LevelData::read`, this never makes a random seed.
+pub fn read_world_seed(level_dat: &Path) -> anyhow::Result<Option<i64>> {
+	if let Some(seed) = world_gen_settings_seed(level_dat)? {
+		return Ok(Some(seed));
+	}
+	if !level_dat.exists() {
+		return Ok(None);
+	}
+	let root = read_nbt_file(level_dat)?;
+	let data = match root.get("Data") {
+		Some(NbtTag::Compound(data)) => data,
+		_ => return Ok(None),
+	};
+	let long = |c: &NbtCompound, name: &str| match c.get(name) {
+		Some(NbtTag::Long(v)) => Some(*v),
+		_ => None,
+	};
+	Ok(match data.get("WorldGenSettings") {
+		Some(NbtTag::Compound(settings)) => long(settings, "seed"),
+		_ => None,
+	}
+	.or_else(|| long(data, "RandomSeed")))
 }
 
 fn float(tag: Option<&NbtTag>) -> f32 {
@@ -245,6 +358,69 @@ mod tests {
 		let level = LevelData::from_nbt(data);
 		assert_eq!(level.spawn.map(|s| (s.x, s.y, s.z)), Some((1, 2, 3)));
 		assert_eq!(level.seed, 99);
+	}
+
+	/// 26.1 and later keep the seed in `data/minecraft/world_gen_settings.dat`.
+	#[test]
+	fn the_seed_comes_from_world_gen_settings() {
+		let dir = temp_dir("settings");
+		let path = dir.join("level.dat");
+		assert_eq!(read_world_seed(&path).unwrap(), None);
+
+		// The older level.dat tag alone.
+		let mut data = NbtCompound::new_no_name();
+		data.add("RandomSeed", 5i64);
+		let mut root = NbtCompound::new(Some(""));
+		root.add("Data", data);
+		write_nbt_file(&path, &root).unwrap();
+		assert_eq!(read_world_seed(&path).unwrap(), Some(5), "the older level.dat tag");
+
+		let mut data = NbtCompound::new_no_name();
+		data.add("seed", -8712331004995642117i64);
+		let mut root = NbtCompound::new(Some(""));
+		root.add("data", data);
+		let settings = world_gen_settings_path(&path);
+		std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+		write_nbt_file(&settings, &root).unwrap();
+
+		assert_eq!(read_world_seed(&path).unwrap(), Some(-8712331004995642117));
+		assert_eq!(LevelData::read(&path).unwrap().unwrap().seed, -8712331004995642117);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// A write makes the vanilla default `world_gen_settings.dat`, and a later write changes only
+	/// the seed of an existing file.
+	#[test]
+	fn a_write_sets_the_seed_in_world_gen_settings() {
+		let dir = temp_dir("write-settings");
+		let path = dir.join("level.dat");
+		let mut level = LevelData::new("world");
+		level.seed = -42;
+		level.write(&path).unwrap();
+		assert_eq!(read_world_seed(&path).unwrap(), Some(-42));
+
+		let settings = world_gen_settings_path(&path);
+		let root = read_nbt_file(&settings).unwrap();
+		let Some(NbtTag::Compound(data)) = root.get("data") else { panic!("no data") };
+		let Some(NbtTag::Compound(dimensions)) = data.get("dimensions") else { panic!("no dimensions") };
+		let Some(NbtTag::Compound(end)) = dimensions.get(DimensionKey::THE_END) else { panic!("no end") };
+		let Some(NbtTag::Compound(generator)) = end.get("generator") else { panic!("no generator") };
+		assert_eq!(generator.get_string("settings").as_deref(), Some("minecraft:end"));
+		assert!(matches!(root.get("DataVersion"), Some(NbtTag::Int(v)) if *v == DATA_VERSION));
+
+		// A vanilla file with structures off keeps that setting.
+		let mut changed = data.clone();
+		changed.add("generate_structures", 0i8);
+		let mut root = root.clone();
+		root.add("data", changed);
+		write_nbt_file(&settings, &root).unwrap();
+		level.seed = 7;
+		level.write(&path).unwrap();
+		let root = read_nbt_file(&settings).unwrap();
+		let Some(NbtTag::Compound(data)) = root.get("data") else { panic!("no data") };
+		assert!(matches!(data.get("generate_structures"), Some(NbtTag::Byte(0))));
+		assert!(matches!(data.get("seed"), Some(NbtTag::Long(7))));
+		std::fs::remove_dir_all(&dir).unwrap();
 	}
 
 	#[test]

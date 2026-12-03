@@ -22,52 +22,88 @@ The main work is in PLAN.md. These parts are left:
 - Cure zombie villagers (weakness and a golden apple), give the witch its own goals, and add drowned and aquatic natural spawning.
 - Save player experience with the player data, and send it again after a respawn that keeps the inventory.
 
-## Milestone 16: World generation plugin
+## Milestone 16: Vanilla world generation
 
-The core has `ChunkGenerator`, `FlatGenerator`, and `VoidGenerator`. Add a real terrain generator as an optional
-crate or module (for example `endstone-worldgen`). It does not need to match vanilla. Most
-custom servers want good-looking terrain that is fast, not the same seeds as vanilla.
+Build an optional terrain generator in `endstone-vanilla` using the existing `ChunkGenerator`
+interface. Aim for fresh worlds that match Minecraft Java Edition for the same version, seed,
+preset, and dimension. Start with the default Overworld, then extend the same approach to the
+Nether and End. Keep `FlatGenerator` and `VoidGenerator` available for custom servers.
 
-### 16.1 Generation off the game thread
+### 16.1 Seed compatibility and reference worlds
 
-1. Generate chunks on a thread pool (rayon or tokio blocking tasks). The game loop receives the
-   finished chunks through a channel, as the chunk loader already does for disk loads.
-2. Generators must be `Send + Sync` and deterministic for a seed and a chunk position.
-3. Add a pre-generation command (`/pregen <radius>`) with progress output.
+1. Pin the reference to the Minecraft Java Edition version Endstone targets. Use that version's
+   vanilla worldgen data for noise settings, density functions, biome parameters, surface rules,
+   features, and structures where available. Port the generation logic those settings depend on.
+2. Match Java's 64-bit seed handling, including negative seeds and text-to-seed conversion if
+   seed strings are accepted. Reproduce the random sources, seed derivation, and random call
+   order used by each generation stage.
+3. Generate reference chunks with the matching vanilla server. Compare biome grids, heightmaps,
+   block states, and structure starts at fixed seed and coordinate pairs. Include negative
+   coordinates and neighboring chunks. Report differences by dimension and generation stage
+   so each remaining gap is visible.
 
-### 16.2 Noise terrain
+Status: done.
 
-1. Add a noise library (for example `noise` or `fastnoise-lite`). Use 2D noise for height and 3D
-   noise for overhangs and caves.
-2. Use a density function model: a tree of noise, math and spline nodes. This model is the same
-   idea as vanilla, so a developer can build terrain from parts.
-3. Add a biome source (noise for temperature and humidity, then a lookup table). Blend the
-   height at biome borders.
-4. Surface rules for each biome (grass and dirt, sand, snow, stone).
-5. Caves (3D noise "cheese" and "spaghetti" caves) and aquifers (water level).
+- `endstone_vanilla::worldgen::random` ports `LegacyRandomSource`, `XoroshiroRandomSource`,
+  `WorldgenRandom`, `PositionalRandomFactory`, and `RandomSupport`. `worldgen::seed` ports
+  `WorldOptions.parseSeed` (with Java trim and Unicode digits), `BiomeManager.obfuscateSeed`,
+  and the stage seeds of `RandomState` (noises, named sources, aquifer and other positional
+  factories, end islands, carvers, structure starts and regions, features, original mobs).
+  Unit tests check them against `worldgen/testdata/vectors_26.3.txt`, which
+  `worldgen/testdata/Vectors.java` prints from the vanilla 26.3 classes. All values match.
+- `worldgen::reference` defines the reference seeds and chunk areas (negative coordinates and
+  full neighbor squares in each dimension) and compares a generator by stage: biomes, the four
+  saved heightmaps, terrain shape, block states, and structure starts. In 26.3 the heightmaps
+  use the block tags `blocks_motion_in_heightmap` and `blocks_motion_in_heightmap_no_leaves`, so
+  the comparison reads them from the vanilla data, and a rules check against the saved
+  heightmaps verifies the comparison itself.
+- The `worldgen_reference` testbed downloads the 26.3 server jar (SHA-1 checked), extracts the
+  worldgen data, tags, and dimension types, runs the vanilla server for each seed with forced
+  chunks, and writes Markdown reports to `target/worldgen-reference/26.3/reports/`. The vanilla
+  data is not committed; `fetch` extracts it.
+- The reference worlds are made for the three seeds (52 overworld, 18 nether, and 43 end
+  chunks, all finished). `parse_seed` gives the seed that vanilla saved for all three, which
+  includes the text seed. The heightmap rules check is 100% in each dimension. The flat
+  generator baseline is recorded in the reports, with 0% on all heightmaps as expected.
+- Since 26.1, vanilla keeps the seed in `data/minecraft/world_gen_settings.dat`. `LevelData::read`
+  now reads it from there first, and `LevelData::write` sets the seed in that file. A new file
+  gets the vanilla 26.3 default settings (noise generators for the three dimensions), so vanilla
+  opens a world that Endstone made with the same seed.
+
+### 16.2 Terrain, biomes, and caves
+
+1. Implement vanilla's Perlin-based noise samplers and octave combinations where used. Match
+   their seeding, sampling coordinates, interpolation, and arithmetic against reference values.
+2. Evaluate the target version's density functions, noise router, and splines. Match base
+   terrain and biome placement using the vanilla climate parameters and biome selection rules.
+3. Match surface rules, noise caves, carvers, and aquifers. Compare full columns as well as
+   heightmaps so underground mismatches show up in the reference checks.
+4. Verify the Overworld stages first, then apply the dimension-specific settings and algorithms
+   for the Nether and End.
 
 ### 16.3 Features and structures
 
-1. Ores (veins and blobs), with a height range for each ore.
-2. Trees and plants, placed in a second pass so that they can cross chunk borders. Use a
-   "feature can write to neighbor chunks" step, or generate a chunk with a margin.
-3. Structures from Sponge schematics: a plugin gives a
-   list of schematics, a spacing and a biome filter.
-4. Jigsaw-style structures (rooms joined at connectors) for dungeons. This is optional and can
-   come later.
+1. Match configured and placed features in stage order, starting with ores, trees, and
+   vegetation. Reproduce placement filters, biome rules, and feature-specific randomness.
+2. Match structure placement and piece generation, including spacing, biome checks, template
+   pools, and jigsaw assembly where applicable.
+3. Give generation stages access to the neighboring chunks they need. Verify that features and
+   structures cross chunk borders consistently even when chunks are requested in a different
+   order or generated concurrently.
 
-### 16.4 Presets and tools
+### 16.4 Generation and pre-generation
 
-1. Add islands, plains, and normal terrain presets.
-2. A preview tool that writes a top-down PNG of a generator, so that terrain changes are fast to
-   check without a client.
-3. Later (optional, large): read the vanilla worldgen JSON from the data reports and run vanilla
-   density functions, for servers that want the same terrain as a seed. Write down the cost
-   before you start.
+1. Run generation on worker threads and return finished chunks through a channel. Keep world
+   state on the game loop and preserve existing disk chunks when integrating generated chunks.
+2. Add `/pregen <radius>` with progress reporting. Exercise both pre-generation and on-demand
+   loading and verify they produce the same chunks for the same seed.
 
-Done when: a player flies over generated terrain at sprint speed with view distance 12, and the
-chunks load with no holes and no tick spikes. The same seed gives the same chunks after a
-restart. Trees across chunk borders are not cut.
+Done when: the agreed reference chunks match vanilla for Overworld biome grids, heightmaps, and
+base terrain block states, including surfaces, caves, and aquifers. Verify feature and structure
+placement against reference chunks and record any remaining differences, including Nether and End
+coverage. Confirm the same chunks are generated across restarts, worker counts, and request orders.
+During sprint flight at view distance 12, measure chunk delivery and tick times to check for
+visible holes and generation-related tick spikes.
 
 ## Milestone 17: Remote administration (RCON and Query)
 

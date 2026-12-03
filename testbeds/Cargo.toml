@@ -20,6 +20,8 @@ simple_logger.workspace = true
 anyhow.workspace = true
 uuid = { workspace = true, features = ["v5"] }
 flate2.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha1 = "0.11"
 
 [[bin]]
 name = "entities"
@@ -77,3 +79,8 @@ path = "mobs.rs"
 [[bin]]
 name = "player_bots"
 path = "player_bots.rs"
+
+# A tool, not a server: make vanilla reference worlds and compare world generation with them.
+[[bin]]
+name = "worldgen_reference"
+path = "worldgen_reference.rs"
