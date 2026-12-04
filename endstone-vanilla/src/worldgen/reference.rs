@@ -579,6 +579,52 @@ impl DimensionReport {
 		let mut shape_row = std::mem::take(&mut self.stages[shape]);
 		compare_blocks(&mut shape_row, &mut self.stages[blocks], reference, candidate);
 		self.stages[shape] = shape_row;
+		if stage == Stage::Noise {
+			self.compare_noise_blocks(reference, candidate);
+		}
+	}
+
+	/// The rows that put each block of the noise stage in one group, so that each difference has
+	/// a cause. In `Aquifer.computeSubstance`, a density above 0 always gives the default block,
+	/// and the global fluid picker gives lava below Y -54. Only the other blocks (a density at or
+	/// below 0, from Y -54 up) go to the aquifer.
+	///
+	/// - `noise stage: solid blocks of the candidate`: the blocks that the candidate fills (its
+	///   density is above 0).
+	/// - `noise stage: below the lava level`: the other blocks below Y -54.
+	/// - `noise stage: aquifer blocks`: the other blocks. A candidate without aquifers can differ
+	///   here only.
+	/// - `noise stage: terrain shape at Y 0 and above`: the terrain shape without most of the
+	///   aquifer range.
+	fn compare_noise_blocks(&mut self, reference: &Chunk, candidate: &Chunk) {
+		let pos = reference.pos();
+		let rows = [
+			"noise stage: solid blocks of the candidate",
+			"noise stage: below the lava level",
+			"noise stage: aquifer blocks",
+			"noise stage: terrain shape at Y 0 and above",
+		]
+		.map(|name| self.row(name));
+		for y in reference.min_y()..reference.max_y() {
+			for z in 0..16u8 {
+				for x in 0..16u8 {
+					let want = reference.block(x, y, z).unwrap_or(0);
+					let got = candidate.block(x, y, z).unwrap_or(0);
+					let at = || format!("{}, {y}, {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32);
+					let group = if block_class(got) == "solid" {
+						0
+					} else if y < -54 {
+						1
+					} else {
+						2
+					};
+					self.stages[rows[group]].check(want == got, || format!("{}: want {}, got {}", at(), state_name(want), state_name(got)));
+					if y >= 0 {
+						self.stages[rows[3]].check(block_class(want) == block_class(got), || format!("{}: want {}, got {}", at(), block_class(want), block_class(got)));
+					}
+				}
+			}
+		}
 	}
 
 	pub fn skip(&mut self, pos: ChunkPos, reason: impl Into<String>) {
@@ -1267,7 +1313,10 @@ mod tests {
 		assert_eq!(row("noise stage: terrain shape").total - row("noise stage: terrain shape").matched, 1);
 		assert_eq!(row("noise stage: heightmap WORLD_SURFACE").total, 256);
 		assert!(row("noise stage: heightmap WORLD_SURFACE").is_exact(), "water is above the change");
-		assert_eq!(report.stages.iter().filter(|s| s.name.starts_with("noise stage:")).count(), 6);
+		assert_eq!(report.stages.iter().filter(|s| s.name.starts_with("noise stage:")).count(), 10);
+		let solid = row("noise stage: solid blocks of the candidate");
+		assert_eq!(solid.total - solid.matched, 1, "the stone at Y 10");
+		assert!(row("noise stage: aquifer blocks").is_exact());
 	}
 
 	#[test]

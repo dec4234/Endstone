@@ -16,12 +16,12 @@
 //! - `climate`: the climate parameters and the biome search tree (`Climate`).
 //! - `overworld_biomes`: the overworld biome parameter list (`OverworldBiomeBuilder`) and the
 //!   overworld biome source.
-//! - `overworld`: the overworld generator (`OverworldGenerator`): the vanilla biomes, with flat
-//!   terrain for now.
+//! - `overworld`: the overworld generator (`OverworldGenerator`): the vanilla biomes and the noise
+//!   fill (stone, water, and lava, without aquifers, surface rules, and carvers for now).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //!
-//! The End has its terrain generator (milestone 16.2). The overworld has its biomes, but not its
-//! terrain yet. `vanilla_generator` still uses flat generators for the overworld and the nether.
+//! The End has its terrain generator (milestone 16.2). The overworld has its biomes and its base
+//! terrain shape, but not its aquifers, surface, and carvers yet. `vanilla_generator` still uses flat generators for the overworld and the nether.
 
 pub mod climate;
 pub mod density;

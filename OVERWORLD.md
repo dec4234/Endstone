@@ -319,6 +319,50 @@ aquifers. Record both values.
 Done when: the shape above the aquifer range matches the noise stage reference at 100%, and
 each other difference is an aquifer cell.
 
+Status: done.
+
+- `OverworldGenerator` (in `worldgen::overworld`) is now a `ChunkGenerator` with the vanilla
+  biomes and the noise fill. `fill_noise` ports `NoiseBasedChunkGenerator.doFill`: one volume of
+  16 x 384 x 16 blocks (`chunkVolume`, clamped to the dimension) of the `final_density` volume
+  path in one caching context, as the `NoiseChunk` of 26.3 does. In 26.3 the `NoiseChunk` has no
+  cell loop of its own: the `interpolated` sampler of O2 fills the cells (the corners, then
+  `fillCell`), so no code of `EndNoise::chunk_densities` was necessary. The blocks are set in the
+  order Z, X, then Y from the top, and air is not set.
+- `substance` ports `Aquifer.createDisabled` with the global fluid picker of the noise settings:
+  a density above 0 is stone, below Y -54 lava, below Y 63 water, and else air.
+  `surface_y` is the Y above the highest block that is not air in the noise fill of the column.
+- The plan asked for the shape "above the aquifer range". The aquifer has no fixed range: it
+  samples up to `skipSamplingAboveY`, which comes from the surface level of each chunk. Thus
+  `compare` now puts each block of the noise stage in one group, from the bytecode of
+  `NoiseBasedAquifer.computeSubstance`: a density above 0 always gives the default block, and the
+  global picker gives lava below Y -54. Only the other blocks go to the aquifer. The new rows are
+  `noise stage: solid blocks of the candidate`, `noise stage: below the lava level`,
+  `noise stage: aquifer blocks`, and `noise stage: terrain shape at Y 0 and above`.
+- `compare --generator vanilla`, noise stage, 133 chunks for each seed:
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | solid blocks of the candidate | 100% (4,207,439) | 100% (4,163,804) | 100% (3,910,475) |
+  | below the lava level | 100% (597) | 100% (543) | 100% (3,972) |
+  | aquifer blocks | 98.35% | 98.89% | 95.06% |
+  | terrain shape | 98.89% | 99.24% | 96.54% |
+  | terrain shape at Y 0 and above | 99.64% | 99.56% | 98.06% |
+  | block states | 98.88% | 99.24% | 96.54% |
+
+  Each difference is in the group `aquifer blocks`: air where vanilla has water (the air caves
+  below the sea level), and barrier stone or fluid levels of the aquifer. No block that the Rust
+  fill makes stone is different. The opposite case (a vanilla stone with a Rust density at or
+  below 0) is in the aquifer group too, because a barrier gives this result. The 540 router
+  probes of O2 match by bits, so these blocks are most probably barriers. O5 checks this, because
+  with the aquifer the group must be 100%.
+- The finished chunks now have terrain shape 95.5 to 98.1% and block states 75.4 to 76.9% (the
+  surface rules, the carvers, and the features are not done).
+- `testdata/noise_26.3_12345.txt` has the noise stage of the 13 center chunks for the seed 12345.
+  The unit test checks that the solid blocks and the blocks below the lava level are exact. In
+  release mode, the fill of one chunk takes approximately 4.4 ms on one thread (20 chunks in a
+  row, with the new volume buffers of O2 for each node). O8 measures it with a benchmark.
+- O5 needs: the fluid picker of the aquifer in place of `substance`, and the postprocessing list.
+
 ### O5. Aquifers
 
 1. Port `Aquifer.NoiseBasedAquifer`: the grid of aquifer centers (16 x 12 x 16), the

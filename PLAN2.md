@@ -82,8 +82,8 @@ Status: done.
    for the Nether and End.
 
 Status: the End is done. The overworld is in progress: O0 (stage references and probes), O1
-(noise primitives), O2 (density functions and the noise router), and O3 (climate and biomes) are
-done. The nether is not started. See [OVERWORLD.md](OVERWORLD.md) for the
+(noise primitives), O2 (density functions and the noise router), O3 (climate and biomes), and O4
+(the noise fill, without aquifers) are done. The nether is not started. See [OVERWORLD.md](OVERWORLD.md) for the
 overworld plan and the status of each part.
 
 - `worldgen::noise` ports the 26.3 noise samplers. Since 26.1 the density functions calculate in
