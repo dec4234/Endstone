@@ -7,16 +7,26 @@
 //!   legacy blended noise), and the noise and shift density functions.
 //! - `noises`: the vanilla `worldgen/noise` entries (`NoiseData`).
 //! - `spline`: `CubicSpline`, for the terrain shape splines.
+//! - `interval`: `Interval`, the value ranges of the density functions.
+//! - `density`: the density functions as a typed tree (the data pack form).
+//! - `sampler`: the vanilla density function compiler and the compiled samplers (the point path
+//!   and the volume path).
+//! - `router`: the overworld density functions and noise router (`NoiseRouterData` and
+//!   `TerrainProvider`).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //!
 //! The End has its terrain generator (milestone 16.2). The overworld and the nether still use flat
 //! generators (see `vanilla_generator`).
 
+pub mod density;
 pub mod end;
+pub mod interval;
 pub mod noise;
 pub mod noises;
 pub mod random;
 pub mod reference;
+pub mod router;
+pub mod sampler;
 pub mod seed;
 pub mod spline;
 #[cfg(test)]

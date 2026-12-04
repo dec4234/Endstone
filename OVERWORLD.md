@@ -142,8 +142,7 @@ Status: done, except the new areas in the finished worlds (see below).
 - Remaining: the finished worlds do not have the 81 chunks of the new areas yet, so `compare`
   skips them. Run `generate --accept-eula` one time to make the worlds again (it sees the new
   areas).
-- The probes have no Rust router to compare with until O2. `compare` reads them and shows the
-  count.
+- Since O2, `compare` computes each probe with the Rust router (see the status of O2).
 
 ### O1. Noise primitives
 
@@ -205,6 +204,49 @@ Verify: `check-data` shows the same tree as the data pack. The router probes of 
 bits for each output, at each point.
 
 Done when: all router probes match.
+
+Status: done.
+
+- `worldgen::density` has the density functions as a typed tree (`DensityFunction`): the types
+  that the overworld uses, the cache markers, `slice`, and the references to registry entries.
+  Each type has its value range (`worldgen::interval`, a port of `Interval`), its domain axes,
+  and its data pack form (`to_json`). The `range` of a spline (not done in O1) is in this module.
+- `worldgen::sampler` ports `DensityFunctionCompiler` and the samplers. Before it compiles a
+  function, the compiler changes the tree as vanilla does: it inlines the references, it makes
+  one shared cache for equal cache inputs (also between different functions), and it puts each
+  function in `slice` functions for the axes that its value does not use (`SliceUniformAxes`).
+  The volume path of a slice samples a smaller volume and copies the values, so the slices
+  change float bits. The samplers have the special forms of vanilla for constant operands (for
+  example, `x - c` is `x + (-c)` and `x / c` is `x * (1 / c)`), and `min` and `max` use the
+  ranges of their operands. Each sampler has the point path and the volume path.
+- The caches are not only markers. `SamplerContext` ports the vanilla cache cells: in the
+  context of a `NoiseChunk`, a point in the last volume of a cache gets the volume value.
+  `find_top_surface` samples its density by points in its volume path, so
+  `preliminary_surface_level` and `chunk_surface_level` need this to match by bits. O8 uses
+  the same caches for speed.
+- `old_blended_noise` compiles to the vanilla samplers (`lerp`, `clamp`, and three noise
+  samplers of smeared Perlin stacks). `SmearedPerlinNoise` and `SmearedFbm` now also have the
+  point path, which has a different operation order than the volume path.
+- `worldgen::router` ports `NoiseRouterData` (the default, large biomes, and amplified overworld
+  functions, the caves, the ore veins, and the aquifer functions) and `TerrainProvider`.
+  `OverworldNoise` compiles the functions for one seed. The blending functions have their new
+  world values, and the beardifier is 0.
+- `check-data` now also compares the density functions (51 of 51 the same: the entries at the
+  top of `density_function/` and the three overworld folders) and the router and aquifer fields
+  of the three overworld noise settings (42 of 42 the same). The large biomes and amplified
+  presets have only this JSON check.
+- `compare` computes each probe with the Rust router: 540 of 540 values match by bits on the
+  point path and on the volume path, for each of the three seeds (2 s for each seed in release
+  mode). The report of each seed has a section for the probes.
+- `testdata/probes_26.3_12345.txt` is a copy of the probe file of the seed 12345. The unit tests
+  check all its point values and the volume values at two points, so `cargo test` checks the
+  router without the reference worlds.
+- Not ported: the types that the overworld does not use (`end_outer_islands`,
+  `distance_to_point`, `pow`, the round types, `sqrt`, `reciprocal`, `log`, `sign`, and the
+  `repeat` and `mirrored_repeat` tilings). The nether needs none of them. The End generator
+  (`end.rs`) is still hand-written code.
+- The volume path makes a new buffer for each node of the tree. This is correct but slow. O8
+  handles the speed.
 
 ### O3. Climate and biomes
 

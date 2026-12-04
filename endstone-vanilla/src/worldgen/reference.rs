@@ -19,9 +19,10 @@
 //!
 //! The finished chunks have features, so a correct base terrain cannot match them exactly. For
 //! the overworld, `StageDump.java` also writes the chunks after each generation stage
-//! (`StageReference`), and the router values at fixed points (`Probe`). `compare` then has the
-//! rows `<stage> stage: ...` for the `biomes`, `noise`, `surface`, and `carvers` stages. The
-//! heightmaps of a stage come from its blocks. The row `stage reference check: biomes` compares
+//! (`StageReference`), and the router values at fixed points (`Probe`, which `compare_probes`
+//! computes with the Rust router). `compare` then has the rows `<stage> stage: ...` for the
+//! `biomes`, `noise`, `surface`, and `carvers` stages. The heightmaps of a stage come from its
+//! blocks. The row `stage reference check: biomes` compares
 //! the biomes stage with the finished vanilla chunks, so it must be 100%.
 
 use endstone::instance::block::{block_info, is_air, is_fluid};
@@ -842,24 +843,33 @@ pub struct DataCheck {
 	pub differences: Vec<String>,
 }
 
-/// Compare the Rust noises (`noises::ALL`) with `worldgen/noise` of an extracted data pack (the
-/// folder that has `data/`). Each noise must be in both, with the same JSON.
-pub fn check_noise_data(data_root: &Path) -> anyhow::Result<DataCheck> {
-	let dir = data_root.join("data").join("minecraft").join("worldgen").join("noise");
+/// Each JSON file in `dir` and its subfolders, by key (`minecraft:<path without .json>`).
+fn read_json_folder(dir: &Path) -> anyhow::Result<BTreeMap<String, serde_json::Value>> {
 	let mut pack = BTreeMap::new();
-	let mut stack = vec![dir.clone()];
+	let mut stack = vec![dir.to_path_buf()];
 	while let Some(folder) = stack.pop() {
 		for entry in std::fs::read_dir(&folder).map_err(|e| anyhow::anyhow!("{}: {e}", folder.display()))? {
 			let path = entry?.path();
 			if path.is_dir() {
 				stack.push(path);
 			} else if path.extension().is_some_and(|e| e == "json") {
-				let key = format!("minecraft:{}", path.strip_prefix(&dir)?.with_extension("").to_string_lossy().replace('\\', "/"));
+				let key = format!("minecraft:{}", path.strip_prefix(dir)?.with_extension("").to_string_lossy().replace('\\', "/"));
 				let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
 				pack.insert(key, value);
 			}
 		}
 	}
+	Ok(pack)
+}
+
+fn worldgen_dir(data_root: &Path, folder: &str) -> std::path::PathBuf {
+	data_root.join("data").join("minecraft").join("worldgen").join(folder)
+}
+
+/// Compare the Rust noises (`noises::ALL`) with `worldgen/noise` of an extracted data pack (the
+/// folder that has `data/`). Each noise must be in both, with the same JSON.
+pub fn check_noise_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	let mut pack = read_json_folder(&worldgen_dir(data_root, "noise"))?;
 	let mut check = DataCheck {
 		name: "worldgen/noise".into(),
 		..DataCheck::default()
@@ -878,6 +888,149 @@ pub fn check_noise_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	Ok(check)
 }
 
+/// The data pack folders of `worldgen/density_function` that `router::registry` makes: the
+/// entries at the top and the three overworld presets. The nether and End entries are not ported.
+fn is_ported_density_function(key: &str) -> bool {
+	let path = key.strip_prefix("minecraft:").unwrap_or(key);
+	!path.contains('/') || ["overworld/", "overworld_amplified/", "overworld_large_biomes/"].iter().any(|p| path.starts_with(p))
+}
+
+/// Compare the Rust density functions (`router::registry`) with `worldgen/density_function` of an
+/// extracted data pack.
+pub fn check_density_function_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	let mut pack = read_json_folder(&worldgen_dir(data_root, "density_function"))?;
+	pack.retain(|key, _| is_ported_density_function(key));
+	let mut check = DataCheck {
+		name: "worldgen/density_function".into(),
+		..DataCheck::default()
+	};
+	for (key, function) in &super::router::registry().functions {
+		let ours = function.to_json();
+		match pack.remove(key) {
+			None => check.differences.push(format!("{key}: not in the data pack")),
+			Some(theirs) if theirs == ours => check.same += 1,
+			Some(theirs) => check.differences.push(format!("{key}: {}", json_difference(&theirs, &ours, ""))),
+		}
+	}
+	for key in pack.keys() {
+		check.differences.push(format!("{key}: not in the Rust density functions"));
+	}
+	Ok(check)
+}
+
+/// Compare the noise router and the aquifer functions of each overworld preset with
+/// `worldgen/noise_settings` of an extracted data pack.
+pub fn check_noise_settings_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	use super::router::{AquiferFunctions, NoiseRouter, OverworldPreset};
+	let dir = worldgen_dir(data_root, "noise_settings");
+	let mut check = DataCheck {
+		name: "worldgen/noise_settings (router and aquifers)".into(),
+		..DataCheck::default()
+	};
+	for preset in OverworldPreset::ALL {
+		let name = preset.settings_name();
+		let path = dir.join(format!("{name}.json"));
+		let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?)?;
+		let router = NoiseRouter::overworld(preset);
+		let aquifers = AquiferFunctions::overworld(preset);
+		let groups = [("noise_router", router.fields().to_vec()), ("aquifers", aquifers.fields().to_vec())];
+		for (group, fields) in groups {
+			for (field, function) in fields {
+				let ours = function.to_json();
+				match settings.get(group).and_then(|g| g.get(field)) {
+					None => check.differences.push(format!("{name} {group}.{field}: not in the data pack")),
+					Some(theirs) if *theirs == ours => check.same += 1,
+					Some(theirs) => check.differences.push(format!("{name} {group}.{field}: {}", json_difference(theirs, &ours, ""))),
+				}
+			}
+		}
+	}
+	Ok(check)
+}
+
+/// The first place where two JSON values differ, as a path and the two values.
+fn json_difference(theirs: &serde_json::Value, ours: &serde_json::Value, path: &str) -> String {
+	use serde_json::Value;
+	match (theirs, ours) {
+		(Value::Object(a), Value::Object(b)) => {
+			for key in a.keys().chain(b.keys()) {
+				if a.get(key) != b.get(key) {
+					return match (a.get(key), b.get(key)) {
+						(Some(x), Some(y)) => json_difference(x, y, &format!("{path}.{key}")),
+						(x, y) => format!("at `{path}.{key}`: data pack {x:?}, Rust {y:?}"),
+					};
+				}
+			}
+			format!("at `{path}`: equal")
+		}
+		(Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+			for (i, (x, y)) in a.iter().zip(b).enumerate() {
+				if x != y {
+					return json_difference(x, y, &format!("{path}[{i}]"));
+				}
+			}
+			format!("at `{path}`: equal")
+		}
+		_ => format!("at `{path}`: data pack {theirs}, Rust {ours}"),
+	}
+}
+
+/// The result of the router probes of one seed: the values that match by bits on each path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbeCheck {
+	pub total: usize,
+	/// The values of the point path (`sampleValue`) that match.
+	pub point_same: usize,
+	/// The values of the volume path (`sampleVolume` in a `NoiseChunk`) that match.
+	pub volume_same: usize,
+	/// A line for each value that does not match, or each function that the Rust router does not
+	/// have.
+	pub differences: Vec<String>,
+}
+
+/// Compute each probe of `StageDump.java` with the Rust overworld router of `seed`, on the two
+/// paths. As in StageDump, the point path has no caches, and the volume path samples the whole
+/// chunk (Y -64 to 320) in one caching context for each probe point, with the functions in the
+/// order of the file.
+pub fn compare_probes(seed: i64, probes: &[Probe<'_>]) -> ProbeCheck {
+	use super::noise::DensityVolume;
+	use super::router::{OverworldNoise, OverworldPreset};
+	use super::sampler::SamplerContext;
+	let mut noise = OverworldNoise::new(seed, OverworldPreset::Default);
+	let mut check = ProbeCheck::default();
+	let mut current: Option<((i32, i32, i32), SamplerContext)> = None;
+	for probe in probes {
+		check.total += 1;
+		let point = (probe.x, probe.y, probe.z);
+		if current.as_ref().is_none_or(|(p, _)| *p != point) {
+			current = Some((point, SamplerContext::cached()));
+		}
+		let (_, context) = current.as_mut().expect("a context");
+		let Some(function) = noise.probe_function(probe.function) else {
+			check.differences.push(format!("{}: not in the Rust router", probe.function));
+			continue;
+		};
+		let sampler = noise.sampler(&function);
+		let point_value = sampler.sample(&mut super::sampler::SamplerContext::uncached(), probe.x, probe.y, probe.z);
+		let volume = DensityVolume::new(16, 384, 16, probe.x.div_euclid(16) * 16, -64, probe.z.div_euclid(16) * 16);
+		let mut buffer = vec![0.0f32; volume.size()];
+		sampler.sample_volume(context, &mut buffer, &volume);
+		let volume_value = volume.index_of_block(probe.x, probe.y, probe.z).map_or(f32::NAN, |i| buffer[i]);
+		let at = format!("{} at {} {} {}", probe.function, probe.x, probe.y, probe.z);
+		if point_value.to_bits() == probe.point.to_bits() {
+			check.point_same += 1;
+		} else {
+			check.differences.push(format!("{at}: point vanilla {}, Rust {point_value}", probe.point));
+		}
+		if volume_value.to_bits() == probe.volume.to_bits() {
+			check.volume_same += 1;
+		} else {
+			check.differences.push(format!("{at}: volume vanilla {}, Rust {volume_value}", probe.volume));
+		}
+	}
+	check
+}
+
 /// The comparison of one reference world.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeedReport {
@@ -890,6 +1043,8 @@ pub struct SeedReport {
 	/// The name of the candidate generator.
 	pub generator: String,
 	pub dimensions: Vec<DimensionReport>,
+	/// The router probes of the overworld, if the stage references exist.
+	pub probes: Option<ProbeCheck>,
 }
 
 impl SeedReport {
@@ -905,6 +1060,17 @@ impl SeedReport {
 			(a, b) => format!("DIFFERENT: parse_seed gives {a:?}, the world has {b:?}"),
 		};
 		let _ = writeln!(out, "- Seed text to seed: {seed_check}\n");
+		if let Some(p) = &self.probes {
+			let _ = writeln!(out, "## Overworld router probes\n");
+			let _ = writeln!(out, "{} values: point path {} the same, volume path {} the same (by bits).\n", p.total, p.point_same, p.volume_same);
+			for d in p.differences.iter().take(40) {
+				let _ = writeln!(out, "- {d}");
+			}
+			if p.differences.len() > 40 {
+				let _ = writeln!(out, "- ... and {} more", p.differences.len() - 40);
+			}
+			let _ = writeln!(out);
+		}
 		for d in &self.dimensions {
 			let _ = writeln!(out, "## {}\n", d.dimension);
 			let _ = writeln!(out, "{} chunks compared, {} skipped.\n", d.compared, d.skipped.len());
@@ -1030,6 +1196,7 @@ mod tests {
 			level_seed: Some(1),
 			generator: "flat".into(),
 			dimensions: vec![report],
+			probes: None,
 		}
 		.to_markdown();
 		assert!(text.contains("| block states | 98048 | 98304 | 99.74% |"), "{text}");

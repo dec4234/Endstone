@@ -12,6 +12,7 @@
 //! The 3D samplers use the arithmetic of the volume path (`addToVolume`), because chunk
 //! generation fills its densities with that path.
 
+use super::interval::Interval;
 use super::random::RandomSource;
 
 /// `Mth.floor(double)`: `(int) Math.floor(value)`. The Rust cast saturates like the Java cast.
@@ -175,6 +176,28 @@ impl GradientNoise {
 	fn permute_to_grad(&self, i: i32) -> [i32; 3] {
 		GRADIENT[(self.permute(i) & 15) as usize]
 	}
+
+	/// `PerlinNoise.sampleAndLerp`: the point path. `ry` is the relative Y of the gradients, and
+	/// `original_ry` is the relative Y of the interpolation (they differ for the smeared noise).
+	#[allow(clippy::too_many_arguments)]
+	fn sample_and_lerp(&self, x: i32, y: i32, z: i32, rx: f32, ry: f32, rz: f32, original_ry: f32) -> f32 {
+		let n = self;
+		let x0 = n.permute(x);
+		let x1 = n.permute(x.wrapping_add(1));
+		let xy00 = n.permute(x0.wrapping_add(y));
+		let xy01 = n.permute(x0.wrapping_add(y).wrapping_add(1));
+		let xy10 = n.permute(x1.wrapping_add(y));
+		let xy11 = n.permute(x1.wrapping_add(y).wrapping_add(1));
+		let d000 = grad_dot(n.permute(xy00.wrapping_add(z)), rx, ry, rz);
+		let d100 = grad_dot(n.permute(xy10.wrapping_add(z)), rx - 1.0, ry, rz);
+		let d010 = grad_dot(n.permute(xy01.wrapping_add(z)), rx, ry - 1.0, rz);
+		let d110 = grad_dot(n.permute(xy11.wrapping_add(z)), rx - 1.0, ry - 1.0, rz);
+		let d001 = grad_dot(n.permute(xy00.wrapping_add(z).wrapping_add(1)), rx, ry, rz - 1.0);
+		let d101 = grad_dot(n.permute(xy10.wrapping_add(z).wrapping_add(1)), rx - 1.0, ry, rz - 1.0);
+		let d011 = grad_dot(n.permute(xy01.wrapping_add(z).wrapping_add(1)), rx, ry - 1.0, rz - 1.0);
+		let d111 = grad_dot(n.permute(xy11.wrapping_add(z).wrapping_add(1)), rx - 1.0, ry - 1.0, rz - 1.0);
+		lerp3(smoothstep(rx), smoothstep(original_ry), smoothstep(rz), d000, d100, d010, d110, d001, d101, d011, d111)
+	}
 }
 
 /// `GradientNoise.Gradient.dotXz(float, float)`.
@@ -291,27 +314,7 @@ impl PerlinNoise {
 		let rx = (x - fx as f64) as f32;
 		let ry = (y - fy as f64) as f32;
 		let rz = (z - fz as f64) as f32;
-		self.sample_and_lerp(fx, fy, fz, rx, ry, rz)
-	}
-
-	/// `sampleAndLerp`.
-	fn sample_and_lerp(&self, x: i32, y: i32, z: i32, rx: f32, ry: f32, rz: f32) -> f32 {
-		let n = &self.base;
-		let x0 = n.permute(x);
-		let x1 = n.permute(x.wrapping_add(1));
-		let xy00 = n.permute(x0.wrapping_add(y));
-		let xy01 = n.permute(x0.wrapping_add(y).wrapping_add(1));
-		let xy10 = n.permute(x1.wrapping_add(y));
-		let xy11 = n.permute(x1.wrapping_add(y).wrapping_add(1));
-		let d000 = grad_dot(n.permute(xy00.wrapping_add(z)), rx, ry, rz);
-		let d100 = grad_dot(n.permute(xy10.wrapping_add(z)), rx - 1.0, ry, rz);
-		let d010 = grad_dot(n.permute(xy01.wrapping_add(z)), rx, ry - 1.0, rz);
-		let d110 = grad_dot(n.permute(xy11.wrapping_add(z)), rx - 1.0, ry - 1.0, rz);
-		let d001 = grad_dot(n.permute(xy00.wrapping_add(z).wrapping_add(1)), rx, ry, rz - 1.0);
-		let d101 = grad_dot(n.permute(xy10.wrapping_add(z).wrapping_add(1)), rx - 1.0, ry, rz - 1.0);
-		let d011 = grad_dot(n.permute(xy01.wrapping_add(z).wrapping_add(1)), rx, ry - 1.0, rz - 1.0);
-		let d111 = grad_dot(n.permute(xy11.wrapping_add(z).wrapping_add(1)), rx - 1.0, ry - 1.0, rz - 1.0);
-		lerp3(smoothstep(rx), smoothstep(ry), smoothstep(rz), d000, d100, d010, d110, d001, d101, d011, d111)
+		self.base.sample_and_lerp(fx, fy, fz, rx, ry, rz, ry)
 	}
 
 	/// `addToVolume`: add `amplitude` times the noise at each block of `volume` to `buffer`. The
@@ -934,6 +937,41 @@ impl SmearedPerlinNoise {
 		floor(value / self.fudge_y_scale + 1.0e-7f32 as f64) as f64 * self.fudge_y_scale
 	}
 
+	/// `SmearedPerlinNoise.range(fudgeYScale)`.
+	pub fn range_of(fudge_y_scale: f64) -> Interval {
+		Interval::of_symmetric((fudge_y_scale.abs() + 2.0) as f32)
+	}
+
+	/// `get(double, double, double)`: the point path (`sampleValue`). The gradients use the
+	/// smeared relative Y, and the interpolation uses the plain relative Y.
+	pub fn get(&self, x_raw: f64, y_raw: f64, z_raw: f64) -> f32 {
+		let n = &self.base;
+		let x = wrap(x_raw) + n.offset_x;
+		let y = wrap(y_raw) + n.offset_y;
+		let z = wrap(z_raw) + n.offset_z;
+		let (fx, fy, fz) = (floor(x), floor(y), floor(z));
+		let rx = (x - fx as f64) as f32;
+		let ry = y - fy as f64;
+		let rz = (z - fz as f64) as f32;
+		let fudged = (ry - self.fudge_y(y_raw, ry)) as f32;
+		n.sample_and_lerp(fx, fy, fz, rx, fudged, rz, ry as f32)
+	}
+
+	/// `addToVolume`: add `amplitude` times the noise at each block of `volume` to `buffer`.
+	pub fn add_to_volume(&self, buffer: &mut [f32], volume: &DensityVolume, xz_scale: f64, y_scale: f64, amplitude: f32) {
+		let mut index = 0;
+		for iz in 0..volume.size_z {
+			let z = volume.block_z(iz) as f64 * xz_scale;
+			for ix in 0..volume.size_x {
+				let x = volume.block_x(ix) as f64 * xz_scale;
+				for iy in 0..volume.size_y {
+					buffer[index] += amplitude * self.sample(x, volume.block_y(iy) as f64 * y_scale, z);
+					index += 1;
+				}
+			}
+		}
+	}
+
 	/// The noise at the scaled coordinates (`block * scale`), as `addToVolume` calculates it.
 	pub fn sample(&self, x_raw: f64, y_raw: f64, z_raw: f64) -> f32 {
 		let n = &self.base;
@@ -1015,6 +1053,37 @@ impl SmearedFbm {
 		}
 	}
 
+	/// `NoiseStack.get`: the point path, at `(x, y, z) * frequency` for each layer.
+	pub fn get(&self, x: f64, y: f64, z: f64) -> f32 {
+		let mut value = 0.0f32;
+		for (noise, frequency, amplitude) in &self.layers {
+			value += amplitude * noise.get(x * frequency, y * frequency, z * frequency);
+		}
+		value
+	}
+
+	/// `NoiseStack.addToVolume`: the volume path, with the scales times the frequency of each layer.
+	pub fn add_to_volume(&self, buffer: &mut [f32], volume: &DensityVolume, xz_scale: f64, y_scale: f64, amplitude: f32) {
+		for (noise, frequency, layer_amplitude) in &self.layers {
+			noise.add_to_volume(buffer, volume, xz_scale * frequency, y_scale * frequency, amplitude * layer_amplitude);
+		}
+	}
+
+	/// `BlendedNoise.computeFbmRange`: the range of a stack that `new` makes with these values.
+	pub fn range_of(first_octave: i32, fudge_y_scale: f64, total_amplitude: f64) -> Interval {
+		let octaves = -first_octave + 1;
+		let mut frequency = 1.0;
+		let mut amplitude = total_amplitude / (2.0f64.powi(octaves) - 1.0);
+		let mut range = Interval::of_exact(0.0);
+		for _ in 0..octaves {
+			let layer = Interval::mul(SmearedPerlinNoise::range_of(fudge_y_scale * frequency), Interval::of_exact(amplitude as f32));
+			range = Interval::add(range, layer);
+			frequency /= 2.0;
+			amplitude *= 2.0;
+		}
+		range
+	}
+
 	/// The value at a block, with the coordinate scales of a `NoiseFunction` sampler.
 	pub fn sample(&self, x: i32, y: i32, z: i32, xz_scale: f64, y_scale: f64) -> f32 {
 		let mut total = 0.0f32;
@@ -1050,16 +1119,38 @@ pub struct BlendedNoise {
 	main_y_scale: f64,
 }
 
+impl BlendedNoiseSettings {
+	/// `xzMultiplier` and `yMultiplier`.
+	pub fn multipliers(&self) -> (f64, f64) {
+		(684.412 * self.xz_scale, 684.412 * self.y_scale)
+	}
+
+	/// `createFbmSet`: the min limit, max limit, and main noise stacks, in this order from `random`.
+	pub fn create_fbm_set(&self, random: &mut impl RandomSource) -> [SmearedFbm; 3] {
+		let (_, y_multiplier) = self.multipliers();
+		let limit_smear = y_multiplier * self.smear_scale_multiplier;
+		let main_smear = limit_smear / self.y_factor;
+		let min_limit = SmearedFbm::new(random, -15, limit_smear, BLENDED_LIMIT_FACTOR);
+		let max_limit = SmearedFbm::new(random, -15, limit_smear, BLENDED_LIMIT_FACTOR);
+		let main = SmearedFbm::new(random, -7, main_smear, 12.75);
+		[min_limit, max_limit, main]
+	}
+
+	/// `BlendedNoise.range`: the range of the limit noise.
+	pub fn range(&self) -> Interval {
+		let (_, y_multiplier) = self.multipliers();
+		SmearedFbm::range_of(-15, y_multiplier * self.smear_scale_multiplier, BLENDED_LIMIT_FACTOR)
+	}
+}
+
+/// `BlendedNoise.LIMIT_FACTOR`: `(double) 0.99998474F`.
+const BLENDED_LIMIT_FACTOR: f64 = 0.9999847412109375;
+
 impl BlendedNoise {
 	/// `compileSampler(random)`: `random` is the source of `BlendedNoise.NOISE_SEED`.
 	pub fn new(settings: BlendedNoiseSettings, random: &mut impl RandomSource) -> Self {
-		let xz_multiplier = 684.412 * settings.xz_scale;
-		let y_multiplier = 684.412 * settings.y_scale;
-		let limit_smear = y_multiplier * settings.smear_scale_multiplier;
-		let main_smear = limit_smear / settings.y_factor;
-		let min_limit = SmearedFbm::new(random, -15, limit_smear, 0.9999847412109375);
-		let max_limit = SmearedFbm::new(random, -15, limit_smear, 0.9999847412109375);
-		let main = SmearedFbm::new(random, -7, main_smear, 12.75);
+		let (xz_multiplier, y_multiplier) = settings.multipliers();
+		let [min_limit, max_limit, main] = settings.create_fbm_set(random);
 		Self {
 			min_limit,
 			max_limit,

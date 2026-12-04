@@ -12,14 +12,16 @@
 //! #    run StageDump.java (no server) for the overworld stage references and the router probes.
 //! #    `--accept-eula` writes `eula=true`: you accept the Minecraft EULA (https://aka.ms/MinecraftEULA).
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- generate --accept-eula
-//! # 3. Compare a generator with the reference chunks and the stage references. The reports go
-//! #    to target/worldgen-reference/26.3/reports/.
+//! # 3. Compare a generator with the reference chunks and the stage references, and compute the
+//! #    router probes with the Rust overworld router. The reports go to
+//! #    target/worldgen-reference/26.3/reports/.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator flat
 //! # 4. Compare the vanilla generators of Endstone (the End terrain, flat for the others).
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
 //! # Only the stage references (StageDump.java, no server and no EULA), for worlds that exist.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- stages
-//! # 5. Compare the data that the Rust code makes (the noises) with the extracted data pack.
+//! # 5. Compare the data that the Rust code makes (the noises, the density functions, and the
+//! #    overworld noise routers) with the extracted data pack.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- check-data
 //! ```
 //!
@@ -34,8 +36,8 @@ use endstone::instance::generator::{ChunkGenerator, VoidGenerator};
 use endstone_vanilla::storage::LevelStorage;
 use endstone_vanilla::storage::level_dat::read_world_seed;
 use endstone_vanilla::worldgen::reference::{
-	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, SeedReport, Stage, StageReference,
-	check_noise_data, dimension_type, parse_probes,
+	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, SeedReport, Stage,
+	StageReference, check_density_function_data, check_noise_data, check_noise_settings_data, compare_probes, dimension_type, parse_probes,
 };
 use endstone_vanilla::worldgen::seed::parse_seed;
 use endstone_vanilla::worldgen::{SERVER_JAR_SHA1, SERVER_JAR_URL, TARGET_VERSION, WORLDGEN_DATA_FOLDERS};
@@ -514,6 +516,7 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 			level_seed: read_world_seed(&storage.level_dat())?,
 			generator: options.generator.clone(),
 			dimensions: Vec::new(),
+			probes: None,
 		};
 		for key in [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER, DimensionKey::THE_END] {
 			let dimension = dimension_type(key).expect("a vanilla dimension");
@@ -523,7 +526,11 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 			let mut dimension_report = DimensionReport::new(key);
 			// The stage references are for the overworld only.
 			let stages = if key == DimensionKey::OVERWORLD {
-				load_stages(&dir, &dimension)?
+				let loaded = load_stages(&dir, &dimension, seed)?;
+				loaded.map(|(stages, probes)| {
+					report.probes = Some(probes);
+					stages
+				})
 			} else {
 				None
 			};
@@ -570,8 +577,9 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 	Ok(())
 }
 
-/// The stage references of a seed, or `None` (with a note) if StageDump has not run for it.
-fn load_stages(dir: &Path, dimension: &endstone::instance::dimension::DimensionType) -> anyhow::Result<Option<StageReference>> {
+/// The stage references of a seed and the result of its router probes, or `None` (with a note) if
+/// StageDump has not run for it.
+fn load_stages(dir: &Path, dimension: &endstone::instance::dimension::DimensionType, seed: i64) -> anyhow::Result<Option<(StageReference, ProbeCheck)>> {
 	let out = dir.join("stages");
 	if !is_complete(&out.join("complete")) {
 		println!("  no stage references for the current areas in {}: run `stages` or `generate`", out.display());
@@ -581,13 +589,24 @@ fn load_stages(dir: &Path, dimension: &endstone::instance::dimension::DimensionT
 	let probes_text = std::fs::read_to_string(out.join(PROBES_FILE))?;
 	let probes = parse_probes(&probes_text)?;
 	let functions: HashSet<&str> = probes.iter().map(|p| p.function).collect();
+	let started = Instant::now();
+	let check = compare_probes(seed, &probes);
 	println!(
-		"  stage references: {} records; router probes: {} values of {} functions (no Rust router yet)",
+		"  stage references: {} records; router probes: {} values of {} functions, point path {} the same, volume path {} the same ({:.1} s)",
 		stages.len(),
-		probes.len(),
-		functions.len()
+		check.total,
+		functions.len(),
+		check.point_same,
+		check.volume_same,
+		started.elapsed().as_secs_f64()
 	);
-	Ok(Some(stages))
+	for d in check.differences.iter().take(10) {
+		println!("    - {d}");
+	}
+	if check.differences.len() > 10 {
+		println!("    - ... and {} more (see the report)", check.differences.len() - 10);
+	}
+	Ok(Some((stages, check)))
 }
 
 /// Compare the data that the Rust code makes with the extracted vanilla data pack.
@@ -596,7 +615,7 @@ fn check_data(work: &Path) -> anyhow::Result<()> {
 	if !data.exists() {
 		bail!("no extracted data: run `fetch` first");
 	}
-	let checks = [check_noise_data(&data)?];
+	let checks = [check_noise_data(&data)?, check_density_function_data(&data)?, check_noise_settings_data(&data)?];
 	let mut failed = false;
 	for check in &checks {
 		println!("{}: {} the same, {} different", check.name, check.same, check.differences.len());
