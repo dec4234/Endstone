@@ -199,6 +199,55 @@ impl Default for CacheCell {
 	}
 }
 
+/// A zeroed buffer of the volume path. The buffers of the nodes are as large as the volume (98,304
+/// values for a chunk), so each thread keeps the memory of the buffers that it dropped and gives
+/// it to the next buffers. The values do not change.
+struct Buffer(Vec<f32>);
+
+/// The largest number of free buffers that one thread keeps.
+const MAX_FREE_BUFFERS: usize = 64;
+
+thread_local! {
+	static FREE_BUFFERS: std::cell::RefCell<Vec<Vec<f32>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Buffer {
+	/// A buffer of `size` zeros.
+	fn zeroed(size: usize) -> Self {
+		let mut buffer = FREE_BUFFERS.try_with(|free| free.borrow_mut().pop()).ok().flatten().unwrap_or_default();
+		buffer.clear();
+		buffer.resize(size, 0.0);
+		Self(buffer)
+	}
+}
+
+impl Drop for Buffer {
+	fn drop(&mut self) {
+		let buffer = std::mem::take(&mut self.0);
+		// After the thread-local storage is gone (at the end of the thread), the memory is freed.
+		let _ = FREE_BUFFERS.try_with(|free| {
+			let mut free = free.borrow_mut();
+			if free.len() < MAX_FREE_BUFFERS {
+				free.push(buffer);
+			}
+		});
+	}
+}
+
+impl std::ops::Deref for Buffer {
+	type Target = [f32];
+
+	fn deref(&self) -> &[f32] {
+		&self.0
+	}
+}
+
+impl std::ops::DerefMut for Buffer {
+	fn deref_mut(&mut self) -> &mut [f32] {
+		&mut self.0
+	}
+}
+
 /// `BlockPos.asLong`.
 fn block_pos_key(x: i32, y: i32, z: i32) -> i64 {
 	((x as i64 & 0x3FF_FFFF) << 38) | ((z as i64 & 0x3FF_FFFF) << 12) | (y as i64 & 0xFFF)
@@ -234,7 +283,11 @@ impl SamplerContext {
 			return;
 		};
 		if cell.volume.as_ref() != Some(volume) {
-			let mut buffer = vec![0.0f32; volume.size()];
+			// Use the memory of the old buffer again.
+			cell.volume = None;
+			let mut buffer = std::mem::take(&mut cell.buffer);
+			buffer.clear();
+			buffer.resize(volume.size(), 0.0);
 			input.sample_volume(self, &mut buffer, volume);
 			let cell = self.cell(id).expect("a cached context");
 			cell.volume = Some(*volume);
@@ -460,7 +513,7 @@ impl Sampler {
 					return input.sample(ctx, x, y, z);
 				}
 				let volume = DensityVolume::with_steps(2, 2, 2, x - x_in, y - y_in, z - z_in, cxz, cy, cxz);
-				let mut b = vec![0.0f32; volume.size()];
+				let mut b = Buffer::zeroed(volume.size());
 				input.sample_volume(ctx, &mut b, &volume);
 				let v = |ix, iy, iz| b[volume.index(ix, iy, iz)];
 				lerp3(
@@ -532,7 +585,7 @@ impl Sampler {
 		debug_assert_eq!(out.len(), volume.size());
 		let size = volume.size();
 		let other = |ctx: &mut SamplerContext, s: &Sampler| {
-			let mut b = vec![0.0f32; size];
+			let mut b = Buffer::zeroed(size);
 			s.sample_volume(ctx, &mut b, volume);
 			b
 		};
@@ -541,7 +594,7 @@ impl Sampler {
 			Sampler::Add(l, r) => {
 				l.sample_volume(ctx, out, volume);
 				let r = other(ctx, r);
-				out.iter_mut().zip(r).for_each(|(o, r)| *o += r);
+				out.iter_mut().zip(r.iter()).for_each(|(o, r)| *o += *r);
 			}
 			Sampler::ConstAdd(l, c) => {
 				l.sample_volume(ctx, out, volume);
@@ -550,7 +603,7 @@ impl Sampler {
 			Sampler::Sub(l, r) => {
 				l.sample_volume(ctx, out, volume);
 				let r = other(ctx, r);
-				out.iter_mut().zip(r).for_each(|(o, r)| *o += -r);
+				out.iter_mut().zip(r.iter()).for_each(|(o, r)| *o += -*r);
 			}
 			Sampler::ConstSub(c, r) => {
 				r.sample_volume(ctx, out, volume);
@@ -559,7 +612,7 @@ impl Sampler {
 			Sampler::Mul(l, r) => {
 				l.sample_volume(ctx, out, volume);
 				let r = other(ctx, r);
-				out.iter_mut().zip(r).for_each(|(o, r)| *o *= r);
+				out.iter_mut().zip(r.iter()).for_each(|(o, r)| *o *= *r);
 			}
 			Sampler::ConstMul(l, c) => {
 				l.sample_volume(ctx, out, volume);
@@ -568,7 +621,7 @@ impl Sampler {
 			Sampler::Div(l, r) => {
 				l.sample_volume(ctx, out, volume);
 				let r = other(ctx, r);
-				out.iter_mut().zip(r).for_each(|(o, r)| *o /= r);
+				out.iter_mut().zip(r.iter()).for_each(|(o, r)| *o /= *r);
 			}
 			Sampler::ConstDiv(c, r) => {
 				r.sample_volume(ctx, out, volume);
@@ -577,7 +630,7 @@ impl Sampler {
 			Sampler::Min(l, r, _) => {
 				l.sample_volume(ctx, out, volume);
 				let r = other(ctx, r);
-				out.iter_mut().zip(r).for_each(|(o, r)| {
+				out.iter_mut().zip(r.iter()).for_each(|(o, &r)| {
 					if r < *o {
 						*o = r;
 					}
@@ -586,7 +639,7 @@ impl Sampler {
 			Sampler::Max(l, r, _) => {
 				l.sample_volume(ctx, out, volume);
 				let r = other(ctx, r);
-				out.iter_mut().zip(r).for_each(|(o, r)| {
+				out.iter_mut().zip(r.iter()).for_each(|(o, &r)| {
 					if r > *o {
 						*o = r;
 					}
@@ -709,7 +762,7 @@ impl Sampler {
 				samplers,
 			} => {
 				input.sample_volume(ctx, out, volume);
-				let buffers: Vec<Vec<f32>> = samplers.iter().map(|s| other(ctx, s)).collect();
+				let buffers: Vec<Buffer> = samplers.iter().map(|s| other(ctx, s)).collect();
 				for i in 0..size {
 					out[i] = buffers[select_interval(thresholds, samplers.len(), out[i])][i];
 				}
@@ -736,7 +789,7 @@ impl Sampler {
 				coordinates,
 			} => {
 				// `BufferSplineInput`: each coordinate fills its volume when the spline first needs it.
-				let mut buffers: Vec<Option<Vec<f32>>> = (0..coordinates.len()).map(|_| None).collect();
+				let mut buffers: Vec<Option<Buffer>> = (0..coordinates.len()).map(|_| None).collect();
 				for (i, o) in out.iter_mut().enumerate() {
 					*o = spline.sample(&mut |&c| {
 						if buffers[c].is_none() {
@@ -785,7 +838,7 @@ impl Sampler {
 			}
 			Sampler::ShiftB(noise) => {
 				let transposed = DensityVolume::with_steps(volume.size_z, volume.size_x, 1, volume.min_z, volume.min_x, 0, volume.step_z, volume.step_x, 1);
-				let mut plane = vec![0.0f32; transposed.size()];
+				let mut plane = Buffer::zeroed(transposed.size());
 				noise.add_to_volume(&mut plane, &transposed, 0.25, 0.25, 4.0);
 				for iz in 0..volume.size_z {
 					for ix in 0..volume.size_x {
@@ -838,7 +891,7 @@ impl Sampler {
 						volume.min_y,
 						volume.min_z,
 					);
-					let mut b = vec![0.0f32; blocks.size()];
+					let mut b = Buffer::zeroed(blocks.size());
 					self.interpolate_block_step(ctx, &mut b, &blocks);
 					for iz in 0..volume.size_z {
 						for ix in 0..volume.size_x {
@@ -854,7 +907,7 @@ impl Sampler {
 					return input.sample_volume(ctx, out, volume);
 				}
 				let iv = DensityVolume::with_steps(1, volume.size_y, volume.size_z, *sx, volume.min_y, volume.min_z, volume.step_x, volume.step_y, volume.step_z);
-				let mut b = vec![0.0f32; iv.size()];
+				let mut b = Buffer::zeroed(iv.size());
 				input.sample_volume(ctx, &mut b, &iv);
 				let mut index = 0;
 				for iz in 0..volume.size_z {
@@ -871,7 +924,7 @@ impl Sampler {
 					return input.sample_volume(ctx, out, volume);
 				}
 				let iv = DensityVolume::with_steps(volume.size_x, 1, volume.size_z, volume.min_x, *sy, volume.min_z, volume.step_x, volume.step_y, volume.step_z);
-				let mut b = vec![0.0f32; iv.size()];
+				let mut b = Buffer::zeroed(iv.size());
 				input.sample_volume(ctx, &mut b, &iv);
 				for iz in 0..volume.size_z {
 					for ix in 0..volume.size_x {
@@ -885,7 +938,7 @@ impl Sampler {
 					return input.sample_volume(ctx, out, volume);
 				}
 				let iv = DensityVolume::with_steps(volume.size_x, volume.size_y, 1, volume.min_x, volume.min_y, *sz, volume.step_x, volume.step_y, volume.step_z);
-				let mut b = vec![0.0f32; iv.size()];
+				let mut b = Buffer::zeroed(iv.size());
 				input.sample_volume(ctx, &mut b, &iv);
 				let mut index = 0;
 				for _ in 0..volume.size_z {
@@ -902,7 +955,7 @@ impl Sampler {
 					return input.sample_volume(ctx, out, volume);
 				}
 				let iv = DensityVolume::with_steps(1, volume.size_y, 1, *sx, volume.min_y, *sz, volume.step_x, volume.step_y, volume.step_z);
-				let mut b = vec![0.0f32; iv.size()];
+				let mut b = Buffer::zeroed(iv.size());
 				input.sample_volume(ctx, &mut b, &iv);
 				for iy in 0..volume.size_y {
 					let value = b[iv.index(0, iy, 0)];
@@ -953,7 +1006,7 @@ impl Sampler {
 			cy,
 			cxz,
 		);
-		let mut b = vec![0.0f32; cells.size()];
+		let mut b = Buffer::zeroed(cells.size());
 		input.sample_volume(ctx, &mut b, &cells);
 		let v = |x, y, z| b[cells.index(x, y, z)];
 		for cz in 0..count_z {

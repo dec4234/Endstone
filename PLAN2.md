@@ -81,10 +81,23 @@ Status: done.
 4. Verify the Overworld stages first, then apply the dimension-specific settings and algorithms
    for the Nether and End.
 
-Status: the End is done. The overworld is in progress: O0 (stage references and probes), O1
-(noise primitives), O2 (density functions and the noise router), O3 (climate and biomes), and O4
-(the noise fill, without aquifers) are done. The nether is not started. See [OVERWORLD.md](OVERWORLD.md) for the
-overworld plan and the status of each part.
+Status: the End and the overworld are done. The nether is not started. See
+[OVERWORLD.md](OVERWORLD.md) for the overworld plan (O0 to O8) and the status of each part.
+
+- `vanilla_generator(dimension, seed)` gives the vanilla overworld (`OverworldGenerator`): the
+  vanilla biomes, the noise fill with the aquifers, the surface rules with the ore veins, the
+  cave and canyon carvers, and the vanilla world spawn (`ChunkGenerator::spawn_point`). It has no
+  features and no structures (16.3).
+- Overworld reference results for the three seeds (`compare --generator vanilla`, 133 chunks for
+  each seed): biomes 100%, and each stage reference (biomes, noise, surface, and carvers) 100% on
+  each row. Finished chunks: terrain shape 99.36 to 99.64%, block states 93.42 to 94.10%. The row
+  `finished: differences after the carvers stage` is 100%: each different block is the block of
+  the vanilla carvers stage, so a feature, a structure, or a fluid update changed it in vanilla.
+  The world spawn is the same as vanilla for two seeds. For the third, the column is the same,
+  and vanilla is on the leaves of a tree.
+- Speed: one overworld chunk takes approximately 8 ms in release mode on one thread
+  (`worldgen_reference bench`). The generation runs on the game loop: at 9 chunks for each tick,
+  it takes 83 ms for each tick. This is the baseline for 16.4.
 
 - `worldgen::noise` ports the 26.3 noise samplers. Since 26.1 the density functions calculate in
   `float`, and chunk generation uses the volume path (`addToVolume`), so the port follows the
@@ -94,8 +107,8 @@ overworld plan and the status of each part.
   `distance_to_point` function, and the outer islands are `end_outer_islands`), the
   `interpolated` fill of 8 x 4 x 8 cells, `squeeze`, and `TheEndBiomeSource`. `EndGenerator`
   is a `ChunkGenerator`.
-- `vanilla_generator(dimension, seed)` gives the End terrain and flat layers for the other
-  dimensions. `VanillaPlugin::open` uses it with the level seed. The `world_generation` example
+- `vanilla_generator(dimension, seed)` gives the overworld and End terrain and flat layers for
+  the nether. `VanillaPlugin::open` uses it with the level seed. The `world_generation` example
   shows each vanilla dimension through this function.
 - Reference results for the three seeds (`compare --generator vanilla`): End biomes 100%,
   terrain shape 99.5 to 99.6%, block states 99.0 to 99.2%. Each remaining difference is a
@@ -113,6 +126,21 @@ overworld plan and the status of each part.
    structures cross chunk borders consistently even when chunks are requested in a different
    order or generated concurrently.
 
+Status: in progress. See [FEATURES.md](FEATURES.md) for the plan (F0 to F8, the Overworld and the
+End; the nether is not part of it) and the status of each part.
+
+- F0 and F1 are done: the feature stage (`worldgen::feature`: `ProtoChunk`, `Region`,
+  `FeatureStage`, `FeatureSorter`, `FeaturePlacer`, and the placement modifiers) and all the End
+  features. The End reference chunks match at 100% on block states and the four heightmaps for the
+  three seeds (2,818,048 of 2,818,048 blocks each). The reference areas have no end city.
+- F2 is done. The 56 Overworld biome feature lists match the data pack. The Overworld
+  generator places ores, snow and ice, disks, lakes, springs, boulders, underwater magma,
+  and icebergs. Finished Overworld block states match at 99.03%, 99.39%, and 99.21% for the
+  three reference seeds. [FEATURES.md](FEATURES.md) records the remaining differences.
+- `EndGenerator` and `OverworldGenerator` now give finished chunks. A chunk is finished when it
+  and its 8 neighbors are decorated, as in vanilla. A finished overworld chunk takes
+  approximately 20 ms (8.3 ms for the terrain alone), so 16.4 is more important now.
+
 ### 16.4 Generation and pre-generation
 
 1. Run generation on worker threads and return finished chunks through a channel. Keep world
@@ -126,6 +154,33 @@ placement against reference chunks and record any remaining differences, includi
 coverage. Confirm the same chunks are generated across restarts, worker counts, and request orders.
 During sprint flight at view distance 12, measure chunk delivery and tick times to check for
 visible holes and generation-related tick spikes.
+
+The worker pipeline and `/pregen` are implemented. Chunk streaming uses the `chunks.workers`
+limit for reads and generation. Explicit `Instance::load_chunk` calls are synchronous.
+`ChunkGenerator` now requires `Sync` because workers share the generator.
+
+`/pregen <radius>` requires operator level 4, chunk workers, and an instance with saving
+enabled. It walks a square centered on the player's current chunk. The console uses the
+Overworld spawn, falling back to the first instance's spawn. It reports progress and
+preserves existing saved chunks. A console `pregen 3` in an Anvil world completed all 49
+chunks. All four region files had identical hashes after a restart and repeat.
+
+- The three 26.3 reference seeds matched the Overworld biome grids, four heightmaps, and
+  block states through the carvers stage across 133 chunks per seed. Finished Overworld
+  block states matched at 99.26%, 99.60%, and 99.38%. The seed `12345` reference still has
+  an unmatched Overworld structure start. All 43 End reference chunks per seed matched
+  on block states and heightmaps. The areas have no end city. The Nether uses flat terrain.
+- `worldgen_reference bench --seed Endstone` measured 21.8–23.2 ms per finished chunk
+  with one worker and 7.9–9.9 ms with four over the same 64 reverse-order requests.
+  A fresh generator reproduced all chunks when given the original serial request order.
+  Biome grids matched across the runs. Finished feature blocks and derived heightmaps
+  still vary with request order and worker scheduling. This is tracked in 16.3.
+- In the release `world_generation` example with four workers, seed `Endstone`, and
+  view distance 12, a 20-second Creative sprint flight covered 426 blocks and delivered
+  650 chunks. The client held 600 to 625 of 625 view chunks at the sampling points.
+  Three screenshots during a further flight showed no visible holes inside the fog line.
+  The server reported 20 TPS, mean tick times of 1.2 to 1.5 ms, a sampled maximum of 3.2 ms,
+  and zero ticks over 50 ms.
 
 ## Milestone 17: Remote administration (RCON and Query)
 

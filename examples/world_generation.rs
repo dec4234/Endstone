@@ -1,13 +1,18 @@
 //! Generate the Overworld, Nether, and End from one world seed.
 //!
-//! Players start in the Overworld, which has vanilla biomes and base terrain made of stone,
-//! water, lava, and air. Surface rules, aquifers, and cave carvers are still in development.
-//! The Nether uses flat layers. The End has its main island, outer islands, and five biomes.
+//! Players start at the vanilla world spawn of the Overworld. The Overworld has the vanilla
+//! biomes, terrain, aquifers, surface blocks, ore veins, caves, ores, and snow and ice. It has no
+//! other features (trees, grass) and no structures yet. The Nether uses flat layers. The End has
+//! its main island, outer islands, five biomes, and its features (the obsidian spikes, chorus
+//! plants, small islands, and return gateways), but no end cities.
 //!
-//! The example does not save the worlds, so each start shows the generator output.
+//! Chunk streaming uses the configured workers for generation. Use `--release`.
+//!
+//! This example starts with fresh worlds. To persist generated chunks with `/pregen <radius>`,
+//! use the `vanilla` example with its Anvil world storage.
 //! Players join in Creative mode and can double-tap jump to fly.
 //!
-//! Run: `cargo run --example world_generation -- [seed]`. The seed is a number or a text, as the
+//! Run: `cargo run --release --example world_generation -- [seed]`. The seed is a number or a text, as the
 //! vanilla `level-seed` (the default is `Endstone`). Then in the game:
 //! - `/dimension <overworld|the_nether|the_end>`: go to the spawn point of a dimension.
 //! - In the End, try `/tp 1100 100 0` to fly over the outer islands.
@@ -16,12 +21,11 @@
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::event::PlayerPreJoin;
 use endstone::instance::dimension::DimensionType;
-use endstone::instance::generator::{ChunkGenerator, biome_name};
+use endstone::instance::generator::biome_name;
 use endstone::player::gamemode::GameMode;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
 use endstone_examples::ExampleTools;
-use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::seed::parse_seed;
 use endstone_vanilla::{has_vanilla_terrain, vanilla_generator};
 
@@ -60,20 +64,14 @@ impl Plugin for WorldGeneration {
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		let mut dimensions = Vec::new();
 		for (name, dimension) in [("overworld", DimensionType::OVERWORLD), ("the_nether", DimensionType::THE_NETHER), ("the_end", DimensionType::THE_END)] {
-			let is_overworld = dimension.name == DimensionType::OVERWORLD.name;
-			let generator: Box<dyn ChunkGenerator> = {
-				if is_overworld {
-					Box::new(OverworldGenerator::new(self.seed, dimension))
-				} else {
-					vanilla_generator(&dimension, self.seed)
-				}
-			};
-			let mut instance = Instance::new(dimension, generator);
-			instance.flat = !is_overworld && !has_vanilla_terrain(&dimension);
-			let terrain = if is_overworld {
-				"overworld base terrain and biomes (preview)"
-			} else if instance.flat {
+			// The instance takes its spawn point from the generator: the vanilla world spawn in the
+			// Overworld.
+			let mut instance = Instance::new(dimension, vanilla_generator(&dimension, self.seed));
+			instance.flat = !has_vanilla_terrain(&dimension);
+			let terrain = if instance.flat {
 				"flat layers"
+			} else if dimension.name == DimensionType::OVERWORLD.name {
+				"vanilla terrain with ores and snow, without trees and structures"
 			} else {
 				"vanilla terrain"
 			};

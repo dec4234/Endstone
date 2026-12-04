@@ -4,4 +4,6 @@
 /world/
 /maps/
 /ops.json
-/endstone-vanilla/src/worldgen/testdata/
+/logs/
+/endstone-vanilla/src/worldgen/testdata/*
+!/endstone-vanilla/src/worldgen/testdata/features.py

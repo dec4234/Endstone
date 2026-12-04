@@ -7,19 +7,41 @@
 //! - The terrain is the noise fill of `NoiseBasedChunkGenerator.doFill` (milestones O4 and O5):
 //!   the volume path of `final_density` over the chunk, in one caching context, as one
 //!   `NoiseChunk` does, and the vanilla aquifers (`aquifer::NoiseBasedAquifer`) for each block.
-//!   The surface rules come in O6, and the carvers in O7.
-//! - `vanilla_generator` does not use this generator yet (O8).
+//! - The surface is `buildSurface` (milestone O6): the material rule `minecraft:overworld`
+//!   (`surface::MaterialSystem`) in the caching context of the fill, with the biome zoom over the
+//!   noise biomes of the chunk and its neighbors.
+//! - The carvers are `generateCarvers` (milestone O7): the carvers of the chunks in a radius of 8
+//!   chunks mark a carving mask (`carver`), and `applyCarvingMask` sets the marked blocks with the
+//!   aquifer of the fill and replaces the dirt under carved grass with the top material.
+//! - The world spawn is `MinecraftServer.setInitialSpawn` (milestone O8, `spawn`): the noise
+//!   search near the `spawn_target` of the noise settings, then the first column for a spawn in
+//!   the chunks around it.
+//! - `vanilla_generator` gives this generator for the overworld (O8).
+//! - The features (milestone 16.3, `feature`): `generate` gives finished chunks through a
+//!   `FeatureStage`. The ores and `freeze_top_layer` are ported. The other features are in the
+//!   feature lists with no placement, and there are no structures yet (see `FEATURES.md`).
 
 use super::aquifer::{AquiferSamplers, FluidPicker, NoiseBasedAquifer};
+use super::carver::{self, CarvingMask, GenerationContext};
+use super::feature::overworld::overworld_feature_steps;
+use super::feature::{FeatureStage, TerrainSource};
 use super::noise::DensityVolume;
 use super::overworld_biomes::OverworldBiomeSource;
+use super::reference::{HeightmapRules, Stage};
 use super::router::{OverworldNoise, OverworldPreset};
 use super::sampler::{Sampler, SamplerContext};
+use super::seed::{GenerationSeeds, obfuscate_seed};
+use super::spawn::{self, OVERWORLD_SPAWN_TARGET, SpawnSamplers};
+use super::surface::{BiomeZoom, MaterialSystem};
+use endstone::instance::SpawnPoint;
+use endstone::instance::block::block_name;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::ChunkGenerator;
+use endstone::instance::generator::biome_id;
 use endstone::{Chunk, ChunkPos};
-use sandstone::protocol::game::world::block_states::{AIR, LAVA, STONE, WATER};
-use std::sync::Arc;
+use sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, LAVA, STONE, WATER};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 /// The noise settings `minecraft:overworld`: the noise starts at Y -64 and is 384 blocks high.
 pub const NOISE_MIN_Y: i32 = -64;
@@ -32,14 +54,29 @@ pub const LAVA_LEVEL: i32 = -54;
 pub const DEFAULT_BLOCK: i32 = STONE;
 /// The global fluid picker of the noise settings (`default_fluid` is water).
 pub const FLUID_PICKER: FluidPicker = FluidPicker::new(SEA_LEVEL, WATER);
+/// The `WorldGenerationContext` of the overworld noise settings.
+pub const GENERATION_CONTEXT: GenerationContext = GenerationContext {
+	min_y: NOISE_MIN_Y,
+	height: NOISE_HEIGHT,
+};
 
-/// The vanilla overworld as a `ChunkGenerator`: the vanilla biomes and the noise fill with the
-/// aquifers.
+/// The vanilla overworld as a `ChunkGenerator`: the vanilla biomes, the noise fill with the
+/// aquifers, the surface, the carvers, and the world spawn.
 pub struct OverworldGenerator {
 	biomes: OverworldBiomeSource,
+	/// The noise biomes of the last chunks (`chunk_biomes`).
+	biome_cache: Mutex<BiomeCache>,
 	final_density: Arc<Sampler>,
 	aquifer: AquiferSamplers,
+	surface: MaterialSystem,
+	seeds: GenerationSeeds,
+	/// `BiomeManager.obfuscateSeed` of the world seed.
+	zoom_seed: i64,
+	/// The functions of the spawn search (`spawn_target`).
+	spawn: SpawnSamplers,
 	dimension: DimensionType,
+	/// The feature stage (`applyBiomeDecoration`) and the chunks that are not finished.
+	features: FeatureStage,
 }
 
 /// A block of the noise fill that vanilla marks for postprocessing
@@ -52,6 +89,17 @@ pub struct PostProcessPos {
 	pub z: u8,
 }
 
+/// The result of `OverworldGenerator::build_terrain`.
+#[derive(Debug, Clone, Default)]
+pub struct Terrain {
+	/// The fluids that vanilla marks for postprocessing. Endstone does not run these fluid
+	/// updates yet.
+	pub post_processing: Vec<PostProcessPos>,
+	/// The carving mask of the carvers stage, or `None` if the stage did not run. Vanilla 26.3
+	/// does not keep the mask in the chunk after the stage.
+	pub carving_mask: Option<CarvingMask>,
+}
+
 impl OverworldGenerator {
 	/// A generator for the overworld of the world with this seed. `dimension` is the overworld
 	/// dimension type (or another type with sections from a multiple of 16).
@@ -59,16 +107,76 @@ impl OverworldGenerator {
 		let mut noise = OverworldNoise::new(seed, OverworldPreset::Default);
 		let final_density = noise.sampler(&noise.router.final_density.clone());
 		let aquifer = AquiferSamplers::new(&mut noise);
+		let surface = MaterialSystem::overworld(&mut noise);
+		let seeds = noise.seeds();
+		let router = noise.router.clone();
+		let spawn = SpawnSamplers {
+			functions: [&router.continents, &router.erosion, &router.ridges, &router.temperature, &router.vegetation].map(|f| noise.sampler(f)),
+		};
 		Self {
 			biomes: OverworldBiomeSource::new(&mut noise),
+			biome_cache: Mutex::new(BiomeCache::default()),
 			final_density,
 			aquifer,
+			surface,
+			seeds,
+			zoom_seed: obfuscate_seed(seed),
+			spawn,
 			dimension,
+			features: FeatureStage::new(
+				seed,
+				dimension,
+				GenerationContext {
+					min_y: NOISE_MIN_Y.max(dimension.min_y),
+					height: NOISE_HEIGHT.min(dimension.height),
+				},
+				overworld_feature_steps(),
+			),
 		}
+	}
+
+	/// `NoiseBasedChunkGenerator.getOrigin`: the block X and Z of the noise spawn search, near the
+	/// `spawn_target` of the noise settings.
+	pub fn spawn_origin(&self) -> (i32, i32) {
+		spawn::find_spawn_position(&self.spawn, &OVERWORLD_SPAWN_TARGET)
+	}
+
+	/// The world spawn of a new world (`MinecraftServer.setInitialSpawn`): the spawn origin, then
+	/// the first column with a spawn in the 11 x 11 chunks around it. This generates these chunks
+	/// (usually only the first) with their features. Endstone does not have all features yet (for
+	/// example trees), so the Y can differ from vanilla where such a feature is at the spawn column.
+	pub fn initial_spawn(&self) -> (i32, i32, i32) {
+		spawn::initial_spawn(self.spawn_origin(), HeightmapRules::vanilla(), |pos| {
+			let mut chunk = Chunk::new(pos, &self.dimension);
+			self.generate(pos, &mut chunk);
+			chunk
+		})
 	}
 
 	pub fn biomes(&self) -> &OverworldBiomeSource {
 		&self.biomes
+	}
+
+	/// The noise biomes of a chunk (the biomes stage, `OverworldBiomeSource::chunk_biomes`). The
+	/// generator keeps the biomes of the last `BIOME_CACHE_CHUNKS` chunks, because the surface of
+	/// each chunk reads the biomes of its 8 neighbors.
+	pub fn chunk_biomes(&self, pos: ChunkPos) -> Arc<[&'static str]> {
+		if let Some(biomes) = self.biome_cache.lock().unwrap_or_else(|e| e.into_inner()).chunks.get(&pos).cloned() {
+			return biomes;
+		}
+		let biomes: Arc<[&'static str]> = self.biomes.chunk_biomes(pos, self.dimension.min_y, self.dimension.height).into();
+		let mut cache = self.biome_cache.lock().unwrap_or_else(|e| e.into_inner());
+		if let Some(cached) = cache.chunks.get(&pos) {
+			return cached.clone();
+		}
+		if cache.order.len() >= BIOME_CACHE_CHUNKS
+			&& let Some(old) = cache.order.pop_front()
+		{
+			cache.chunks.remove(&old);
+		}
+		cache.order.push_back(pos);
+		cache.chunks.insert(pos, biomes.clone());
+		biomes
 	}
 
 	/// The noise volume of a chunk (`NoiseBasedChunkGenerator.chunkVolume`, clamped to the
@@ -91,15 +199,27 @@ impl OverworldGenerator {
 	/// `NoiseBasedChunkGenerator.doFill`: set the block of each position in the chunk from its
 	/// density and the aquifer. Air is not set.
 	///
-	/// As in vanilla, one caching context (the `NoiseChunk`) holds the whole fill: the aquifer is
-	/// made first (it samples the surface level volume), then the fill samples the
-	/// `final_density` volume, then the aquifer samples its functions for each block.
-	///
 	/// The result is the list of the fluids that vanilla marks for postprocessing. Endstone does
 	/// not run these fluid updates yet.
 	pub fn fill_noise(&self, pos: ChunkPos, chunk: &mut Chunk) -> Vec<PostProcessPos> {
-		let mut post_processing = Vec::new();
-		let Some(volume) = self.chunk_volume(pos) else { return post_processing };
+		self.build_terrain(pos, chunk, Stage::Noise).post_processing
+	}
+
+	/// `NoiseBasedChunkGenerator.buildTerrain` up to and with `last`: the noise fill, the
+	/// surface, and the carvers. `Stage::Biomes` does nothing here.
+	///
+	/// As in vanilla, one caching context (the `NoiseChunk`) holds the whole task: the aquifer is
+	/// made first (it samples the surface level volume), then the fill samples the
+	/// `final_density` volume, then the aquifer samples its functions for each block. The surface
+	/// and the carvers then sample their functions in the same context, and the carvers use the
+	/// same aquifer.
+	pub fn build_terrain(&self, pos: ChunkPos, chunk: &mut Chunk, last: Stage) -> Terrain {
+		let mut terrain = Terrain::default();
+		if last == Stage::Biomes {
+			return terrain;
+		}
+		let Some(volume) = self.chunk_volume(pos) else { return terrain };
+		let post_processing = &mut terrain.post_processing;
 		let mut ctx = SamplerContext::cached();
 		let mut aquifer = NoiseBasedAquifer::new(&self.aquifer, FLUID_PICKER, &mut ctx, &volume);
 		let mut densities = vec![0.0f32; volume.size()];
@@ -126,7 +246,97 @@ impl OverworldGenerator {
 				}
 			}
 		}
-		post_processing
+		if last == Stage::Noise {
+			return terrain;
+		}
+
+		let (min_y, height) = (self.dimension.min_y, self.dimension.height);
+		let zoom = BiomeZoom::new(self.zoom_seed, pos, min_y, height, |p| self.chunk_biomes(p));
+		let mut fluids = Vec::new();
+		let mut heights = self.surface.build_surface(chunk, &mut ctx, &volume, &zoom, &mut fluids);
+		post_processing.extend(fluids.into_iter().map(|(x, y, z)| PostProcessPos {
+			x,
+			y,
+			z,
+		}));
+		if last == Stage::Surface {
+			return terrain;
+		}
+
+		// `generateCarvers`. Each overworld biome has the same carvers, so the biome of each
+		// start chunk is not searched.
+		let mask = carver::carving_mask(&self.seeds, &GENERATION_CONTEXT, pos, false, |_| &carver::OVERWORLD_CARVERS);
+		let (min_x, min_z) = (pos.x * 16, pos.z * 16);
+		// `applyCarvingMask`: each run of the mask from the top down. The grass flag stays set
+		// for the rest of the run.
+		mask.visit(|x, z, min, max| {
+			let (block_x, block_z) = (min_x + x as i32, min_z + z as i32);
+			let mut grass_above = false;
+			for y in (min..=max).rev() {
+				let Some(state) = chunk.block(x, y, z) else { continue };
+				if state == BEDROCK {
+					continue;
+				}
+				if matches!(block_name(state), Some("minecraft:grass_block" | "minecraft:mycelium")) {
+					grass_above = true;
+				}
+				let Some(carved) = aquifer.compute_substance(&mut ctx, block_x, y, block_z, 0.0) else { continue };
+				chunk.set_block(x, y, z, carved);
+				heights.update(chunk, x, y, z, carved);
+				if aquifer.should_schedule_fluid_update() && is_fluid(carved) {
+					post_processing.push(PostProcessPos {
+						x,
+						y,
+						z,
+					});
+				}
+				if grass_above && chunk.block(x, y - 1, z) == Some(DIRT) {
+					let top = self.surface.top_material(&mut ctx, &zoom, &heights, block_x, y - 1, block_z, is_fluid(carved));
+					if let Some(top) = top {
+						chunk.set_block(x, y - 1, z, top);
+						heights.update(chunk, x, y - 1, z, top);
+						if endstone::instance::block::is_fluid(top) {
+							post_processing.push(PostProcessPos {
+								x,
+								y: y - 1,
+								z,
+							});
+						}
+					}
+				}
+			}
+		});
+		terrain.carving_mask = Some(mask);
+		terrain
+	}
+
+	/// Generate a chunk up to and with one stage: the biomes, the noise fill, the surface, or the
+	/// carvers.
+	pub fn generate_stage(&self, pos: ChunkPos, stage: Stage, chunk: &mut Chunk) {
+		fill_biomes(chunk, &self.chunk_biomes(pos), self.dimension.min_y);
+		self.build_terrain(pos, chunk, stage);
+	}
+}
+
+/// The number of chunks in the biome cache of a generator. The biomes of one chunk take 24 KB.
+pub const BIOME_CACHE_CHUNKS: usize = 256;
+
+/// The noise biomes of the last chunks, and the order to remove them.
+#[derive(Default)]
+struct BiomeCache {
+	chunks: HashMap<ChunkPos, Arc<[&'static str]>>,
+	order: VecDeque<ChunkPos>,
+}
+
+/// Set the biomes of a chunk from its noise biomes (the format of
+/// `OverworldBiomeSource::chunk_biomes`). The chunk must start at a multiple of 16 on Y.
+fn fill_biomes(chunk: &mut Chunk, biomes: &[&'static str], min_y: i32) {
+	let mut ids = HashMap::new();
+	for (i, name) in biomes.iter().enumerate() {
+		let i = i as i32;
+		let (qx, qz, qy) = (i & 3, (i >> 2) & 3, i >> 4);
+		let id = *ids.entry(*name).or_insert_with(|| biome_id(name));
+		chunk.set_biome((qx * 4) as u8, min_y + qy * 4, (qz * 4) as u8, id);
 	}
 }
 
@@ -142,20 +352,44 @@ pub fn substance(y: i32, density: f32) -> i32 {
 	super::aquifer::disabled_substance(&FLUID_PICKER, 0, y, 0, density as f64).unwrap_or(DEFAULT_BLOCK)
 }
 
-impl ChunkGenerator for OverworldGenerator {
-	/// The biomes and the noise fill. The postprocessing list of the fill is not kept yet.
-	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
-		self.biomes.fill_chunk(pos, chunk, self.dimension.min_y, self.dimension.height);
-		self.fill_noise(pos, chunk);
+impl TerrainSource for OverworldGenerator {
+	/// The biomes, the noise fill, the surface, and the carvers.
+	fn terrain(&self, pos: ChunkPos) -> Chunk {
+		let mut chunk = Chunk::new(pos, &self.dimension);
+		self.generate_stage(pos, Stage::Carvers, &mut chunk);
+		chunk
 	}
 
-	/// The Y above the highest block that is not air in the noise fill of the column (the
-	/// `WORLD_SURFACE_WG` heightmap), or the bottom of the dimension. This fills the whole chunk,
-	/// because the aquifer of a block depends on the caching context of the chunk.
+	fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> i32 {
+		biome_id(self.biomes.biome_at(quart_x, quart_y, quart_z))
+	}
+}
+
+impl ChunkGenerator for OverworldGenerator {
+	/// The terrain (`TerrainSource::terrain`), then the features of the chunk and of its 8
+	/// neighbors (`FeatureStage`). The postprocessing list is not kept yet.
+	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
+		self.features.generate(self, pos, chunk);
+	}
+
+	/// The Y above the highest block that is not air in the column after the carvers (the
+	/// `WORLD_SURFACE_WG` heightmap), or the bottom of the dimension. This builds the whole
+	/// chunk, because the aquifer of a block depends on the caching context of the chunk.
+	/// The vanilla world spawn (`initial_spawn`), with yaw 0.
+	fn spawn_point(&self) -> SpawnPoint {
+		let (x, y, z) = self.initial_spawn();
+		SpawnPoint {
+			x,
+			y,
+			z,
+			yaw: 0.0,
+		}
+	}
+
 	fn surface_y(&self, x: i32, z: i32) -> i32 {
 		let pos = ChunkPos::of_block(x, z);
 		let mut chunk = Chunk::new(pos, &self.dimension);
-		self.fill_noise(pos, &mut chunk);
+		self.build_terrain(pos, &mut chunk, Stage::Carvers);
 		let (bx, bz) = (x.rem_euclid(16) as u8, z.rem_euclid(16) as u8);
 		let (min_y, max_y) = (self.dimension.min_y, self.dimension.min_y + self.dimension.height);
 		(min_y..max_y).rev().find(|&y| chunk.block(bx, y, bz).is_some_and(|b| b != AIR)).map_or(min_y, |y| y + 1)
@@ -206,6 +440,86 @@ mod tests {
 			assert!(row.is_exact(), "{name}: {} of {}, {:?}", row.matched, row.total, row.examples);
 		}
 		assert!(row("noise stage: aquifer blocks").total > 0);
+	}
+
+	/// The surface stage of `StageDump.java` for the seed 12345, at the same chunks as `NOISE`.
+	const SURFACE: &str = include_str!("testdata/surface_26.3_12345.txt");
+
+	/// The noise fill and the surface match the vanilla surface stage in each block and in each
+	/// heightmap. These chunks have the bedrock, the deepslate, iron veins, sulfur caves, the
+	/// badlands bands, snow, powder snow, and icebergs.
+	#[test]
+	fn the_surface_matches_vanilla() {
+		let dimension = DimensionType::OVERWORLD;
+		let reference = StageReference::parse(SURFACE, &dimension).unwrap();
+		let generator = OverworldGenerator::new(12345, dimension);
+		let mut report = DimensionReport::new(DimensionKey::OVERWORLD);
+		let rules = HeightmapRules::new(&Default::default());
+		let mut chunks = 0;
+		for line in SURFACE.lines().filter_map(|l| l.strip_prefix("chunk ")) {
+			let w: Vec<&str> = line.split(' ').collect();
+			let pos = ChunkPos::new(w[0].parse().unwrap(), w[1].parse().unwrap());
+			let want = reference.chunk(pos, Stage::Surface).unwrap().unwrap();
+			let mut chunk = Chunk::new(pos, &dimension);
+			generator.build_terrain(pos, &mut chunk, Stage::Surface);
+			report.compare_stage(Stage::Surface, &want, &chunk, &rules);
+			chunks += 1;
+		}
+		assert_eq!(chunks, 13);
+		assert!(!report.stages.is_empty());
+		for row in &report.stages {
+			assert!(row.is_exact(), "{}: {} of {}, {:?}", row.name, row.matched, row.total, row.examples);
+		}
+	}
+
+	/// The carvers stage of `StageDump.java` for the seed 12345, at the same chunks as `NOISE`.
+	const CARVERS: &str = include_str!("testdata/carvers_26.3_12345.txt");
+
+	/// The noise fill, the surface, and the carvers match the vanilla carvers stage in each block
+	/// and in each heightmap. The carvers change 11 of these 13 chunks.
+	#[test]
+	fn the_carvers_match_vanilla() {
+		let dimension = DimensionType::OVERWORLD;
+		let reference = StageReference::parse(CARVERS, &dimension).unwrap();
+		let generator = OverworldGenerator::new(12345, dimension);
+		let mut report = DimensionReport::new(DimensionKey::OVERWORLD);
+		let rules = HeightmapRules::new(&Default::default());
+		let mut chunks = 0;
+		let mut carved = 0;
+		for line in CARVERS.lines().filter_map(|l| l.strip_prefix("chunk ")) {
+			let w: Vec<&str> = line.split(' ').collect();
+			let pos = ChunkPos::new(w[0].parse().unwrap(), w[1].parse().unwrap());
+			let want = reference.chunk(pos, Stage::Carvers).unwrap().unwrap();
+			let mut chunk = Chunk::new(pos, &dimension);
+			let terrain = generator.build_terrain(pos, &mut chunk, Stage::Carvers);
+			carved += terrain.carving_mask.unwrap().count();
+			report.compare_stage(Stage::Carvers, &want, &chunk, &rules);
+			chunks += 1;
+		}
+		assert_eq!(chunks, 13);
+		assert!(carved > 0);
+		assert!(!report.stages.is_empty());
+		for row in &report.stages {
+			assert!(row.is_exact(), "{}: {} of {}, {:?}", row.name, row.matched, row.total, row.examples);
+		}
+	}
+
+	/// The world spawn of the three reference worlds (from their `level.dat`). For the seed 12345,
+	/// vanilla spawns on the leaves of a dark oak at Y 145, a feature that Endstone does not
+	/// have yet, so only the column is the same.
+	#[test]
+	fn the_spawn_matches_vanilla() {
+		let dimension = DimensionType::OVERWORLD;
+		let endstone = OverworldGenerator::new(1808671882, dimension);
+		assert_eq!(endstone.spawn_origin(), (4, -7));
+		assert_eq!(endstone.initial_spawn(), (0, 69, -16));
+		let other = OverworldGenerator::new(-8712331004995642117, dimension);
+		assert_eq!(other.spawn_origin(), (0, 0));
+		assert_eq!(other.initial_spawn(), (0, 63, 0));
+		let generator = OverworldGenerator::new(12345, dimension);
+		assert_eq!(generator.spawn_origin(), (103, -28));
+		let (x, _, z) = generator.initial_spawn();
+		assert_eq!((x, z), (96, -32));
 	}
 
 	#[test]

@@ -30,6 +30,6 @@ cargo run -p endstone-testbeds --bin entities
 
 | Tool | What it does |
 | --- | --- |
-| [worldgen_reference](worldgen_reference.rs) | Downloads the vanilla 26.3 server, makes reference worlds at fixed seeds, and compares a generator (`flat`, `void`, or `vanilla`) with them stage by stage. Needs Java 25 or later and `--accept-eula`. |
+| [worldgen_reference](worldgen_reference.rs) | Downloads the vanilla 26.3 server, makes reference worlds at fixed seeds, and compares a generator (`flat`, `void`, or `vanilla`) with them stage by stage. Needs Java 25 or later and `--accept-eula`. `compare --dimension <name>` checks one dimension. `bench` measures generation and compares finished Overworld chunks across worker counts and request orders. |
 
 For small public API demos, see the [examples](../examples/README.md).

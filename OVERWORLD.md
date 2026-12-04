@@ -440,6 +440,73 @@ on `block states`. The four heightmaps of the surface stage.
 Done when: the surface stage reference matches at 100%. Do the bedrock, the deepslate
 gradient, and the ore veins before the biome surfaces, because they occur in each chunk.
 
+Status: done.
+
+- In 26.3 the surface rules are registry entries (`worldgen/material_rule` and
+  `worldgen/material_condition`), and a rule or a condition can refer to another entry by its
+  key. The classes are in the package `levelgen.material`. `SurfaceRuleData` and `SurfaceSystem`
+  of the plan are now `OverworldMaterialRules`, `VanillaMaterialRules`,
+  `VanillaMaterialConditions`, and `MaterialSystem`.
+- `worldgen::material` ports the rule types (`sequence`, `condition`, `block`, `bandlands`, and
+  `ore_vein`), the condition types (`biome`, `noise_threshold`, `vertical_gradient`, `y_above`,
+  `water`, `temperature`, `steep`, `not`, `hole`, `above_preliminary_surface`, and
+  `stone_depth`), and their data pack form. It has the 8 conditions and the 40 rules that the
+  overworld presets use: `overworld`, `overworld_caves`, `overworld_floating_islands`, the
+  bedrock floor and roof, and the 35 `overworld/` entries (with `sulfur_cave_bands` and the two
+  ore vein rules). The overworld rules do not use `temperature`. The nether and End rules are not
+  ported.
+- `check-data` compares the material rules and conditions with the data pack: 48 of 48 are the
+  same.
+- `worldgen::surface` ports `MaterialSystem.buildSurface`, `MaterialRuleContext`, and the
+  compile step of each rule and condition. The caches of the vanilla context
+  (`LazyXZCondition`, `LazyYCondition`, and the noise samplers) only keep values, so the port
+  computes each value when a rule needs it, in the vanilla order.
+  - The stage runs in the caching context of the noise fill (one `NoiseChunk`).
+    `preliminarySurfaceFunction` is the `chunk_surface_level` of the router, not
+    `preliminary_surface_level`. It uses the volume path for the 16 x 1 x 16 columns of the
+    chunk. The ore vein rules sample `density` and `richness` with the volume path when the rule
+    compiles, over a volume from the bottom of the noise to the top of the highest section that
+    is not air. They sample `filler_gap` with the point path.
+  - `getSurfaceDepth`, `getSurfaceSecondary`, the clay bands (`generateBands` with the random
+    `minecraft:clay_bands`), `getBand`, the eroded badlands pillars, and the frozen ocean
+    icebergs are ported. In 26.3 the steep condition is "gradient X <= -4 or gradient Z >= 4".
+    The gradient is the difference of the `WORLD_SURFACE_WG` heights of the two neighbor
+    columns in the chunk.
+  - The `WORLD_SURFACE_WG` heightmap changes when the stage sets a block (`Heightmap.update`, as
+    in a `ProtoChunk`). The pillars and the icebergs change the gradients of the next columns.
+  - `BiomeZoom` ports `BiomeManager.getBiome` (the fiddled zoom) over the noise biomes of the
+    chunk and its 8 neighbors. The neighbor biomes come from a second `OverworldBiomeSource`, so
+    its last search result does not change the biomes of the chunk.
+  - `biome_temperature` ports `Biome.getTemperature` with the `FROZEN` modifier and the three
+    static simplex noises of `Biome`. The icebergs use it
+    (`shouldMeltFrozenOceanIcebergSlightly`).
+  - The fluids that the rules place (water in swamps and frozen oceans) go to the
+    postprocessing list.
+- `OverworldGenerator::generate` now makes the biomes, the noise fill, and the surface.
+  `build_terrain` runs the fill and the surface in one caching context. `generate_stage` stops
+  after one stage. For the vanilla overworld, `compare` uses `generate_stage` for the stage rows.
+- `compare --generator vanilla`, surface stage, 133 chunks for each seed (13,074,432 blocks):
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | block states | 100% | 100% | 100% |
+  | terrain shape | 100% | 100% | 100% |
+  | the four heightmaps | 100% | 100% | 100% |
+
+  The biome and noise stage rows stay at 100%.
+- Finished chunks: terrain shape 98.62%, 98.89%, and 98.84%, block states 92.65%, 93.34%, and
+  93.44% (77.82%, 77.58%, and 78.72% before O6). The carvers stage reference has block states
+  99.2%, 99.2%, and 99.3% (the carvers come in O7).
+- `testdata/surface_26.3_12345.txt` has the surface stage of the 13 center chunks for the seed
+  12345. The unit test `the_surface_matches_vanilla` checks each block and each heightmap of
+  these chunks. They have bedrock, deepslate, iron veins, sulfur caves, the badlands bands,
+  snow, powder snow, and icebergs.
+- Speed: the fill and the surface of one chunk take approximately 13.9 ms in release mode on one
+  thread (20 chunks in a row). The fill alone takes 5.2 ms. Most of the surface time is the
+  biome search of the 8 neighbor chunks for each chunk. O8 can keep the neighbor biomes.
+- O7 needs: `MaterialSystem.topMaterial` (the material rule at one block, with a volume of
+  1 x 1 x 1 block). The carvers use it for the top material. It is not ported yet.
+
 ### O7. Carvers
 
 1. Port `CaveWorldCarver` and `CanyonWorldCarver`, with the configured carvers `cave`,
@@ -455,6 +522,68 @@ Verify: the carvers stage reference on `block states`, and the finished chunks b
 surface.
 
 Done when: the carvers stage reference matches at 100%.
+
+Status: done.
+
+- In 26.3 a carver does not change blocks. `WorldCarver.carve` only marks the blocks of its
+  tunnels in a `CarvingMask` (the interface `CarverOutput`), and
+  `NoiseBasedChunkGenerator.applyCarvingMask` then changes the marked blocks. The configured
+  carvers are records with new fields (`weird_thickness_bias`, `start_vertical_radius_multiplier`,
+  and a `thickness` float provider). They have no `replaceable` tag, no lava level, and no debug
+  settings: each block that is not in the tag `uncarvable` (bedrock) can be carved.
+- `worldgen::carver` ports `CaveWorldCarver`, `CanyonWorldCarver`, `carveEllipsoid`, `canReach`,
+  and `CarvingMask` from the bytecode, with the three configured carvers `cave`,
+  `cave_extra_underground`, and `canyon` as Rust constants. It also ports the value providers
+  that they use (`UniformFloat`, `TrapezoidFloat`, `ConstantFloat`, `VeryBiasedToBottomInt`, and
+  `UniformHeight`) and the sine table of `Mth` (`Mth.sin` and `Mth.cos`). A unit test checks the
+  hash of the sine table against `Mth.SIN` in Java. The tunnels use
+  `RandomSource.createThreadLocalInstance`, which is a `SingleThreadedRandomSource` (the legacy
+  generator).
+- `carving_mask` ports the carver loop of `generateCarvers`: for each chunk in a radius of 8
+  chunks (X first, then Z), each carver of the biome list with the random
+  `setLargeFeatureSeed(seed + index, x, z)`. The mask is from Y -63 to Y 312 (7 blocks less at the
+  top, because the chunk is not upgrading). Each overworld biome of 26.3 has the same list
+  (`cave`, `cave_extra_underground`, `canyon`), so the generator does not search the biome of each
+  start chunk. The nether needs this search, with `nether_cave`.
+- `OverworldGenerator::build_terrain` now runs the carvers after the surface, in the same caching
+  context and with the same aquifer, as `applyCarvingMask` does: each run of marked blocks of a
+  column, from the top down (`CarvingMask.visit`). Bedrock is skipped. Each other block gets
+  `Aquifer.computeSubstance` with the density 0 (a barrier keeps the block). After grass or
+  mycelium, the run replaces the dirt under each carved block with the top material.
+- `MaterialSystem::top_material` ports `MaterialSystem.topMaterial`: the material rule
+  compiles again with a 1 x 1 x 1 volume at the block, the stone depths are 1, and the water
+  height is set if the carved block has a fluid. It uses the `WORLD_SURFACE_WG` heightmap of the
+  chunk for the steep gradients. `surface::SurfaceHeights` keeps this heightmap through the
+  surface and the carvers (`Heightmap.update`).
+- The plan asked to keep the carving mask for the features of 16.3. In 26.3 the mask is a local
+  value of `generateCarvers`, and the chunk does not keep it. `build_terrain` returns it in
+  `Terrain::carving_mask`, with the postprocessing list.
+- StageDump did not bind the block tags of the static registries, so `BlockState.is(tag)` was
+  always false and the vanilla stage carved bedrock (580 blocks for the seed 12345). The server
+  binds these tags after it loads its resources (`ReloadableServerResources`). StageDump now does
+  this too (`Registry.PendingTags.apply`). The `complete` file of the stage references now has a
+  hash of StageDump.java, so a change of the tool makes the stage references again. The biomes,
+  noise, and surface stage rows did not change.
+- `compare --generator vanilla`, carvers stage, 133 chunks for each seed (13,074,432 blocks):
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | block states | 100% | 100% | 100% |
+  | terrain shape | 100% | 100% | 100% |
+  | the four heightmaps | 100% | 100% | 100% |
+
+  The top material replaces 3,312 dirt blocks with grass in these references, and each one
+  matches.
+- Finished chunks: terrain shape 99.36%, 99.64%, and 99.47%, block states 93.42%, 94.10%, and
+  94.09% (98.62%, 98.89%, and 98.84%, and 92.65%, 93.34%, and 93.44% before O7). The first
+  differences are features below the surface, for example the clay of the lush caves and the
+  fluids of lakes and springs. O8 must explain each difference with a check.
+- `testdata/carvers_26.3_12345.txt` has the carvers stage of the 13 center chunks for the seed
+  12345. The unit test `the_carvers_match_vanilla` checks each block and each heightmap of these
+  chunks. The carvers change 11 of the 13 chunks.
+- Speed: the fill, the surface, and the carvers of one chunk take approximately 14.1 ms in
+  release mode on one thread (20 chunks in a row), against 13.6 ms without the carvers. The
+  carving mask alone takes approximately 0.1 ms.
 
 ### O8. Integration and speed
 
@@ -476,6 +605,80 @@ stage reference. For the finished chunks, each remaining difference is a feature
 (16.3). Explain this with a check, as for the End (for example, each different block is a block
 that a feature places, or is in a chunk with a structure start).
 
+Status: done.
+
+- `vanilla_generator` gives `OverworldGenerator` for the overworld, and `has_vanilla_terrain` is
+  true for it. The TODO is removed. `VanillaPlugin::open` and `vanilla_instances_with_seed` thus
+  make the vanilla overworld. The nether still has flat layers.
+- `ChunkGenerator` has the new method `spawn_point`. The default is the old spawn (the surface at
+  0, 0), and `Instance::new` uses it. `VanillaPlugin` still uses the spawn of `level.dat` for a
+  level that has one.
+- `worldgen::spawn` ports the 26.3 spawn search. In 26.3 it is `NoiseSpawnFinder` (the climate
+  sampler has no `findSpawnPosition` now): the fitness of each point is the distance to the
+  nearest `SpawnTargetPoint` (the functions at the quart corner at Y 0, with the point path in one
+  caching context) times 2048², plus the squared distance to 0, 0. The search is the point 0, 0,
+  then rings to 2048 blocks with a step of 512, then rings to 512 blocks with a step of 32
+  (`radialSearch`, with `Math.sin` and `Math.cos` of a `float` angle).
+  `MinecraftServer.setInitialSpawn` then puts the spawn at the center of the chunk of this point
+  at Y 64 (`getSpawnHeight`), and searches the 11 x 11 chunks around it in a spiral with
+  `PlayerSpawnFinder.getSpawnPosInChunk`: the first column (X first, then Z) with no water on top
+  gives the block above its highest block with a full top face. The full top face uses the
+  collision shapes of sandstone. The bonus chest is not ported.
+- The heightmap rules of the spawn search come from the block tags of sandstone
+  (`BlockTags::vanilla` and `HeightmapRules::vanilla`), so the generator does not need the data
+  pack. `check-data` compares them with the data pack (2 of 2 the same), and it compares the
+  `spawn_target` of the three overworld presets (30 of 30 ranges the same).
+- `compare` reports the spawn (`SpawnCheck`): the seeds `-8712331004995642117` and `Endstone`
+  have the vanilla spawn (0, 63, 0 and 0, 69, -16). For the seed 12345 the column is the same
+  (96, -32), but vanilla is at Y 145 on the leaves of a dark oak, and Endstone at Y 136 on the
+  ground. Vanilla searches the finished chunk, with features. The unit test
+  `the_spawn_matches_vanilla` checks the three seeds.
+- The check of the finished chunks: the new row `finished: differences after the carvers stage`
+  takes each block where the Rust chunk differs from the finished vanilla chunk, and checks that
+  the Rust block is the block of the vanilla carvers stage. Then a later vanilla stage (features,
+  structures, or the fluid updates of the postprocessing) changed the block. The row
+  `finished: different blocks in chunks with a structure start` counts the same blocks.
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | biomes | 100% | 100% | 100% |
+  | each stage reference (all rows) | 100% | 100% | 100% |
+  | finished: terrain shape | 99.36% | 99.64% | 99.47% |
+  | finished: block states | 93.42% | 94.10% | 94.09% |
+  | finished: differences after the carvers stage | 100% (860,239) | 100% (771,437) | 100% (773,004) |
+  | different blocks in chunks with a structure start | 6,315 | 0 | 0 |
+
+  Thus each remaining difference is a feature, a structure, or a fluid update. The 6,315 blocks
+  of the seed 12345 are in chunks with a `ruined_portal` start. Not all of them are the portal:
+  the first examples are clay at Y -63, a feature of the lush caves. The four heightmaps of the finished chunks (61.5 to 98.8%) differ because of the same
+  blocks (trees, grass, and snow).
+- The plan asked for the cache markers `flat_cache`, `cache_2d`, `cache_once`, and the
+  `interpolated` corners. In 26.3 these are one `cache` type and the volume path. O2 already ports
+  them as vanilla does, with the same values. The speed work of O8 changes only the code around
+  them, and the values stay the same (the stage tests and `compare` are 100% after each change):
+  - The generator keeps the noise biomes of the last 256 chunks (`chunk_biomes`). The surface of
+    each chunk reads the biomes of its 8 neighbors. As in vanilla, a chunk and its neighbors now
+    read the same biomes from the biomes stage of the chunk. The second biome source of O6 is
+    removed.
+  - The volume path takes its node buffers from a pool of each thread (`Buffer`) and does not
+    allocate new memory for each node. A cache keeps the memory of its last buffer.
+  - The surface stage asks `is_fluid` for each block. It now reads a table of all states.
+  - `BiomeZoom::biome` returns at once when the 8 quarts around the block have the same biome.
+- Speed: `worldgen_reference bench` (new) measures the generator in release mode, without
+  reference data. One chunk (64 chunks, one thread, seed 12345): the biomes 0.25 ms, up to the
+  noise fill 4.3 ms, up to the surface 8.1 ms, and up to the carvers 8.2 ms. Before O8 these were
+  0.28, 4.4, 12.0, and 12.5 ms. A new generator takes approximately 15 ms, and the spawn search
+  approximately 1 ms (with the chunk search 16 to 22 ms).
+- Tick time baseline for 16.4: the game loop generates each chunk that it sends. `bench` loads
+  the 441 chunks of view distance 10 around the spawn, 9 chunks for each tick (the start rate of
+  the chunk sender). The generation work is 83 ms for each tick on average (98 ms at most), so
+  the server runs at approximately 12 TPS while a player loads new chunks. Before the speed work
+  it was 112 ms. The chunk sender can go up to 64 chunks for each tick, which gives more than
+  500 ms. Milestone 16.4 moves the generation to worker threads.
+- `world_generation` now uses `vanilla_generator` for each dimension, and the players start at
+  the vanilla world spawn. `examples/README.md`, the module documents, and PLAN2.md have the new
+  status.
+
 ## After the Overworld
 
 - The nether uses the same tree, noises, surface rules, and carvers. It adds
@@ -484,7 +687,8 @@ that a feature places, or is in a chunk with a structure start).
 - The amplified and large biomes presets are parameters of O2 and O3. Add them when a world
   preset setting needs them.
 - 16.3 needs from this work: the carving mask, the biome lookup, the heightmaps after each
-  stage, the beardifier input, and the postprocessing list of O5.
+  stage, the beardifier input, and the postprocessing list of O5. The spawn search must then use
+  the finished chunks with features, as vanilla does (see the seed 12345 in O8).
 
 ## Risks
 

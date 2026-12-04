@@ -1,6 +1,5 @@
-//! The commands that the engine has by default: `/list`, `/kick`, `/stop` and `/tps`. The permission
-//! levels are the vanilla levels. A plugin can remove one with `ctx.commands.unregister`, or
-//! replace it with `register`.
+//! The commands that the engine has by default. A plugin can remove one with
+//! `ctx.commands.unregister`, or replace it with `register`.
 
 use crate::command::{ArgumentType, CommandError, Commands, argument, literal};
 use crate::text::{TextColor, TextComponent};
@@ -49,4 +48,9 @@ pub(crate) fn register(commands: &mut Commands) {
 		ctx.shutdown();
 		Ok(())
 	}));
+	commands.register(
+		literal("pregen")
+			.permission(4)
+			.then(argument("radius", ArgumentType::integer_range(0, 512)).executes(|ctx, cmd| ctx.start_pregen(cmd.sender, cmd.args.integer("radius").ok_or("Specify a radius in chunks")?))),
+	);
 }

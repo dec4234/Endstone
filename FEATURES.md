@@ -1,0 +1,315 @@
+# Features and structures (milestone 16.3)
+
+This plan breaks milestone 16.3 in [PLAN2.md](PLAN2.md) into smaller milestones for the
+Overworld and the End. The nether is not part of this plan. It follows the method of
+[OVERWORLD.md](OVERWORLD.md):
+
+1. Port the vanilla 26.3 code with the same random calls and the same order.
+2. Write the features as Rust code. Use the vanilla data pack only to check them.
+3. Verify each part against the finished vanilla chunks (`worldgen_reference compare`).
+4. Record the results in the status of each milestone. Explain each remaining difference.
+
+## Facts from the 26.3 code
+
+- `ChunkStatus.FEATURES` needs the `TERRAIN` status (noise, surface, and carvers) in a radius of
+  1 chunk, and it writes in a radius of 1 (`blockStateWriteRadius(1)`). `LIGHT` needs
+  `INITIALIZE_LIGHT` (after `FEATURES`) in a radius of 1. Thus a chunk is finished only when it
+  and its 8 neighbors are decorated, and no feature changes it after that.
+- `applyBiomeDecoration` takes the biomes of all sections of the 3 x 3 chunks. For each step
+  (11 steps), it places the structures of the step, then each placed feature of these biomes in
+  the order of `FeatureSorter`. The random is a Xoroshiro `WorldgenRandom` with
+  `setDecorationSeed` and then `setFeatureSeed(decorationSeed, index, step)`. The index of a
+  feature is its place in the sorted list of its step, so a correct sort is necessary for each
+  feature seed.
+- `FeatureSorter.buildFeaturesPerStep` sorts the features of all possible biomes of the biome
+  source in the order of `possibleBiomes` (a depth first search over the order of each biome's
+  list).
+- `FeaturePlacer` (new in 26.x) applies the placement modifiers depth first with a stack.
+  `BiomeFilter` takes the zoomed biome at the position (`BiomeManager`), and checks that the
+  biome has the placed feature in any step.
+- Since 26.1, `Feature` is an interface with records, and the configured feature is the feature
+  itself. `random_patch` is gone: a patch is a placed `simple_block` with `count`, `offset`, and
+  `block_predicate_filter`. New types: `fallen_tree`, `speleothem_cluster`, `block_pile`,
+  `random_neighbor_spread`, `end_platform`, and others.
+- A `ProtoChunk` updates the heightmaps of its persisted status. After `TERRAIN`, these are the
+  four final heightmaps. So during the features, `WORLD_SURFACE_WG` and `OCEAN_FLOOR_WG` stay as
+  the terrain left them, and the final heightmaps follow each block. A final heightmap is primed
+  at the first read or write, and `Heightmap.update` keeps it equal to a new scan of the blocks.
+- Structure templates (end cities, villages, shipwrecks, and others) are NBT files in the server
+  jar (`data/minecraft/structure/`, 1,511 files). They are data, not code.
+
+## The decision about the decoration order
+
+A feature of one chunk can write to its 8 neighbors. Vanilla decorates the chunks in the order of
+its chunk loading, so the result of two overlapping features from different chunks depends on
+this order. Endstone does the same: `FeatureStage` keeps the chunks after the terrain stage,
+decorates each chunk once, and gives a chunk only when it and its 8 neighbors are decorated. It
+decorates the neighbors of a requested chunk in a fixed order. Thus the same requests in the same
+order give the same chunks. A different request order can change a block only where the features
+of two chunks overlap, as in vanilla.
+
+An order that gives the same chunks for each request order is possible (decorate in 9 classes of
+chunks, so that two chunks of a class do not overlap), but the first chunk then needs the terrain
+of approximately 35 x 35 chunks. This is too slow before milestone 16.4.
+
+## The decision about the structure templates
+
+Recommendation: read the templates from the vanilla server jar at run time, from a path that the
+server operator gives. The templates are not committed, as the reference data is not. Without the
+jar, the structures that need templates are not placed. The structures that vanilla builds in code
+(mineshafts, strongholds, ocean monuments, desert and jungle temples, swamp huts, buried treasure)
+do not need it.
+
+## Milestones
+
+### F0. The feature stage
+
+1. `ProtoChunk` with the worldgen and the final heightmaps, and `Region` (the
+   `WorldGenRegion` of a chunk and its 8 neighbors: blocks, heightmaps, and the zoomed biomes).
+2. `FeatureStage`: the decoration of each chunk (`applyBiomeDecoration`) and a cache of the
+   chunks that are not finished.
+3. `FeatureSorter`, `FeaturePlacer`, the placement modifiers, and the value providers.
+4. `compare --dimension <name>` checks one dimension.
+
+Status: done.
+
+- `worldgen::feature` has `ProtoChunk`, `Region`, `FeatureStage`, and the trait `TerrainSource`
+  (the terrain chunk and the uncached noise biome of a generator). `worldgen::feature::sorter`
+  ports `FeatureSorter`, and `worldgen::feature::placement` ports `FeaturePlacer` and the
+  modifiers that the End uses (`biome`, `rarity_filter`, `in_square`, `heightmap`, `offset`,
+  `count`, `height_range`, and `fixed_placement`).
+- The cache keeps 1024 chunks (`FEATURE_CACHE_CHUNKS`) and removes the least recently used
+  chunks first. When no chunk of the 3 x 3 area of a decorated chunk is in the cache, the stage
+  forgets that the chunk was decorated, so an area that the player comes back to generates again
+  as new chunks do. If the cache removed a chunk that is needed again while a cached chunk has
+  features of its neighbors, the stage restores it: it decorates the decorated neighbors of the
+  chunk again in a new cache and takes the chunk from there. (The first version removed finished
+  chunks first and never forgot decorated chunks. After a long flight, each chunk of a return
+  path was restored, at about 250 ms for each chunk, and the chunks stopped loading.) A unit test makes
+  the End around the spikes with a cache of 25 chunks, in the opposite order, and gets the same
+  chunks. This test found a bug in the first version (a removed chunk came back as plain
+  terrain, with no spike).
+- A `ProtoChunk` keeps `WORLD_SURFACE_WG` and `OCEAN_FLOOR_WG` from the terrain, and primes the
+  four final heightmaps at the first read or write. `Region::set_block_raw` sets a block with no
+  heightmap update, as the ores do (`LevelChunkSection.setBlockState`).
+- `surface::zoom_biome` is the biome zoom of `BiomeManager` for any noise biome lookup. The
+  surface stage and the feature stage use it.
+
+### F1. The End features
+
+The five features of the End biomes: `end_spike`, `end_gateway_return`, `chorus_plant`,
+`end_island_decorated`, and `end_platform`.
+
+Done when: the End reference chunks match at 100% on block states and heightmaps, except in
+chunks with an end city.
+
+Status: done.
+
+- `worldgen::feature::end` ports `EndSpikeFeature` (the spike cache of the world seed, the iron
+  bars of the guarded spikes, and the bedrock and fire of the crystal), `EndGatewayFeature`,
+  `ChorusPlantFeature` with `ChorusFlowerBlock.generatePlant`, `EndIslandFeature`, and
+  `EndPlatformFeature`, with their placed features and the feature lists of the five End biomes.
+- `EndGenerator` now gives finished chunks through a `FeatureStage`. `terrain_chunk` gives the
+  terrain only.
+- The feature order of the End (`FeatureSorter`): step 0 `end_island_decorated`, step 4
+  `end_gateway_return` then `end_spike`, step 9 `chorus_plant`, and step 10 `end_platform`.
+- `compare --generator vanilla --dimension the_end`, 43 chunks for each seed: biomes, the four
+  heightmaps, terrain shape, and block states are 100% (2,818,048 of 2,818,048 blocks) for the
+  three seeds. The reference areas have no end city.
+- Not done: the end crystal entities and the exit of the return gateways (block entities).
+  Endstone chunks do not keep entities and block entities from generation yet (F8).
+
+### F2. Overworld feature lists and simple features
+
+1. The feature lists of the 56 overworld biomes and the order of `possibleBiomes` of the
+   overworld biome source, so that the sort gives each vanilla index. A feature that is not
+   ported yet is in the lists with no placement, so that the indices are correct.
+2. `OverworldGenerator` gives finished chunks through a `FeatureStage`.
+3. The ores (`ore`, `scattered_ore`), `freeze_top_layer`, `disk`, `lake`, `spring_feature`,
+   `block_blob`, `underwater_magma`, `blue_ice`, `iceberg`, and the placement modifiers that they
+   use (`block_predicate_filter` with the block predicates, `surface_water_depth_filter`,
+   `environment_scan`, `noise_threshold_count`, `noise_based_count`, and
+   `surface_relative_threshold_filter`).
+4. `check-data` compares the biome feature lists with the data pack.
+
+Verify: the finished chunks, and a new report row that counts the different blocks by the block
+of the vanilla chunk, so that the next features to port are visible.
+
+Status: done.
+
+- `feature::overworld` has the feature lists of the 56 overworld biomes and the 171 placed
+  features. `testdata/features.py` writes it from the data pack: each placed feature that it can
+  write in Rust (the feature, each modifier, and each provider), and `Feature::Unsupported` with
+  no placement for the others. 46 of 171 are ported now. The order of the biomes for the sort is
+  the order of the first entry of each biome in the parameter list (`possibleBiomes`).
+- `check-data` matches all 61 biome feature lists and all 11 heightmap and feature block tags
+  against the 26.3 data pack.
+- `feature::ore` ports `OreFeature` and `ScatteredOreFeature`, with the rule tests `tag_match`,
+  `block_match`, `height_match` (new in 26.x), `all_of`, `any_of`, and `not`
+  (`feature::predicate`). `feature::simple` ports `SnowAndFreezeFeature` with `shouldFreeze`,
+  `shouldSnow`, and the survival rule of snow layers. The remaining ports cover all five disks,
+  both lava lakes, all three springs, forest boulders, underwater magma, blue ice, and both
+  icebergs. Disks and lakes use constant or rule-based state providers. Fluid ticks and shape
+  updates for disks, lakes, and springs are tracked in F8.
+- `feature::placement` ports all the modifiers of the overworld placed features:
+  `block_predicate_filter`, `surface_water_depth_filter`, `surface_relative_threshold_filter`,
+  `environment_scan`, `noise_threshold_count`, and `noise_based_count`, and the height providers
+  `trapezoid`, `very_biased_to_bottom`, and `constant`. F2 uses the `solid` block predicate
+  for the grass disk. Survival, replaceability, and sturdy-face predicates belong with the
+  features that use them.
+- `OverworldGenerator::generate` gives finished chunks through a `FeatureStage`. The `TerrainSource`
+  of the overworld is the carvers stage.
+- The finished-chunk report totals mismatches by vanilla block and shows the most common
+  vanilla and Endstone block pairs. It also counts differences that the candidate kept from the
+  carvers stage.
+- `compare --generator vanilla`, overworld, 133 chunks for each seed:
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | block states | 99.03% | 99.39% | 99.21% |
+  | different blocks | 127,274 | 79,511 | 103,083 |
+  | different blocks, before the last 15 placements | 131,992 | 84,635 | 113,880 |
+  | heightmap WORLD_SURFACE | 87.83% | 79.25% | 74.74% |
+  | heightmap MOTION_BLOCKING_NO_LEAVES | 98.81% | 98.05% | 97.78% |
+
+  The biomes and each stage reference stay at 100%. The End stays at 100%.
+- The largest remaining groups for the seed 12345: air where Endstone has deepslate (39,059, the
+  ancient city of the deep dark area), the lush cave blocks (moss, clay, cave vines), sculk, the
+  geodes (calcite, smooth basalt, amethyst), trees, kelp and seagrass, and grass. The largest
+  packed-ice differences for seed `-8712331004995642117` occur in the ice spikes area (F5).
+  Finished chunks also include fluid and shape updates (F8), and overlapping features can differ
+  with decoration order.
+- Some ore blocks still differ (for the seed 12345, 637 coal ore blocks where vanilla has stone,
+  and 630 the other way). They are in two groups of chunks: the deep dark area (an ancient city)
+  and the sulfur caves area. `ore_coal_lower` has `discard_chance_on_air_exposure` 0.5, so the
+  number of random calls depends on the blocks around each ore block. One block that a structure
+  or an earlier feature changed in vanilla thus changes all later blobs of the feature in that
+  chunk. In the other chunks the ores are the same.
+- Speed with ores and freezing (`bench`, seed 12345, release, one thread): a finished chunk
+  took 20.2 ms in a square of 8 x 8 chunks (the terrain of 12 x 12 chunks and the decoration
+  of 10 x 10 chunks), against
+  8.3 ms for the terrain alone. The decoration with the ores is approximately 1 ms for each
+  chunk. The join at view distance 10 is now 125.5 ms of generation work for each tick on average
+  (257.8 ms at most, for the first tick), against 83 ms before. The spawn search with the chunk
+  search takes 277 ms, because the spawn chunk needs the terrain of 5 x 5 chunks.
+
+### F3. Vegetation
+
+`simple_block` patches (grass, flowers, ferns, and other plants), `block_column` (sugar cane,
+cactus), `bamboo`, `vines`, `multiface_growth` (glow lichen), `vegetation_patch`,
+`waterlogged_vegetation_patch`, `root_system`, `random_selector`, `weighted_random_selector`,
+`simple_random_selector`, `random_boolean_selector`, `sequence`, and the block state providers.
+
+Status: implemented. Finished-chunk differences remain.
+
+- `feature::vegetation` places simple blocks and double plants, block columns, bamboo, and vines.
+  `feature::multiface` places and spreads glow lichen and sculk vein. `feature::vegetation_patch`
+  places dry and waterlogged ground patches and runs root systems around successful child features.
+- Selectors and sequences run their child features through the existing placement stack. The
+  generated Rust definitions retain all 171 placed-feature keys and biome lists. Of those, 157
+  have an implemented top-level feature and placement. Some contain unsupported children,
+  including azalea trees, coral shapes and overlays, sculk patches, and sulfur spring templates.
+  The root system places roots only when its child succeeds.
+- The block-state providers cover constants, rules, weighted states, randomized integer properties,
+  noise, dual noise, and threshold noise. The flower forest sampler matches four vanilla 26.3
+  samples bit for bit. `check-data` matches 61 biome feature lists and 31 heightmap and feature
+  block tags.
+- `compare --generator vanilla`, 133 finished Overworld chunks per seed:
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | block states | 99.24% | 99.55% | 99.27% |
+  | different blocks | 99,823 | 59,272 | 95,850 |
+  | fewer different blocks than F2 | 27,451 | 20,239 | 7,233 |
+  | heightmap WORLD_SURFACE | 89.93% | 87.19% | 76.31% |
+  | heightmap MOTION_BLOCKING_NO_LEAVES | 98.81% | 98.05% | 97.78% |
+
+  The Overworld biome, noise, surface, and carvers references still match at 100%. The 43 finished
+  End chunks per seed still match at 100% on block states and heightmaps.
+- The largest remaining groups include tree blocks, tree-generated podzol and leaf litter (F4),
+  geodes, dripstone, sculk and ice spikes (F5), and changes from missing structure pieces (F7).
+  Missing trees and structures change the heights and available ground for later vegetation.
+  Pending fluid, shape, and block tick updates (F8) also affect the saved chunks.
+- Some vegetation differences remain unisolated. For seed `12345`, the report has 1,429 vanilla
+  moss blocks, 723 cave vine blocks, 215 kelp or seagrass blocks, and 365 short or tall grass
+  blocks that differ. Overlapping patches can vary with decoration order. The patch implementation
+  follows Java hash bucket order for vegetation draws and assumes ordinary list buckets.
+
+### F4. Trees
+
+`tree` with the trunk placers, foliage placers, root placers, and decorators, `fallen_tree`, the
+huge mushrooms, and the tree selectors of each biome.
+
+Status: implemented. Finished-chunk differences remain.
+
+- `feature::tree` ports the 26.3 trunk and foliage placers used in the Overworld, including poplar,
+  cherry, mangrove, and azalea. It checks clearance, places mangrove roots, runs the decorators,
+  and updates leaf distances during decoration. Fallen trees place the stump and the horizontal
+  log separately. Both huge mushrooms use their vanilla cap shapes and face properties.
+- The generated definitions wire the tree and mushroom variants into their biome selectors and the
+  lush cave root system. All 171 placed-feature keys retain their indices. `check-data` matches all
+  61 biome feature lists and 41 heightmap and feature tags.
+- An isolated 26.3 comparison on flat dirt matched the block states and the next random draw in
+  all 57 cases across 19 configured features. The workspace regression test checks an oak whose
+  leaf distance is written twice during decoration.
+- `compare --generator vanilla`, 133 finished Overworld chunks per seed:
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | block states | 99.26% | 99.60% | 99.38% |
+  | different blocks | 96,405 | 52,211 | 80,446 |
+  | fewer different blocks than F3 | 3,418 | 7,061 | 15,404 |
+  | heightmap WORLD_SURFACE | 96.24% | 98.07% | 97.32% |
+  | heightmap MOTION_BLOCKING_NO_LEAVES | 99.48% | 98.58% | 99.68% |
+
+  All three Overworld spawn positions match. The Overworld terrain stages and the 43 finished
+  End chunks per seed still match at 100% on the reference rows for blocks and heightmaps.
+- The finished comparisons still show missing cave features (F5), structure pieces (F7), and
+  differences in leaves and vegetation. Leaf distances during decoration can differ from those
+  after vanilla's scheduled leaf ticks. Tree edge shape updates, fallen-log postprocessing, and
+  beehive occupants are tracked in F8. Overlapping trees and their decorators are sensitive to
+  chunk order. Position sets follow Java's list bucket order and can differ when Java treeifies
+  a bucket.
+
+### F5. Cave features
+
+`geode`, `speleothem_cluster` and `large_dripstone` (dripstone caves), `spike` (ice spikes),
+`monster_room`, `fossil` (with templates, F7), `sculk` features of the deep dark, and the lush
+cave features.
+
+### F6. Structure placement and starts
+
+1. `StructurePlacement` (`random_spread` with the spread types and the exclusion zone,
+   `concentric_rings` for the strongholds), the structure sets, and the frequency reducers.
+2. The structure start checks (biomes, heights) and `structure starts` in `compare` at 100% for
+   the overworld and the End.
+3. The structure references in a radius of 8 chunks.
+
+### F7. Structure pieces
+
+1. Structures in code: mineshafts, strongholds, ocean monuments, desert and jungle temples,
+   swamp huts, and buried treasure.
+2. The template source (the vanilla server jar) and `StructureTemplate.placeInWorld` with the
+   processors.
+3. Template structures: end cities, igloos, shipwrecks, ocean ruins, ruined portals, fossils,
+   and desert wells.
+4. Jigsaw structures: villages, pillager outposts, ancient cities, trail ruins, trial chambers,
+   and abandoned camps.
+5. The beardifier: the terrain adaptation of the jigsaw structures in the noise fill.
+
+### F8. Integration
+
+1. Block entities and entities from generation (chests, spawners, end crystals, gateway exits).
+2. The fluid updates and the shape updates of the postprocessing list.
+3. The world spawn on the finished chunks (the seed 12345 spawns on a tree).
+4. Order checks: the same chunks for two request orders, except where features overlap. Count
+   these blocks.
+5. Speed, with the baseline of 16.2 (83 ms of generation for each tick at 9 chunks for each
+   tick).
+
+## Risks
+
+- The feature index. One missing or extra feature in a biome list changes the seed of each later
+  feature of its step. Check the lists against the data pack.
+- New 26.x feature code. Do not copy old ports without a check.
+- Block entities. A structure without its chests is wrong for players, even if the blocks match.

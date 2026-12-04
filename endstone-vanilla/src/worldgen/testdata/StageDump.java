@@ -37,6 +37,7 @@ import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -120,12 +121,18 @@ public class StageDump {
     /**
      * The world registries as the server loads them: the vanilla data pack of the jar, with the
      * tags of the static registries (WorldLoader). The data pack is what a vanilla server uses.
+     * Then the tags of the static registries are bound, as the server does after it loads its
+     * resources (`ReloadableServerResources.updateStaticRegistryTags`). Without this,
+     * `BlockState.is(tag)` is always false, and the carvers carve the `uncarvable` bedrock.
      */
     static RegistryAccess.Frozen loadWorldRegistries() {
         MultiPackResourceManager resources = new MultiPackResourceManager(PackType.SERVER_DATA, List.of(ServerPacksSource.createVanillaPackSource().fullResources()));
         RegistryAccess.Frozen statics = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
-        List<HolderLookup.RegistryLookup<?>> context = TagLoader.buildUpdatedLookups(statics, TagLoader.loadTagsForExistingRegistries(resources, statics));
-        return RegistryDataLoader.load(resources, context, RegistryDataLoader.WORLD_REGISTRIES, Runnable::run).join();
+        List<Registry.PendingTags<?>> pendingTags = TagLoader.loadTagsForExistingRegistries(resources, statics);
+        List<HolderLookup.RegistryLookup<?>> context = TagLoader.buildUpdatedLookups(statics, pendingTags);
+        RegistryAccess.Frozen registries = RegistryDataLoader.load(resources, context, RegistryDataLoader.WORLD_REGISTRIES, Runnable::run).join();
+        pendingTags.forEach(Registry.PendingTags::apply);
+        return registries;
     }
 
     ProtoChunk newChunk(ChunkPos pos) {

@@ -1,0 +1,900 @@
+//! The vanilla 26.3 feature stage (milestone 16.3): `ChunkGenerator.applyBiomeDecoration` and the
+//! world generation region that it writes to.
+//!
+//! - `ProtoChunk` is a chunk after the terrain stage, with the heightmaps of a vanilla
+//!   `ProtoChunk`: the two worldgen heightmaps (`WORLD_SURFACE_WG` and `OCEAN_FLOOR_WG`) stay as
+//!   the terrain stage left them, and the four final heightmaps follow each block that a feature
+//!   sets.
+//! - `Region` is the `WorldGenRegion` of one chunk: the chunk and its 8 neighbors. A feature can
+//!   read and write each block of these 9 chunks.
+//! - `FeatureStage` decorates chunks as vanilla does, and keeps the chunks that are not finished.
+//!   A chunk is finished when it and its 8 neighbors are decorated, because the features of a
+//!   chunk can write to its neighbors. If the cache removes a chunk that is needed again while a
+//!   cached chunk has features of its neighbors, the stage restores it: it decorates the
+//!   decorated neighbors of the chunk again in a new local cache. An area with no cached chunks
+//!   left generates again as new chunks do.
+//! - The workers share the stage. Each decoration and each restore runs with no lock held, on the
+//!   9 chunks that the worker took out of the cache. Decorations of areas that do not overlap run
+//!   in parallel. A small shared terrain cache (`TERRAIN_CACHE_CHUNKS`) keeps the terrain of the
+//!   last chunks, so the restores along the border of an area do not make the same terrain again.
+//! - `placement` has the placed features and the placement modifiers (`FeaturePlacer`), and
+//!   `sorter` has the order of the features in each step (`FeatureSorter`).
+//! - `end` has the End features.
+//!
+//! The result of a block where the features of two chunks overlap depends on the order in which
+//! the chunks are decorated, as in vanilla. `FeatureStage` decorates the 8 neighbors of a chunk in
+//! a fixed order, so the same requests in the same order on one worker give the same chunks.
+
+pub mod end;
+pub mod iceberg;
+pub mod lake;
+pub mod multiface;
+pub mod ore;
+pub mod overworld;
+pub mod placement;
+pub mod predicate;
+pub mod provider;
+pub mod simple;
+pub mod sorter;
+pub mod tree;
+pub mod vegetation;
+pub mod vegetation_patch;
+
+use super::carver::GenerationContext;
+use super::random::{Random, WorldgenRandom, XoroshiroRandom};
+use super::reference::HeightmapRules;
+use super::surface::zoom_biome;
+use endstone::instance::dimension::DimensionType;
+use endstone::{Chunk, ChunkPos};
+use sandstone::protocol::game::world::block_states::AIR;
+use sorter::FeatureSteps;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+
+/// The six vanilla heightmap types (`Heightmap.Types`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeightmapType {
+	WorldSurfaceWg,
+	WorldSurface,
+	OceanFloorWg,
+	OceanFloor,
+	MotionBlocking,
+	MotionBlockingNoLeaves,
+}
+
+impl HeightmapType {
+	/// The index of a final type in `HeightmapRules::flags`, or `None` for a worldgen type.
+	fn final_index(self) -> Option<usize> {
+		match self {
+			Self::WorldSurface => Some(0),
+			Self::OceanFloor => Some(1),
+			Self::MotionBlocking => Some(2),
+			Self::MotionBlockingNoLeaves => Some(3),
+			Self::WorldSurfaceWg | Self::OceanFloorWg => None,
+		}
+	}
+
+	/// The data pack name (`WORLD_SURFACE_WG`, ...).
+	pub fn name(self) -> &'static str {
+		match self {
+			Self::WorldSurfaceWg => "WORLD_SURFACE_WG",
+			Self::WorldSurface => "WORLD_SURFACE",
+			Self::OceanFloorWg => "OCEAN_FLOOR_WG",
+			Self::OceanFloor => "OCEAN_FLOOR",
+			Self::MotionBlocking => "MOTION_BLOCKING",
+			Self::MotionBlockingNoLeaves => "MOTION_BLOCKING_NO_LEAVES",
+		}
+	}
+}
+
+/// The heightmap flags of a state (bit `i` is the type `i` of `HeightmapRules::flags`: world
+/// surface, ocean floor, motion blocking, and motion blocking without leaves), from a table of
+/// all states, made once. The worldgen types use the same rules as `WORLD_SURFACE` and
+/// `OCEAN_FLOOR`.
+fn heightmap_flags(state: i32) -> u8 {
+	fn pack(flags: [bool; 4]) -> u8 {
+		flags.iter().enumerate().fold(0, |bits, (i, set)| bits | ((*set as u8) << i))
+	}
+	static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
+	let table = TABLE.get_or_init(|| {
+		let rules = HeightmapRules::vanilla();
+		let mut table = Vec::new();
+		let mut state = 0;
+		while endstone::instance::block::is_valid_state(state) {
+			table.push(pack(rules.flags(state)));
+			state += 1;
+		}
+		table
+	});
+	match usize::try_from(state).ok().and_then(|i| table.get(i)) {
+		Some(flags) => *flags,
+		None => pack(HeightmapRules::vanilla().flags(state)),
+	}
+}
+
+/// One heightmap: the first free Y of each column (index `z * 16 + x`), or the bottom of the chunk
+/// if no block of the column matches.
+type Heights = [i32; 256];
+
+/// A chunk after the terrain stage, with its heightmaps (a vanilla `ProtoChunk`).
+pub struct ProtoChunk {
+	chunk: Chunk,
+	/// `WORLD_SURFACE_WG` and `OCEAN_FLOOR_WG` at the end of the terrain stage.
+	worldgen: Box<[Heights; 2]>,
+	/// The four final heightmaps, or `None` before the first read or write (vanilla primes them
+	/// then).
+	heights: Option<Box<[Heights; 4]>>,
+}
+
+impl ProtoChunk {
+	/// A proto chunk from a chunk after the terrain stage.
+	pub fn new(chunk: Chunk) -> Self {
+		let maps = scan_heights(&chunk, 0b11);
+		let worldgen = Box::new([maps[0], maps[1]]);
+		Self {
+			chunk,
+			worldgen,
+			heights: None,
+		}
+	}
+
+	pub fn chunk(&self) -> &Chunk {
+		&self.chunk
+	}
+
+	pub fn into_chunk(self) -> Chunk {
+		self.chunk
+	}
+
+	/// The block at local `x` and `z` and world `y`, or air outside the chunk.
+	pub fn block(&self, x: u8, y: i32, z: u8) -> i32 {
+		self.chunk.block(x, y, z).unwrap_or(AIR)
+	}
+
+	/// The first free Y of a column (`ChunkAccess.getHeight + 1`).
+	pub fn height(&mut self, kind: HeightmapType, x: u8, z: u8) -> i32 {
+		let column = z as usize * 16 + x as usize;
+		match kind.final_index() {
+			Some(i) => self.final_heights()[i][column],
+			None => {
+				self.worldgen[if kind == HeightmapType::WorldSurfaceWg {
+					0
+				} else {
+					1
+				}][column]
+			}
+		}
+	}
+
+	fn final_heights(&mut self) -> &mut [Heights; 4] {
+		let chunk = &self.chunk;
+		self.heights.get_or_insert_with(|| Box::new(scan_heights(chunk, 0b1111)))
+	}
+
+	/// Set a block in the section, with no heightmap update (`LevelChunkSection.setBlockState`, as
+	/// the ores do). A Y outside the chunk does nothing.
+	pub fn set_block_raw(&mut self, x: u8, y: i32, z: u8, state: i32) {
+		if y >= self.chunk.min_y() && y < self.chunk.max_y() {
+			self.chunk.set_block(x, y, z, state);
+		}
+	}
+
+	/// `ProtoChunk.setBlockState`: set a block and update the final heightmaps
+	/// (`Heightmap.update`). A Y outside the chunk does nothing.
+	pub fn set_block(&mut self, x: u8, y: i32, z: u8, state: i32) {
+		if y < self.chunk.min_y() || y >= self.chunk.max_y() {
+			return;
+		}
+		self.chunk.set_block(x, y, z, state);
+		let flags = heightmap_flags(state);
+		let min_y = self.chunk.min_y();
+		let column = z as usize * 16 + x as usize;
+		self.final_heights();
+		let Some(heights) = self.heights.as_deref_mut() else { return };
+		for (i, map) in heights.iter_mut().enumerate() {
+			let first_free = map[column];
+			if y <= first_free - 2 {
+				continue;
+			}
+			if flags & (1 << i) != 0 {
+				if y >= first_free {
+					map[column] = y + 1;
+				}
+			} else if first_free - 1 == y {
+				let mut top = min_y;
+				for below in (min_y..y).rev() {
+					let state = self.chunk.block(x, below, z).unwrap_or(AIR);
+					if heightmap_flags(state) & (1 << i) != 0 {
+						top = below + 1;
+						break;
+					}
+				}
+				map[column] = top;
+			}
+		}
+	}
+}
+
+/// The heightmaps of the flag bits in `mask` (bit `i` gives the map `i`), from the blocks.
+fn scan_heights(chunk: &Chunk, mask: u8) -> [Heights; 4] {
+	let min_y = chunk.min_y();
+	let mut maps = [[min_y; 256]; 4];
+	for z in 0..16u8 {
+		for x in 0..16u8 {
+			let column = z as usize * 16 + x as usize;
+			let mut left = mask;
+			for y in (min_y..chunk.max_y()).rev() {
+				if left == 0 {
+					break;
+				}
+				let flags = heightmap_flags(chunk.block(x, y, z).unwrap_or(AIR)) & left;
+				for (i, map) in maps.iter_mut().enumerate() {
+					if flags & (1 << i) != 0 {
+						map[column] = y + 1;
+					}
+				}
+				left &= !flags;
+			}
+		}
+	}
+	maps
+}
+
+/// The noise biome of a quart outside the chunks of a region (`getUncachedNoiseBiome`), as a
+/// biome ID.
+pub type UncachedBiome<'a> = &'a dyn Fn(i32, i32, i32) -> i32;
+
+/// The `WorldGenRegion` of one chunk: the chunk and its 8 neighbors.
+pub struct Region<'a> {
+	center: ChunkPos,
+	/// The 9 chunks, in the order Z, then X (index `(dz + 1) * 3 + dx + 1`).
+	chunks: Vec<ProtoChunk>,
+	seed: i64,
+	zoom_seed: i64,
+	min_y: i32,
+	height: i32,
+	context: GenerationContext,
+	uncached_biome: UncachedBiome<'a>,
+	random: Option<Random>,
+}
+
+impl Region<'_> {
+	pub fn center(&self) -> ChunkPos {
+		self.center
+	}
+
+	/// The world seed (`WorldGenLevel.getSeed`).
+	pub fn seed(&self) -> i64 {
+		self.seed
+	}
+
+	/// The decoration region's random, separate from the random reseeded for each feature.
+	fn random(&mut self) -> &mut Random {
+		self.random.get_or_insert_with(|| {
+			super::seed::GenerationSeeds::new(self.seed, false)
+				.positional("minecraft:worldgen_region_random")
+				.at(self.center.x << 4, 0, self.center.z << 4)
+		})
+	}
+
+	/// The bottom Y of the dimension.
+	pub fn min_y(&self) -> i32 {
+		self.min_y
+	}
+
+	/// The height of the dimension.
+	pub fn height(&self) -> i32 {
+		self.height
+	}
+
+	/// The `WorldGenerationContext` of the generator in this dimension.
+	pub fn context(&self) -> &GenerationContext {
+		&self.context
+	}
+
+	fn index(&self, x: i32, z: i32) -> Option<usize> {
+		let dx = (x >> 4) - self.center.x + 1;
+		let dz = (z >> 4) - self.center.z + 1;
+		((0..3).contains(&dx) && (0..3).contains(&dz)).then_some((dz * 3 + dx) as usize)
+	}
+
+	/// `getBlockState`. A block outside the 9 chunks is air.
+	pub fn block(&self, x: i32, y: i32, z: i32) -> i32 {
+		match self.index(x, z) {
+			Some(i) => self.chunks[i].block((x & 15) as u8, y, (z & 15) as u8),
+			None => AIR,
+		}
+	}
+
+	/// `isEmptyBlock`: the block is air.
+	pub fn is_empty(&self, x: i32, y: i32, z: i32) -> bool {
+		endstone::instance::block::is_air(self.block(x, y, z))
+	}
+
+	/// `setBlock`. A block outside the 9 chunks (`ensureCanWrite`) or outside the dimension is not
+	/// set, and the result is false.
+	pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: i32) -> bool {
+		let Some(i) = self.index(x, z) else { return false };
+		if y < self.min_y || y >= self.min_y + self.height {
+			return false;
+		}
+		self.chunks[i].set_block((x & 15) as u8, y, (z & 15) as u8, state);
+		true
+	}
+
+	/// `ensureCanWrite` for the column: the block is in one of the 9 chunks.
+	pub fn can_write(&self, x: i32, z: i32) -> bool {
+		self.index(x, z).is_some()
+	}
+
+	/// Set a block with no heightmap update (`LevelChunkSection.setBlockState`), as the ores do.
+	pub fn set_block_raw(&mut self, x: i32, y: i32, z: i32, state: i32) {
+		if let Some(i) = self.index(x, z) {
+			self.chunks[i].set_block_raw((x & 15) as u8, y, (z & 15) as u8, state);
+		}
+	}
+
+	/// `getHeight(type, x, z)`: the first free Y of the column. A column outside the 9 chunks
+	/// gives the bottom of the dimension.
+	pub fn height_at(&mut self, kind: HeightmapType, x: i32, z: i32) -> i32 {
+		match self.index(x, z) {
+			Some(i) => self.chunks[i].height(kind, (x & 15) as u8, (z & 15) as u8),
+			None => self.min_y,
+		}
+	}
+
+	/// `ChunkAccess.getNoiseBiome` of the chunk of a quart (the Y is clamped to the chunk), or the
+	/// uncached biome outside the 9 chunks.
+	pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> i32 {
+		let Some(i) = self.index(quart_x << 2, quart_z << 2) else {
+			return (self.uncached_biome)(quart_x, quart_y, quart_z);
+		};
+		let min_quart_y = self.min_y >> 2;
+		let max_quart_y = min_quart_y + (self.height >> 2) - 1;
+		let y = quart_y.clamp(min_quart_y, max_quart_y) << 2;
+		self.chunks[i].chunk.biome(((quart_x & 3) << 2) as u8, y, ((quart_z & 3) << 2) as u8).unwrap_or(0)
+	}
+
+	/// `getBiome`: the biome ID at a block, with the fiddled zoom of `BiomeManager`.
+	pub fn biome(&self, x: i32, y: i32, z: i32) -> i32 {
+		zoom_biome(self.zoom_seed, x, y, z, |qx, qy, qz| self.noise_biome(qx, qy, qz))
+	}
+}
+
+/// The generator side of the feature stage: the chunks after the terrain stage and the biomes.
+pub trait TerrainSource {
+	/// A chunk after the terrain stage, with its biomes.
+	fn terrain(&self, pos: ChunkPos) -> Chunk;
+
+	/// The noise biome of a quart from the biome source, as a biome ID.
+	fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> i32;
+}
+
+/// The most chunks that a `FeatureStage` keeps. It removes the least recently used chunks first.
+pub const FEATURE_CACHE_CHUNKS: usize = 1024;
+
+/// The most terrain chunks that a `FeatureStage` keeps for restores and for overlapping requests.
+/// It removes the least recently used terrain first. A restore needs the terrain of up to 25
+/// chunks, and the restores along the border of an area share most of these chunks.
+pub const TERRAIN_CACHE_CHUNKS: usize = 128;
+
+/// The feature stage of one dimension: the vanilla decoration of each chunk, and the chunks that
+/// are not finished yet.
+///
+/// More than one worker can use the stage at the same time. A worker takes the 9 chunks of a
+/// decoration out of the cache and marks them busy, then it decorates them with no lock held.
+/// Decorations of areas that do not overlap run in parallel. A worker that needs a busy chunk
+/// waits until the chunk is put back.
+pub struct FeatureStage {
+	seed: i64,
+	zoom_seed: i64,
+	dimension: DimensionType,
+	context: GenerationContext,
+	steps: &'static FeatureSteps,
+	cache: Mutex<FeatureCache>,
+	/// Signals that a worker put busy chunks back (`FeatureCache::busy`).
+	released: Condvar,
+	/// The terrain of the last chunks, shared by all workers.
+	terrain: Mutex<TerrainCache>,
+	/// The most chunks in the cache (`FEATURE_CACHE_CHUNKS`).
+	capacity: usize,
+}
+
+#[derive(Default)]
+struct FeatureCache {
+	chunks: HashMap<ChunkPos, CachedChunk>,
+	/// The chunks that a worker took out of `chunks` to decorate, restore, or finish. No other
+	/// worker uses them until they are put back.
+	busy: HashSet<ChunkPos>,
+	/// The chunks that were decorated, or that a worker is decorating. A decorated chunk is never
+	/// decorated again.
+	decorated: HashSet<ChunkPos>,
+	/// The last use stamp (`CachedChunk::used`).
+	clock: u64,
+}
+
+impl FeatureCache {
+	/// Put a chunk into the cache, as the most recently used chunk.
+	fn insert(&mut self, pos: ChunkPos, mut chunk: CachedChunk) {
+		self.clock += 1;
+		chunk.used = self.clock;
+		self.chunks.insert(pos, chunk);
+	}
+
+	/// Take the chunks of `area` out of the cache and mark them busy. No chunk of `area` can be
+	/// busy. A chunk that is not in the cache gets the list of its decorated neighbors, which
+	/// restore it (`FeatureStage::make`).
+	fn claim(&mut self, area: &[ChunkPos]) -> Vec<Claimed> {
+		area.iter()
+			.map(|pos| {
+				self.busy.insert(*pos);
+				match self.chunks.remove(pos) {
+					Some(cached) => Claimed::Cached(cached),
+					None => Claimed::Make(neighbors(*pos).filter(|n| self.decorated.contains(n)).collect()),
+				}
+			})
+			.collect()
+	}
+}
+
+/// A chunk that a worker took out of the cache.
+enum Claimed {
+	Cached(CachedChunk),
+	/// The chunk was not in the cache. The worker makes it from its terrain and the features of
+	/// these decorated neighbors, in the fixed order (a restore if the list is not empty).
+	Make(Vec<ChunkPos>),
+}
+
+/// The busy chunks of one worker. `release` puts them back. If the worker panics, the drop
+/// releases them, and the chunks that were taken are restored when they are needed again.
+struct Busy<'a> {
+	stage: &'a FeatureStage,
+	area: Vec<ChunkPos>,
+}
+
+impl Busy<'_> {
+	/// Mark the chunks as not busy and wake the waiting workers.
+	fn release(mut self, cache: &mut FeatureCache) {
+		for pos in self.area.drain(..) {
+			cache.busy.remove(&pos);
+		}
+		self.stage.released.notify_all();
+	}
+}
+
+impl Drop for Busy<'_> {
+	fn drop(&mut self) {
+		if self.area.is_empty() {
+			return;
+		}
+		let mut cache = self.stage.lock();
+		for pos in self.area.drain(..) {
+			cache.busy.remove(&pos);
+		}
+		drop(cache);
+		self.stage.released.notify_all();
+	}
+}
+
+struct CachedChunk {
+	proto: ProtoChunk,
+	/// The chunk and its 8 neighbors are decorated, so no feature changes it again.
+	finished: bool,
+	/// The stamp of the last time that the stage put the chunk into the cache.
+	used: u64,
+}
+
+/// The terrain of a chunk, made once by the first worker that needs it.
+type SharedTerrain = Arc<OnceLock<Chunk>>;
+
+/// The terrain of the last `TERRAIN_CACHE_CHUNKS` chunks.
+#[derive(Default)]
+struct TerrainCache {
+	/// The terrain and the stamp of its last use.
+	chunks: HashMap<ChunkPos, (SharedTerrain, u64)>,
+	clock: u64,
+}
+
+impl FeatureStage {
+	/// The feature stage of a dimension with this world seed. `context` is the
+	/// `WorldGenerationContext` of the generator, and `steps` the features of the biomes.
+	pub fn new(seed: i64, dimension: DimensionType, context: GenerationContext, steps: &'static FeatureSteps) -> Self {
+		Self {
+			seed,
+			zoom_seed: super::seed::obfuscate_seed(seed),
+			dimension,
+			context,
+			steps,
+			cache: Mutex::new(FeatureCache::default()),
+			released: Condvar::new(),
+			terrain: Mutex::new(TerrainCache::default()),
+			capacity: FEATURE_CACHE_CHUNKS,
+		}
+	}
+
+	/// Keep at most `capacity` chunks in the cache (at least 25, the chunks that one decoration
+	/// and its neighbors need).
+	pub fn set_cache_capacity(&mut self, capacity: usize) {
+		self.capacity = capacity.max(25);
+	}
+
+	/// The number of chunks in the cache.
+	pub fn cached_chunks(&self) -> usize {
+		self.lock().chunks.len()
+	}
+
+	/// The number of chunks that the stage records as decorated.
+	#[cfg(test)]
+	pub(crate) fn decorated_chunks(&self) -> usize {
+		self.lock().decorated.len()
+	}
+
+	fn lock(&self) -> MutexGuard<'_, FeatureCache> {
+		self.cache.lock().unwrap_or_else(|e| e.into_inner())
+	}
+
+	/// Wait until no chunk of `area` is busy.
+	fn wait_free<'a>(&'a self, mut cache: MutexGuard<'a, FeatureCache>, area: &[ChunkPos]) -> MutexGuard<'a, FeatureCache> {
+		while area.iter().any(|p| cache.busy.contains(p)) {
+			cache = self.released.wait(cache).unwrap_or_else(|e| e.into_inner());
+		}
+		cache
+	}
+
+	/// Generate the finished chunk at `pos` into `out`: the terrain of the chunk and the features
+	/// of the chunk and of its 8 neighbors.
+	pub fn generate(&self, source: &dyn TerrainSource, pos: ChunkPos, out: &mut Chunk) {
+		let prefetched = {
+			let cache = self.lock();
+			if let Some(cached) = cache.chunks.get(&pos).filter(|c| c.finished) {
+				out.copy_from(cached.proto.chunk());
+				return;
+			}
+			let mut needed: HashSet<_> = neighbors(pos)
+				.filter(|n| !cache.decorated.contains(n))
+				.flat_map(neighbors)
+				.filter(|n| !cache.chunks.contains_key(n) && !cache.busy.contains(n))
+				.collect();
+			drop(cache);
+			// Build the requested column first. Other workers with overlapping neighborhoods
+			// can build their own columns before waiting for shared terrain.
+			let first = needed.remove(&pos).then_some(pos);
+			first.into_iter().chain(needed).map(|n| (n, self.terrain_handle(n))).collect::<Vec<_>>()
+		};
+		for (pos, chunk) in &prefetched {
+			chunk.get_or_init(|| source.terrain(*pos));
+		}
+		let prefetched: HashMap<ChunkPos, SharedTerrain> = prefetched.into_iter().collect();
+
+		loop {
+			for n in neighbors(pos) {
+				self.decorate_shared(source, n, &prefetched);
+			}
+			let mut cache = self.wait_free(self.lock(), &[pos]);
+			if let Some(cached) = cache.chunks.get(&pos).filter(|c| c.finished) {
+				out.copy_from(cached.proto.chunk());
+				return;
+			}
+			// Another worker can evict a neighbor's area while this worker waits, and the stage
+			// then forgets that the neighbor was decorated. Decorate it again first.
+			if !neighbors(pos).all(|n| cache.decorated.contains(&n)) {
+				continue;
+			}
+			let claimed = cache.claim(&[pos]);
+			drop(cache);
+			let busy = Busy {
+				stage: self,
+				area: vec![pos],
+			};
+			let mut cached = match claimed.into_iter().next() {
+				Some(Claimed::Cached(cached)) => cached,
+				Some(Claimed::Make(restore)) => self.make(source, pos, &restore, &prefetched),
+				None => self.make(source, pos, &[], &prefetched),
+			};
+			cached.finished = true;
+			out.copy_from(cached.proto.chunk());
+			let mut cache = self.lock();
+			cache.insert(pos, cached);
+			busy.release(&mut cache);
+			self.evict(&mut cache);
+			return;
+		}
+	}
+
+	/// Decorate one chunk of the shared cache (`applyBiomeDecoration`), if no worker did. The 9
+	/// chunks of its area are busy while the decoration runs with no lock held.
+	fn decorate_shared(&self, source: &dyn TerrainSource, pos: ChunkPos, prefetched: &HashMap<ChunkPos, SharedTerrain>) {
+		let area: Vec<ChunkPos> = neighbors(pos).collect();
+		let mut cache = self.lock();
+		if cache.decorated.contains(&pos) {
+			return;
+		}
+		cache = self.wait_free(cache, &area);
+		if cache.decorated.contains(&pos) {
+			return;
+		}
+		// The restore lists do not have `pos`: its features come from this decoration.
+		let claimed = cache.claim(&area);
+		cache.decorated.insert(pos);
+		drop(cache);
+		let busy = Busy {
+			stage: self,
+			area: area.clone(),
+		};
+
+		let mut finished = Vec::with_capacity(9);
+		let protos = claimed
+			.into_iter()
+			.zip(&area)
+			.map(|(claimed, p)| {
+				let cached = match claimed {
+					Claimed::Cached(cached) => cached,
+					Claimed::Make(restore) => self.make(source, *p, &restore, prefetched),
+				};
+				finished.push(cached.finished);
+				cached.proto
+			})
+			.collect();
+		let protos = self.decorate(source, pos, protos);
+
+		let mut cache = self.lock();
+		for ((p, proto), finished) in area.iter().zip(protos).zip(finished) {
+			cache.insert(
+				*p,
+				CachedChunk {
+					proto,
+					finished,
+					used: 0,
+				},
+			);
+		}
+		busy.release(&mut cache);
+	}
+
+	/// Make a chunk that is not in the cache: its terrain, then the features of its decorated
+	/// neighbors in `restore`. If the cache removed the chunk after these neighbors were
+	/// decorated, this restores it: the neighbors are decorated again in a new local cache, in the
+	/// fixed order, and the chunk is taken from there. The other chunks of the local cache are not
+	/// kept. This runs with no lock held.
+	fn make(&self, source: &dyn TerrainSource, pos: ChunkPos, restore: &[ChunkPos], prefetched: &HashMap<ChunkPos, SharedTerrain>) -> CachedChunk {
+		let mut local: HashMap<ChunkPos, ProtoChunk> = HashMap::new();
+		for &n in restore {
+			let protos = neighbors(n)
+				.map(|p| local.remove(&p).unwrap_or_else(|| ProtoChunk::new(self.terrain(source, p, prefetched))))
+				.collect();
+			let protos = self.decorate(source, n, protos);
+			local.extend(neighbors(n).zip(protos));
+		}
+		let proto = match local.remove(&pos) {
+			Some(proto) => proto,
+			None => ProtoChunk::new(self.terrain(source, pos, prefetched)),
+		};
+		CachedChunk {
+			proto,
+			finished: false,
+			used: 0,
+		}
+	}
+
+	/// The shared terrain of a chunk, as the most recently used terrain. The terrain is not made
+	/// here.
+	fn terrain_handle(&self, pos: ChunkPos) -> SharedTerrain {
+		let mut cache = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
+		cache.clock += 1;
+		let clock = cache.clock;
+		let entry = cache.chunks.entry(pos).or_default();
+		entry.1 = clock;
+		let handle = entry.0.clone();
+		if cache.chunks.len() > TERRAIN_CACHE_CHUNKS
+			&& let Some(oldest) = cache.chunks.iter().min_by_key(|(_, (_, used))| *used).map(|(p, _)| *p)
+		{
+			cache.chunks.remove(&oldest);
+		}
+		handle
+	}
+
+	/// The terrain of a chunk: from the terrain that this request prefetched, else from the shared
+	/// terrain cache. The first worker that needs it makes it.
+	fn terrain(&self, source: &dyn TerrainSource, pos: ChunkPos, prefetched: &HashMap<ChunkPos, SharedTerrain>) -> Chunk {
+		let handle = prefetched.get(&pos).cloned().unwrap_or_else(|| self.terrain_handle(pos));
+		handle.get_or_init(|| source.terrain(pos)).clone()
+	}
+
+	/// Remove the least recently used chunks until the cache has `capacity` chunks. The chunks of
+	/// the last decorations are the most recently used, so they stay.
+	///
+	/// Then forget each decorated chunk that has no chunk of its 3 x 3 area in the cache: no
+	/// cached chunk has its features, so its area generates again as new chunks do. If the
+	/// stage kept these chunks in `decorated`, each chunk of an area that the player comes
+	/// back to would be restored (`make`), and a restore decorates up to 8 chunks again. A busy
+	/// chunk counts as cached, because its worker puts it back.
+	///
+	/// The chunks at the sides of a path through the world are not finished, and they are not
+	/// used again. If the stage kept the chunks that are not finished, these chunks would fill
+	/// the cache, and their decorated neighbors would be restored each time.
+	fn evict(&self, cache: &mut FeatureCache) {
+		if cache.chunks.len() <= self.capacity {
+			return;
+		}
+		let FeatureCache {
+			chunks,
+			decorated,
+			busy,
+			..
+		} = cache;
+		let mut by_use: Vec<(u64, ChunkPos)> = chunks.iter().map(|(pos, c)| (c.used, *pos)).collect();
+		let excess = chunks.len() - self.capacity;
+		by_use.select_nth_unstable(excess - 1);
+		by_use.truncate(excess);
+		for &(_, p) in &by_use {
+			chunks.remove(&p);
+		}
+		for (_, p) in by_use {
+			for d in neighbors(p) {
+				if decorated.contains(&d) && !neighbors(d).any(|n| chunks.contains_key(&n) || busy.contains(&n)) {
+					decorated.remove(&d);
+				}
+			}
+		}
+	}
+
+	/// Decorate one chunk (`applyBiomeDecoration`): `protos` are the chunk and its 8 neighbors in
+	/// the order of `neighbors`, and the result has the same order.
+	fn decorate(&self, source: &dyn TerrainSource, pos: ChunkPos, protos: Vec<ProtoChunk>) -> Vec<ProtoChunk> {
+		let uncached = |qx, qy, qz| source.uncached_noise_biome(qx, qy, qz);
+		let mut region = Region {
+			center: pos,
+			chunks: protos,
+			seed: self.seed,
+			zoom_seed: self.zoom_seed,
+			min_y: self.dimension.min_y,
+			height: self.dimension.height,
+			context: self.context,
+			uncached_biome: &uncached,
+			random: None,
+		};
+		self.apply_biome_decoration(&mut region);
+		region.chunks
+	}
+
+	/// `ChunkGenerator.applyBiomeDecoration` for the center chunk of the region. There are no
+	/// structures yet.
+	fn apply_biome_decoration(&self, region: &mut Region) {
+		let pos = region.center;
+		let (origin_x, origin_y, origin_z) = (pos.x * 16, region.min_y, pos.z * 16);
+		let mut random = WorldgenRandom::new(Random::Xoroshiro(XoroshiroRandom::new(0)));
+		let decoration_seed = random.set_decoration_seed(self.seed, origin_x, origin_z);
+
+		// The biomes of the sections of the 3 x 3 chunks.
+		let mut possible: Vec<i32> = Vec::new();
+		for proto in &region.chunks {
+			let chunk = proto.chunk();
+			let mut y = chunk.min_y();
+			while y < chunk.max_y() {
+				for qz in 0..4u8 {
+					for qx in 0..4u8 {
+						if let Some(biome) = chunk.biome(qx * 4, y, qz * 4)
+							&& !possible.contains(&biome)
+						{
+							possible.push(biome);
+						}
+					}
+				}
+				y += 4;
+			}
+		}
+
+		let steps = self.steps.step_count().max(GENERATION_STEPS);
+		for step in 0..steps {
+			// The structures of the step come here (milestone 16.3, structures).
+			if step >= self.steps.step_count() {
+				continue;
+			}
+			let mut indices: Vec<usize> = possible.iter().filter_map(|b| self.steps.biome(*b)).flat_map(|b| b.step(step)).copied().collect();
+			indices.sort_unstable();
+			indices.dedup();
+			for index in indices {
+				let Some(feature) = self.steps.feature(step, index) else { continue };
+				random.set_feature_seed(decoration_seed, index as i32, step as i32);
+				placement::place_with_biome_check(feature, self.steps, region, &mut random, (origin_x, origin_y, origin_z));
+			}
+		}
+	}
+}
+
+/// The number of decoration steps (`GenerationStep.Decoration`).
+pub const GENERATION_STEPS: usize = 11;
+
+/// The chunk and its 8 neighbors, in the order Z, then X.
+fn neighbors(pos: ChunkPos) -> impl Iterator<Item = ChunkPos> {
+	(-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| ChunkPos::new(pos.x + dx, pos.z + dz)))
+}
+
+/// A configured feature (`Feature` with its configuration).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Feature {
+	/// `end_spike` with no fixed spikes: the 10 spikes of the world seed.
+	EndSpike,
+	/// `end_gateway`. The exit of the gateway is a block entity, which Endstone does not set.
+	EndGateway {
+		exit: Option<(i32, i32, i32)>,
+		exact: bool,
+	},
+	/// `chorus_plant`.
+	ChorusPlant,
+	/// `end_island`.
+	EndIsland,
+	/// `end_platform`.
+	EndPlatform,
+	/// `ore`.
+	Ore(ore::Ore),
+	/// `scattered_ore`.
+	ScatteredOre(ore::Ore),
+	/// `freeze_top_layer`.
+	FreezeTopLayer,
+	/// `disk`.
+	Disk(simple::Disk),
+	/// `lake`.
+	Lake(lake::Lake),
+	/// `spring_feature`.
+	Spring(simple::Spring),
+	/// `block_blob`.
+	BlockBlob(simple::BlockBlob),
+	/// `underwater_magma`.
+	UnderwaterMagma(simple::UnderwaterMagma),
+	/// `blue_ice`.
+	BlueIce,
+	/// `iceberg`.
+	Iceberg(iceberg::Iceberg),
+	SimpleBlock(provider::PlantStateProvider),
+	BlockColumn(vegetation::BlockColumn),
+	Bamboo(f32),
+	Vines,
+	MultifaceGrowth(multiface::MultifaceGrowth),
+	VegetationPatch(vegetation_patch::VegetationPatch),
+	RootSystem(vegetation_patch::RootSystem),
+	Selector(vegetation::Selector),
+	Tree(Box<tree::Tree>),
+	FallenTree(tree::FallenTree),
+	HugeMushroom(tree::HugeMushroom),
+	/// A feature type that is not ported yet. It places nothing.
+	Unsupported(&'static str),
+}
+
+impl Feature {
+	/// `Feature.place`: place the feature at `origin`. The result is true if the feature placed
+	/// something.
+	pub fn place(&self, region: &mut Region, random: &mut WorldgenRandom, origin: (i32, i32, i32)) -> bool {
+		match self {
+			Self::EndSpike => end::place_end_spikes(region, random, origin),
+			Self::EndGateway {
+				..
+			} => end::place_end_gateway(region, origin),
+			Self::ChorusPlant => end::place_chorus_plant(region, random, origin),
+			Self::EndIsland => end::place_end_island(region, random, origin),
+			Self::EndPlatform => end::place_end_platform(region, origin),
+			Self::Ore(ore) => ore.place(region, random, origin),
+			Self::ScatteredOre(ore) => ore.place_scattered(region, random, origin),
+			Self::FreezeTopLayer => simple::place_freeze_top_layer(region, origin),
+			Self::Disk(disk) => disk.place(region, random, origin),
+			Self::Lake(lake) => lake.place(region, random, origin),
+			Self::Spring(spring) => spring.place(region, origin),
+			Self::BlockBlob(blob) => blob.place(region, random, origin),
+			Self::UnderwaterMagma(magma) => magma.place(region, random, origin),
+			Self::BlueIce => simple::place_blue_ice(region, random, origin),
+			Self::Iceberg(iceberg) => iceberg.place(region, random, origin),
+			Self::SimpleBlock(provider) => vegetation::place_simple_block(provider, region, random, origin),
+			Self::BlockColumn(column) => column.place(region, random, origin),
+			Self::Bamboo(chance) => vegetation::place_bamboo(region, random, origin, *chance),
+			Self::Vines => vegetation::place_vines(region, origin),
+			Self::MultifaceGrowth(growth) => growth.place(region, random, origin),
+			Self::VegetationPatch(patch) => patch.place(region, random, origin),
+			Self::RootSystem(roots) => roots.place(region, random, origin),
+			Self::Selector(selector) => selector.place(region, random, origin),
+			Self::Tree(tree) => tree.place(region, random, origin),
+			Self::FallenTree(tree) => tree.place(region, random, origin),
+			Self::HugeMushroom(mushroom) => mushroom.place(region, random, origin),
+			Self::Unsupported(_) => false,
+		}
+	}
+}

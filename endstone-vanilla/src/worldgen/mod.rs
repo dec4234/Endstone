@@ -17,18 +17,33 @@
 //! - `overworld_biomes`: the overworld biome parameter list (`OverworldBiomeBuilder`) and the
 //!   overworld biome source.
 //! - `aquifer`: the global fluid picker and the vanilla aquifers (`Aquifer.NoiseBasedAquifer`).
-//! - `overworld`: the overworld generator (`OverworldGenerator`): the vanilla biomes and the noise
-//!   fill with the aquifers (without the surface rules and the carvers for now).
+//! - `material`: the material rules and conditions (the surface rules) and their registry entries.
+//! - `surface`: the surface stage (`MaterialSystem`), the top material of the carvers, the biome
+//!   zoom, and the biome temperature.
+//! - `carver`: the cave and canyon carvers and the carving mask (`WorldCarver`).
+//! - `overworld`: the overworld generator (`OverworldGenerator`): the vanilla biomes, the noise
+//!   fill with the aquifers, the surface, and the carvers.
+//! - `spawn`: the world spawn of a new world (`NoiseSpawnFinder` and `setInitialSpawn`).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
+//! - `feature`: the feature stage (`applyBiomeDecoration`): the region of a chunk and its
+//!   neighbors, the placed features and the placement modifiers, the feature order, and the End
+//!   and overworld features (milestone 16.3).
 //!
-//! The End has its terrain generator (milestone 16.2). The overworld has its biomes, its base
-//! terrain, and its aquifers, but not its surface and carvers yet. `vanilla_generator` still uses flat generators for the overworld and the nether.
+//! The overworld and the End have their terrain generators (milestone 16.2), and
+//! `vanilla_generator` gives them. The overworld matches the vanilla stages up to the carvers at
+//! each block, and it finds the vanilla world spawn. The feature stage (milestone 16.3) has all the
+//! End features, and the ores and the snow and ice of the overworld. The other features and the
+//! structures are not done yet (see `FEATURES.md`). `vanilla_generator` still uses flat layers for
+//! the nether.
 
 pub mod aquifer;
+pub mod carver;
 pub mod climate;
 pub mod density;
 pub mod end;
+pub mod feature;
 pub mod interval;
+pub mod material;
 pub mod noise;
 pub mod noises;
 pub mod overworld;
@@ -38,7 +53,9 @@ pub mod reference;
 pub mod router;
 pub mod sampler;
 pub mod seed;
+pub mod spawn;
 pub mod spline;
+pub mod surface;
 #[cfg(test)]
 mod vectors;
 

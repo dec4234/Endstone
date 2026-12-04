@@ -11,18 +11,21 @@
 //! and lit. Light goes at most 15 blocks, so the light of the chunk does not change when chunks
 //! farther away are lit, and the frame stays up to date.
 //!
-//! The instance also records the jobs that run off the game thread: the chunk reads of the loader
-//! and the encodes of the chunk packets. There is at most one job for each chunk.
+//! The instance also records the jobs that run off the game thread: chunk loading or generation,
+//! and encoding chunk packets.
 
-use crate::instance::Instance;
 use crate::instance::chunk::{Chunk, ChunkPos};
+use crate::instance::dimension::DimensionType;
+use crate::instance::generator::ChunkGenerator;
 use crate::instance::light::{Lighting, full_bright};
 use crate::instance::loader::ChunkLoader;
+use crate::instance::{Instance, InstanceTemplate, PreparedChunk};
 use crate::network::Frame;
 use log::error;
 use sandstone::protocol::packets::{ChunkDataUpdateLightPacket, Packet};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The state of a chunk that a chunk packet shows: the block stamp, the light revision and the
 /// edit number of the chunk.
@@ -38,9 +41,8 @@ struct Cached {
 #[derive(Default)]
 pub(crate) struct ChunkFrames {
 	cached: HashMap<ChunkPos, Cached>,
-	/// The chunks with a read in progress, and the save number of the instance when the read
-	/// started.
-	reads: HashMap<ChunkPos, u64>,
+	/// The chunks with a load in progress. A save of that chunk invalidates the result.
+	loads: HashMap<ChunkPos, bool>,
 	/// The chunks with an encode in progress.
 	encodes: HashSet<ChunkPos>,
 	/// The chunks with an encode that was out of date when it finished. The next encode of the
@@ -72,8 +74,14 @@ impl ChunkFrames {
 		self.cached.clear();
 	}
 
-	pub(crate) fn is_reading(&self, pos: ChunkPos) -> bool {
-		self.reads.contains_key(&pos)
+	pub(crate) fn is_loading(&self, pos: ChunkPos) -> bool {
+		self.loads.contains_key(&pos)
+	}
+
+	pub(crate) fn invalidate_load(&mut self, pos: ChunkPos) {
+		if let Some(valid) = self.loads.get_mut(&pos) {
+			*valid = false;
+		}
 	}
 
 	pub(crate) fn is_encoding(&self, pos: ChunkPos) -> bool {
@@ -95,11 +103,56 @@ impl ChunkFrames {
 	}
 }
 
-/// A chunk read for a worker thread: the loader, the dimension and the save number.
-pub(crate) struct ReadJob {
-	pub loader: Arc<dyn ChunkLoader>,
-	pub dimension: crate::instance::dimension::DimensionType,
-	pub save_number: u64,
+/// Everything required to load or make a chunk without accessing the live instance.
+pub(crate) struct ChunkJob {
+	loader: Option<Arc<dyn ChunkLoader>>,
+	template: Option<Arc<InstanceTemplate>>,
+	generator: Arc<dyn ChunkGenerator>,
+	dimension: DimensionType,
+}
+
+impl ChunkJob {
+	pub(crate) fn load(self, pos: ChunkPos) -> PreparedChunk {
+		let mut blocked = false;
+		let mut allow_template = true;
+		if let Some(loader) = &self.loader {
+			match loader.load(pos, &self.dimension) {
+				Ok(Some(mut chunk)) if chunk.pos() == pos && chunk.min_y() == self.dimension.min_y && chunk.sections().len() == self.dimension.section_count() => {
+					chunk.unstored = false;
+					return PreparedChunk {
+						chunk,
+						generation_time: None,
+					};
+				}
+				Ok(None) => {}
+				Ok(Some(_)) => {
+					error!("The loader gave a wrong chunk for {}, {}. The generator makes it, and it is not saved.", pos.x, pos.z);
+					blocked = true;
+					allow_template = false;
+				}
+				Err(e) => {
+					error!("Cannot load chunk {}, {}: {e:#}. The generator makes it, and it is not saved.", pos.x, pos.z);
+					blocked = true;
+				}
+			}
+		}
+		let (mut chunk, generation_time) = if let Some(base) = self.template.as_ref().and_then(|t| t.chunk(pos)).filter(|_| allow_template) {
+			(base.copy_at(pos), None)
+		} else {
+			let mut chunk = Chunk::new(pos, &self.dimension);
+			let start = Instant::now();
+			self.generator.generate(pos, &mut chunk);
+			(chunk, Some(start.elapsed()))
+		};
+		chunk.unstored = true;
+		if blocked {
+			chunk.block_save();
+		}
+		PreparedChunk {
+			chunk,
+			generation_time,
+		}
+	}
 }
 
 impl Instance {
@@ -216,29 +269,34 @@ impl Instance {
 		}
 	}
 
-	/// A read job for a chunk, if the chunk is read with the loader and no read is in progress.
-	/// A chunk in a save that is in progress loads from its copy on the game thread.
-	pub(crate) fn read_job(&self, pos: ChunkPos) -> Option<ReadJob> {
-		if self.chunks.contains_key(&pos) || self.pending_saves.contains_key(&pos) || self.frames.reads.contains_key(&pos) {
+	pub(crate) fn chunk_job(&self) -> ChunkJob {
+		ChunkJob {
+			loader: self.loader.clone(),
+			template: self.template.clone(),
+			generator: self.generator.clone(),
+			dimension: self.dimension_type,
+		}
+	}
+
+	/// A chunk in a save loads from its pending copy on the game thread.
+	pub(crate) fn worker_load(&mut self, pos: ChunkPos) -> Option<ChunkJob> {
+		if self.chunks.contains_key(&pos) || self.pending_saves.contains_key(&pos) || self.frames.is_loading(pos) {
 			return None;
 		}
-		Some(ReadJob {
-			loader: self.loader.clone()?,
-			dimension: self.dimension_type,
-			save_number: self.next_save,
-		})
+		self.frames.loads.insert(pos, true);
+		Some(self.chunk_job())
 	}
 
-	pub(crate) fn start_read(&mut self, pos: ChunkPos, save_number: u64) {
-		self.frames.reads.insert(pos, save_number);
-	}
-
-	/// A read job finished. If a save started after the read started, the read can be older
-	/// than the save, so the result is not used: the chunk loads again when it is necessary.
-	pub(crate) fn finish_read(&mut self, pos: ChunkPos, save_number: u64, result: anyhow::Result<Option<Chunk>>) {
-		self.frames.reads.remove(&pos);
-		if save_number == self.next_save {
-			self.insert_loaded(pos, result);
+	/// Ignore results that could predate a save or replace a live chunk.
+	pub(crate) fn finish_load(&mut self, pos: ChunkPos, result: Option<PreparedChunk>) {
+		let valid = self.frames.loads.remove(&pos) == Some(true);
+		if valid
+			&& let Some(prepared) = result
+			&& !self.chunks.contains_key(&pos)
+			&& prepared.chunk.min_y() == self.dimension_type.min_y
+			&& prepared.chunk.sections().len() == self.dimension_type.section_count()
+		{
+			self.insert_chunk(prepared);
 		}
 	}
 }

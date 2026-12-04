@@ -24,15 +24,23 @@
 //! `biomes`, `noise`, `surface`, and `carvers` stages. The heightmaps of a stage come from its
 //! blocks. The row `stage reference check: biomes` compares
 //! the biomes stage with the finished vanilla chunks, so it must be 100%.
+//!
+//! For a candidate with all the stages up to the carvers, the row `finished: differences after
+//! the carvers stage` explains each block where the candidate differs from the finished chunk: the
+//! candidate block must be the block of the vanilla carvers stage, so a later stage (features,
+//! structures, or fluid updates) changed it. `SpawnCheck` compares the world spawn.
 
 use endstone::instance::block::{block_info, is_air, is_fluid};
 use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::{Chunk, ChunkPos};
 use sandstone::protocol::game::world::anvil::{self, BlockState, Dimension, vanilla_biomes};
+use sandstone::protocol::game::info::registry::vanilla_registries::VANILLA_TAGS;
+use sandstone::protocol::game::world::block_state_table::BLOCKS;
 use sandstone::protocol_types::datatypes::nbt::NbtTag;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// The seed texts of the reference worlds. The server reads each as `level-seed`, so they also
 /// check `parse_seed`: a number, a negative number, and a text seed.
@@ -250,6 +258,20 @@ impl BlockTags {
 		Ok(())
 	}
 
+	/// The block tags that the client knows, from the tag data of sandstone (`VANILLA_TAGS`). These
+	/// tags are already resolved, so the generators can use them without the data pack.
+	/// `check-data` compares the heightmap tags with the data pack.
+	pub fn vanilla() -> Self {
+		let mut tags = Self::default();
+		for (_, entries) in VANILLA_TAGS.iter().filter(|(registry, _)| *registry == "minecraft:block") {
+			for (name, ids) in *entries {
+				let blocks = ids.iter().filter_map(|id| usize::try_from(*id).ok().and_then(|i| BLOCKS.get(i))).map(|b| b.name.to_string()).collect();
+				tags.raw.insert(name.to_string(), blocks);
+			}
+		}
+		tags
+	}
+
 	/// All blocks in a tag, with the included tags resolved. An unknown tag is empty.
 	pub fn resolve(&self, tag: &str) -> HashSet<String> {
 		let mut blocks = HashSet::new();
@@ -278,6 +300,12 @@ pub const HEIGHTMAP_TYPES: [&str; 4] = ["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_
 /// The blocks that always hold water. Each other water block has `waterlogged=true`.
 const ALWAYS_WATER: [&str; 5] = ["minecraft:seagrass", "minecraft:tall_seagrass", "minecraft:kelp", "minecraft:kelp_plant", "minecraft:bubble_column"];
 
+/// True if the state has a fluid (`!getFluidState().isEmpty()`): water, lava, a waterlogged
+/// block, or a block that always holds water.
+pub fn has_fluid(state: i32) -> bool {
+	is_fluid(state) || block_info(state).is_some_and(|b| ALWAYS_WATER.contains(&b.name))
+}
+
 /// The vanilla 26.3 heightmap rules (`Heightmap.Types`):
 ///
 /// - `WORLD_SURFACE`: not air.
@@ -298,10 +326,16 @@ impl HeightmapRules {
 		}
 	}
 
+	/// The rules with the tags of `BlockTags::vanilla`, made once.
+	pub fn vanilla() -> &'static Self {
+		static RULES: OnceLock<HeightmapRules> = OnceLock::new();
+		RULES.get_or_init(|| Self::new(&BlockTags::vanilla()))
+	}
+
 	/// The four flags of a state, in the order of `HEIGHTMAP_TYPES`.
-	fn flags(&self, state: i32) -> [bool; 4] {
+	pub fn flags(&self, state: i32) -> [bool; 4] {
 		let name = block_info(state).map_or("", |b| b.name);
-		let fluid = is_fluid(state) || ALWAYS_WATER.contains(&name);
+		let fluid = has_fluid(state);
 		let motion = self.motion.contains(name);
 		[!is_air(state), motion, motion || fluid, self.motion_no_leaves.contains(name) || fluid]
 	}
@@ -468,6 +502,9 @@ pub struct DimensionReport {
 	/// The reference chunks that are not in the files, or not finished, with the reason.
 	pub skipped: Vec<(ChunkPos, String)>,
 	pub stages: Vec<StageResult>,
+	/// The different blocks of the finished chunks by block (the block names of the reference and
+	/// of the candidate, without properties), from `explain_finished`.
+	pub difference_pairs: HashMap<(String, String), usize>,
 }
 
 const STAGE_BIOMES: usize = 0;
@@ -490,6 +527,7 @@ impl DimensionReport {
 			compared: 0,
 			skipped: Vec::new(),
 			stages,
+			difference_pairs: HashMap::new(),
 		}
 	}
 
@@ -540,6 +578,40 @@ impl DimensionReport {
 	pub fn check_stage_reference(&mut self, finished: &ReferenceChunk, biomes: &Chunk) {
 		let row = self.row("stage reference check: biomes");
 		compare_biomes(&mut self.stages[row], &finished.chunk, biomes);
+	}
+
+	/// Explain the differences of a finished chunk, in the row `finished: differences after the
+	/// carvers stage`. A candidate without features and structures gives its carvers stage as the
+	/// finished chunk. Each block where it differs from the finished vanilla chunk is one check,
+	/// and the check passes if the candidate block is the block of the vanilla carvers stage: then
+	/// a later stage (the features, the structures, or the fluid updates of the postprocessing)
+	/// changed the block in vanilla. The row must be 100%.
+	///
+	/// The row `finished: different blocks in chunks with a structure start` counts the same
+	/// blocks, and a check fails if the chunk has a structure start.
+	pub fn explain_finished(&mut self, finished: &ReferenceChunk, carvers: &Chunk, candidate: &Chunk) {
+		let row = self.row("finished: different blocks that the candidate did not change after the carvers stage");
+		let structures = self.row("finished: different blocks in chunks with a structure start");
+		let r = &finished.chunk;
+		let pos = r.pos();
+		let starts = finished.structure_starts.iter().cloned().collect::<Vec<_>>().join(", ");
+		for y in r.min_y()..r.max_y() {
+			for z in 0..16u8 {
+				for x in 0..16u8 {
+					let want = r.block(x, y, z).unwrap_or(0);
+					let got = candidate.block(x, y, z).unwrap_or(0);
+					if want == got {
+						continue;
+					}
+					let stage = carvers.block(x, y, z).unwrap_or(0);
+					let name = |state: i32| block_info(state).map_or("?", |b| b.name).to_string();
+					*self.difference_pairs.entry((name(want), name(got))).or_default() += 1;
+					let at = || format!("{}, {y}, {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32);
+					self.stages[row].check(stage == got, || format!("{}: finished {}, carvers stage {}, candidate {}", at(), state_name(want), state_name(stage), state_name(got)));
+					self.stages[structures].check(starts.is_empty(), || format!("{}: {} ({starts})", at(), state_name(want)));
+				}
+			}
+		}
 	}
 
 	/// The row with this name. A new name adds a row at the end.
@@ -994,6 +1066,190 @@ pub fn check_noise_settings_data(data_root: &Path) -> anyhow::Result<DataCheck> 
 	Ok(check)
 }
 
+/// Compare the spawn targets (`spawn::OVERWORLD_SPAWN_TARGET`, with the router functions of each
+/// overworld preset) with `spawn_target` of the overworld noise settings. A range matches if the
+/// data pack values as `float` are the Rust values.
+pub fn check_spawn_target_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	use super::router::{NoiseRouter, OverworldPreset};
+	use super::spawn::OVERWORLD_SPAWN_TARGET;
+	let dir = worldgen_dir(data_root, "noise_settings");
+	let mut check = DataCheck {
+		name: "worldgen/noise_settings (spawn_target)".into(),
+		..DataCheck::default()
+	};
+	for preset in OverworldPreset::ALL {
+		let name = preset.settings_name();
+		let path = dir.join(format!("{name}.json"));
+		let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?)?;
+		let Some(targets) = settings.get("spawn_target").and_then(|t| t.as_array()) else {
+			check.differences.push(format!("{name}: no spawn_target"));
+			continue;
+		};
+		if targets.len() != OVERWORLD_SPAWN_TARGET.len() {
+			check.differences.push(format!("{name}: {} targets in the data pack, {} in Rust", targets.len(), OVERWORLD_SPAWN_TARGET.len()));
+			continue;
+		}
+		let router = NoiseRouter::overworld(preset);
+		let functions = [&router.continents, &router.erosion, &router.ridges, &router.temperature, &router.vegetation];
+		for (i, (theirs, ours)) in targets.iter().zip(&OVERWORLD_SPAWN_TARGET).enumerate() {
+			let Some(theirs) = theirs.as_object() else {
+				check.differences.push(format!("{name} target {i}: not an object"));
+				continue;
+			};
+			let mut keys = Vec::new();
+			for ((field, (min, max)), function) in ours.ranges().into_iter().zip(functions) {
+				let key = function.to_json().as_str().map(str::to_string).unwrap_or_default();
+				let range = theirs.get(&key).and_then(|r| r.as_array()).map(|r| r.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect::<Vec<_>>());
+				match range {
+					Some(r) if r == [min, max] => check.same += 1,
+					other => check.differences.push(format!("{name} target {i} {field} ({key}): data pack {other:?}, Rust [{min}, {max}]")),
+				}
+				keys.push(key);
+			}
+			for key in theirs.keys().filter(|k| !keys.contains(k)) {
+				check.differences.push(format!("{name} target {i}: {key} is not in the Rust target"));
+			}
+		}
+	}
+	Ok(check)
+}
+
+/// Compare the heightmap block tags of `BlockTags::vanilla` (the tag data of sandstone, which the
+/// generators use) with the block tags of the data pack.
+pub fn check_heightmap_tag_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	let pack = BlockTags::load(data_root)?;
+	let ours = BlockTags::vanilla();
+	let mut check = DataCheck {
+		name: "tags/block (heightmap and feature tags)".into(),
+		..DataCheck::default()
+	};
+	let tags = [
+		"minecraft:blocks_motion_in_heightmap",
+		"minecraft:blocks_motion_in_heightmap_no_leaves",
+		"minecraft:stone_ore_replaceables",
+		"minecraft:deepslate_ore_replaceables",
+		"minecraft:height_specific_ore_replaceables",
+		"minecraft:cannot_support_snow_layer",
+		"minecraft:support_override_snow_layer",
+		"minecraft:air",
+		"minecraft:features_cannot_replace",
+		"minecraft:forest_rock_can_place_on",
+		"minecraft:lava_pool_stone_cannot_replace",
+		"minecraft:azalea_grows_on",
+		"minecraft:azalea_root_replaceable",
+		"minecraft:base_stone_overworld",
+		"minecraft:beneath_bamboo_podzol_replaceable",
+		"minecraft:beneath_tree_podzol_replaceable",
+		"minecraft:cannot_replace_below_tree_trunk",
+		"minecraft:cannot_support_kelp",
+		"minecraft:cannot_support_seagrass",
+		"minecraft:huge_brown_mushroom_can_place_on",
+		"minecraft:huge_red_mushroom_can_place_on",
+		"minecraft:lush_ground_replaceable",
+		"minecraft:mangrove_logs_can_grow_through",
+		"minecraft:mangrove_roots_can_grow_through",
+		"minecraft:moss_replaceable",
+		"minecraft:overrides_mushroom_light_requirement",
+		"minecraft:prevents_nearby_leaf_decay",
+		"minecraft:replaceable",
+		"minecraft:replaceable_by_mushrooms",
+		"minecraft:replaceable_by_trees",
+		"minecraft:supports_azalea",
+		"minecraft:supports_bamboo",
+		"minecraft:supports_cactus",
+		"minecraft:supports_dry_vegetation",
+		"minecraft:supports_hanging_mangrove_propagule",
+		"minecraft:supports_lily_pad",
+		"minecraft:supports_mangrove_propagule",
+		"minecraft:supports_small_dripleaf",
+		"minecraft:supports_sugar_cane",
+		"minecraft:supports_sugar_cane_adjacently",
+		"minecraft:supports_vegetation",
+	];
+	for tag in tags {
+		let (theirs, ours) = (pack.resolve(tag), ours.resolve(tag));
+		if theirs.is_empty() {
+			check.differences.push(format!("{tag}: not in the data pack"));
+		} else if theirs == ours {
+			check.same += 1;
+		} else {
+			let mut missing: Vec<&String> = theirs.difference(&ours).collect();
+			let mut extra: Vec<&String> = ours.difference(&theirs).collect();
+			missing.sort();
+			extra.sort();
+			check.differences.push(format!("{tag}: not in sandstone {missing:?}, only in sandstone {extra:?}"));
+		}
+	}
+	Ok(check)
+}
+
+/// Compare the feature lists of the overworld and End biomes (`feature::overworld` and
+/// `feature::end`) with `features` of `worldgen/biome` in an extracted data pack.
+pub fn check_biome_feature_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	let pack = read_json_folder(&worldgen_dir(data_root, "biome"))?;
+	let mut check = DataCheck {
+		name: "worldgen/biome (features of the overworld and End biomes)".into(),
+		..DataCheck::default()
+	};
+	let lists = super::feature::overworld::OVERWORLD_BIOME_FEATURES.iter().chain(super::feature::end::END_BIOME_FEATURES.iter());
+	let mut seen = HashSet::new();
+	for (biome, steps) in lists {
+		seen.insert(*biome);
+		let ours: Vec<Vec<&str>> = steps.iter().map(|s| s.to_vec()).collect();
+		let Some(theirs) = pack.get(*biome).and_then(|b| b.get("features")).cloned() else {
+			check.differences.push(format!("{biome}: not in the data pack"));
+			continue;
+		};
+		let theirs: Vec<Vec<String>> = serde_json::from_value(theirs)?;
+		if theirs.iter().map(|s| s.iter().map(String::as_str).collect::<Vec<_>>()).collect::<Vec<_>>() == ours {
+			check.same += 1;
+		} else {
+			check.differences.push(format!("{biome}: data pack {theirs:?}, Rust {ours:?}"));
+		}
+	}
+	const NETHER: [&str; 6] = ["minecraft:nether_wastes", "minecraft:soul_sand_valley", "minecraft:crimson_forest", "minecraft:warped_forest", "minecraft:basalt_deltas", "minecraft:the_void"];
+	for key in pack.keys().filter(|k| !seen.contains(k.as_str()) && !NETHER.contains(&k.as_str())) {
+		check.differences.push(format!("{key}: no Rust feature list"));
+	}
+	Ok(check)
+}
+
+/// The material rules that `material` does not port: the nether and End rules.
+const UNPORTED_MATERIAL_RULES: [&str; 2] = ["minecraft:nether", "minecraft:end"];
+
+/// Compare the Rust material rules and conditions (`material::registry`) with
+/// `worldgen/material_rule` and `worldgen/material_condition` of an extracted data pack. The
+/// nether and End rules are not ported.
+pub fn check_material_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	let registry = super::material::registry();
+	let mut check = DataCheck {
+		name: "worldgen/material_rule and worldgen/material_condition".into(),
+		..DataCheck::default()
+	};
+	let mut rules = read_json_folder(&worldgen_dir(data_root, "material_rule"))?;
+	rules.retain(|key, _| !UNPORTED_MATERIAL_RULES.contains(&key.as_str()));
+	let mut conditions = read_json_folder(&worldgen_dir(data_root, "material_condition"))?;
+	for (key, rule) in &registry.rules {
+		compare_entry(&mut check, &mut rules, key, rule.to_json());
+	}
+	for (key, condition) in &registry.conditions {
+		compare_entry(&mut check, &mut conditions, key, condition.to_json());
+	}
+	for key in rules.keys().chain(conditions.keys()) {
+		check.differences.push(format!("{key}: not in the Rust material rules"));
+	}
+	Ok(check)
+}
+
+/// Compare one Rust entry with the data pack entry of the same key, and take it from `pack`.
+fn compare_entry(check: &mut DataCheck, pack: &mut BTreeMap<String, serde_json::Value>, key: &str, ours: serde_json::Value) {
+	match pack.remove(key) {
+		None => check.differences.push(format!("{key}: not in the data pack")),
+		Some(theirs) if theirs == ours => check.same += 1,
+		Some(theirs) => check.differences.push(format!("{key}: {}", json_difference(&theirs, &ours, ""))),
+	}
+}
+
 /// The first place where two JSON values differ, as a path and the two values.
 fn json_difference(theirs: &serde_json::Value, ours: &serde_json::Value, path: &str) -> String {
 	use serde_json::Value;
@@ -1091,6 +1347,45 @@ pub struct SeedReport {
 	pub dimensions: Vec<DimensionReport>,
 	/// The router probes of the overworld, if the stage references exist.
 	pub probes: Option<ProbeCheck>,
+	/// The world spawn of the reference world and of the candidate, if the candidate has the
+	/// vanilla spawn search.
+	pub spawn: Option<SpawnCheck>,
+}
+
+/// The world spawn of a reference world (from its `level.dat`) and of the candidate generator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnCheck {
+	/// The spawn that vanilla saved, if `level.dat` has one.
+	pub vanilla: Option<(i32, i32, i32)>,
+	/// The block X and Z of the noise spawn search of the candidate (`getOrigin`).
+	pub origin: (i32, i32),
+	/// The spawn of the candidate (`setInitialSpawn`).
+	pub candidate: (i32, i32, i32),
+	/// The block under the vanilla spawn in the finished vanilla chunk, if the region files have
+	/// the chunk. Vanilla finds the spawn on finished chunks, so this shows the feature when only
+	/// the Y is different.
+	pub vanilla_ground: Option<String>,
+}
+
+impl SpawnCheck {
+	pub fn is_exact(&self) -> bool {
+		self.vanilla == Some(self.candidate)
+	}
+
+	/// The spawn as one line of text.
+	pub fn describe(&self) -> String {
+		let result = match self.vanilla {
+			Some(v) if v == self.candidate => "the same as vanilla".to_string(),
+			Some((x, y, z)) if (x, z) == (self.candidate.0, self.candidate.2) => match &self.vanilla_ground {
+				Some(ground) => format!("the same column, vanilla Y {y} on {ground}"),
+				None => format!("the same column, vanilla Y {y}"),
+			},
+			Some((x, y, z)) => format!("DIFFERENT: vanilla {x}, {y}, {z}"),
+			None => "vanilla has no saved spawn".to_string(),
+		};
+		let (x, y, z) = self.candidate;
+		format!("{x}, {y}, {z} (search origin {}, {}): {result}", self.origin.0, self.origin.1)
+	}
 }
 
 impl SeedReport {
@@ -1105,7 +1400,11 @@ impl SeedReport {
 			(Some(a), Some(b)) if a == b => format!("match ({a})"),
 			(a, b) => format!("DIFFERENT: parse_seed gives {a:?}, the world has {b:?}"),
 		};
-		let _ = writeln!(out, "- Seed text to seed: {seed_check}\n");
+		let _ = writeln!(out, "- Seed text to seed: {seed_check}");
+		if let Some(spawn) = &self.spawn {
+			let _ = writeln!(out, "- Overworld spawn: {}", spawn.describe());
+		}
+		let _ = writeln!(out);
 		if let Some(p) = &self.probes {
 			let _ = writeln!(out, "## Overworld router probes\n");
 			let _ = writeln!(out, "{} values: point path {} the same, volume path {} the same (by bits).\n", p.total, p.point_same, p.volume_same);
@@ -1129,6 +1428,28 @@ impl SeedReport {
 				let _ = writeln!(out, "\nFirst differences, {}:\n", s.name);
 				for e in &s.examples {
 					let _ = writeln!(out, "- {e}");
+				}
+			}
+			if !d.difference_pairs.is_empty() {
+				let mut by_reference = BTreeMap::new();
+				for ((want, _), count) in &d.difference_pairs {
+					*by_reference.entry(want).or_insert(0usize) += count;
+				}
+				let mut blocks: Vec<_> = by_reference.into_iter().collect();
+				blocks.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+				let _ = writeln!(out, "\n| Vanilla block | Different blocks |\n|---|---:|");
+				for (want, count) in blocks {
+					let _ = writeln!(out, "| `{want}` | {count} |");
+				}
+
+				let mut pairs: Vec<_> = d.difference_pairs.iter().collect();
+				pairs.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+				let _ = writeln!(out, "\nDifferent blocks of the finished chunks by block (reference, candidate):\n");
+				for ((want, got), count) in pairs.iter().take(40) {
+					let _ = writeln!(out, "- {want}, {got}: {count}");
+				}
+				if pairs.len() > 40 {
+					let _ = writeln!(out, "- ... and {} more pairs", pairs.len() - 40);
 				}
 			}
 			if !d.skipped.is_empty() {
@@ -1243,6 +1564,7 @@ mod tests {
 			generator: "flat".into(),
 			dimensions: vec![report],
 			probes: None,
+			spawn: None,
 		}
 		.to_markdown();
 		assert!(text.contains("| block states | 98048 | 98304 | 99.74% |"), "{text}");

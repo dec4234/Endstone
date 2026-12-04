@@ -1,7 +1,7 @@
 //! Chunk loaders. A loader reads saved chunks (for example from Anvil region files) and writes
 //! changed chunks back.
 //!
-//! The chunk sends call `load` on a worker thread (see `game::chunks`). Other loads (for example
+//! Chunk streaming and pre-generation call `load` on a worker thread (see `game::chunks`). Explicit loads (for example
 //! `Instance::load_chunk`) call it on the game thread. `save` runs on a blocking thread of the
 //! tokio runtime (see `SavePolicy`). Loads and saves can run at the same time, so a loader uses
 //! `&self` and must be `Sync`. The instance does not ask the loader for a chunk that is in a

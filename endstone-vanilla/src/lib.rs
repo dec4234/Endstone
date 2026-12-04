@@ -71,20 +71,25 @@ pub fn vanilla_instances_with_seed(seed: i64) -> Vec<Instance> {
 const VANILLA_DIMENSIONS: [DimensionType; 3] = [DimensionType::OVERWORLD, DimensionType::THE_NETHER, DimensionType::THE_END];
 
 /// True if `vanilla_generator` makes the vanilla terrain for this dimension type, not flat layers.
-/// Now only the End has it (milestone 16.2).
+/// Now the overworld and the End have it. The nether is not done (milestone 16.2).
 pub fn has_vanilla_terrain(dimension: &DimensionType) -> bool {
-	dimension.name == DimensionType::THE_END.name
+	dimension.name == DimensionType::OVERWORLD.name || dimension.name == DimensionType::THE_END.name
 }
 
 /// The generator of a vanilla dimension for the world seed `seed`: the vanilla terrain for the
-/// End (`worldgen::end::EndGenerator`), and the flat layers of `flat_vanilla_generator` for the
-/// dimensions that do not have their terrain generator yet.
-/// TODO: Add the overworld and nether terrain (milestone 16.2).
+/// overworld (`worldgen::overworld::OverworldGenerator`) and the End
+/// (`worldgen::end::EndGenerator`), and the flat layers of `flat_vanilla_generator` for the nether.
+///
+/// The overworld has the vanilla biomes, terrain, aquifers, surface, and caves, the ores and the
+/// snow and ice of the feature stage, and the vanilla world spawn (`ChunkGenerator::spawn_point`).
+/// The End has its features. The other features and the structures come in milestone 16.3 (see
+/// `FEATURES.md`). The generators run on the game loop (milestone 16.4 moves them to worker
+/// threads).
 pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkGenerator> {
-	if has_vanilla_terrain(dimension) {
-		Box::new(worldgen::end::EndGenerator::new(seed, *dimension))
-	} else {
-		Box::new(flat_vanilla_generator(dimension))
+	match dimension.name {
+		n if n == DimensionType::OVERWORLD.name => Box::new(worldgen::overworld::OverworldGenerator::new(seed, *dimension)),
+		n if n == DimensionType::THE_END.name => Box::new(worldgen::end::EndGenerator::new(seed, *dimension)),
+		_ => Box::new(flat_vanilla_generator(dimension)),
 	}
 }
 

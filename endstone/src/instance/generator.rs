@@ -1,18 +1,32 @@
 //! Chunk generators. A generator makes the chunks of an instance that its loader does not have.
 
+use crate::instance::SpawnPoint;
 use crate::instance::chunk::{Chunk, ChunkPos};
 use crate::instance::dimension::DimensionType;
 use sandstone::protocol::game::world::anvil::vanilla_biomes;
 use sandstone::protocol::game::world::block_states::AIR;
 
-/// Makes new chunk columns for one instance.
-pub trait ChunkGenerator: Send {
+/// Makes new chunk columns for one instance. Streaming can call `generate` concurrently on
+/// worker threads. A generator should produce the same chunk regardless of request order.
+pub trait ChunkGenerator: Send + Sync {
 	/// Fill `chunk` (all air, biome 0) with the blocks of the column at `pos`.
 	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk);
 
 	/// The Y of the first free block above the ground at a block column. The instance uses it
 	/// to find a spawn point.
 	fn surface_y(&self, x: i32, z: i32) -> i32;
+
+	/// The spawn point of a new instance with this generator. The default is the surface at 0, 0
+	/// (`surface_y(0, 0)`). A generator can search for a better point, as the vanilla overworld
+	/// does.
+	fn spawn_point(&self) -> SpawnPoint {
+		SpawnPoint {
+			x: 0,
+			y: self.surface_y(0, 0),
+			z: 0,
+			yaw: 0.0,
+		}
+	}
 }
 
 /// A boxed generator is a generator, so code can select a generator at run time.
@@ -23,6 +37,10 @@ impl<G: ChunkGenerator + ?Sized> ChunkGenerator for Box<G> {
 
 	fn surface_y(&self, x: i32, z: i32) -> i32 {
 		(**self).surface_y(x, z)
+	}
+
+	fn spawn_point(&self) -> SpawnPoint {
+		(**self).spawn_point()
 	}
 }
 

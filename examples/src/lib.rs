@@ -1,11 +1,13 @@
 //! Shared tools for the playable examples and testbeds.
 
+mod chunk_performance;
+
 use endstone::command::{ArgumentType, argument, literal};
 use endstone::plugin::DebugScoreboardPlugin;
 use endstone::{GameContext, Plugin};
 use endstone_admin::{game_mode_command, teleport_command};
 
-/// The debug scoreboard and commands for teleporting, changing game mode and setting flight speed.
+/// The debug scoreboard, `/chunkperformance`, and commands for teleporting, changing game mode and setting flight speed.
 pub struct ExampleTools;
 
 impl Plugin for ExampleTools {
@@ -15,6 +17,7 @@ impl Plugin for ExampleTools {
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		DebugScoreboardPlugin.on_enable(ctx);
+		chunk_performance::register(ctx);
 
 		ctx.commands.register(game_mode_command(false));
 		for name in ["tp", "teleport"] {

@@ -4,7 +4,7 @@
 //! batches, and the client answers each batch with Chunk Batch Received and the number of chunks
 //! per tick that it can take. The server keeps at most 10 batches without an answer.
 //!
-//! A new player gets the spawn area at once (`send_spawn_area`). The game loop sends the other
+//! A new player gets ready spawn chunks at once (`send_spawn_area`). The game loop sends the other
 //! chunks when their packets are ready (see `game::chunks`).
 
 use crate::instance::Instance;
@@ -145,27 +145,27 @@ impl ChunkTracker {
 		self.view = Some(view);
 	}
 
-	/// Send the queued chunks within `radius` chunks of the center now, in one batch, and encode
-	/// them on the game thread if necessary. Join and respawn use this for the spawn area, so the
-	/// client can show the world at once. The other chunks go out later with `send_frames`.
-	pub(crate) fn send_spawn_area(&mut self, conn: &ConnectionHandle, instance: &mut Instance, radius: i32) {
+	/// Send ready chunks within `radius` of the center in one batch. When running inline,
+	/// prepare missing frames here as well.
+	pub(crate) fn send_spawn_area(&mut self, conn: &ConnectionHandle, instance: &mut Instance, radius: i32, inline: bool) {
 		let Some(view) = self.view else { return };
 		let near = |pos: &ChunkPos| (pos.x - view.center_x).abs() <= radius && (pos.z - view.center_z).abs() <= radius;
-		let mut batch: Vec<ChunkPos> = self.pending.iter().copied().filter(near).collect();
-		if batch.is_empty() {
-			return;
-		}
-		self.pending.retain(|pos| !near(pos));
-		batch.reverse();
-		conn.send(Packet::ChunkBatchStart(ChunkBatchStartPacket::new()));
-		for &pos in &batch {
-			if let Some(frame) = instance.frame_now(pos, conn.compression()) {
-				conn.send_frame(frame);
-			}
-			self.sent.insert(pos);
-		}
-		conn.send(Packet::ChunkBatchFinished(ChunkBatchFinishedPacket::new(VarInt(batch.len() as i32))));
-		self.unacknowledged += 1;
+		let compression = conn.compression();
+		let batch = self
+			.nearest()
+			.filter(near)
+			.filter_map(|pos| {
+				let frame = if inline {
+					instance.frame_now(pos, compression)
+				} else {
+					instance.ready_frame(pos, compression)
+				};
+				Some((pos, frame?))
+			})
+			.collect();
+		let quota = self.quota;
+		self.send_frames(conn, batch);
+		self.quota = quota;
 	}
 
 	/// The chunks that wait, the nearest first.

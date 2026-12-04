@@ -357,6 +357,7 @@ impl GameContext {
 	/// packet needs them (see `instance::stream`).
 	pub(crate) fn unload_unused_chunks(&mut self) {
 		let mut batches = Vec::new();
+		let pregen = self.pregen.as_ref().map(super::pregen::Pregen::kept_chunks);
 		for (instance_id, instance) in self.instances.iter_mut() {
 			let mut keep: HashSet<ChunkPos> = self.players.values().filter(|p| p.instance == instance_id).flat_map(|p| p.chunks.wanted()).collect();
 			if instance.lighting() == Lighting::Calculated {
@@ -364,6 +365,11 @@ impl GameContext {
 				for pos in wanted {
 					keep.extend(instance.packet_chunks(pos));
 				}
+			}
+			if let Some((id, positions)) = pregen
+				&& id == instance_id
+			{
+				keep.extend(positions.iter().copied());
 			}
 			if let Some(batch) = instance.unload_unused(&keep) {
 				batches.push((instance_id, batch));

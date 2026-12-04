@@ -16,14 +16,22 @@
 //! #    router probes with the Rust overworld router. The reports go to
 //! #    target/worldgen-reference/26.3/reports/.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator flat
-//! # 4. Compare the vanilla generators of Endstone (the End terrain, the overworld biomes on flat
-//! #    layers, and flat for the nether).
+//! # 4. Compare the vanilla generators of Endstone (the overworld and the End with their
+//! #    features, and flat for the nether), with the overworld spawn and a check of each
+//! #    difference of the finished overworld chunks. `--dimension the_end` (or `overworld`,
+//! #    `the_nether`) checks one dimension.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
 //! # Only the stage references (StageDump.java, no server and no EULA), for worlds that exist.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- stages
-//! # 5. Compare the data that the Rust code makes (the noises, the density functions, and the
-//! #    overworld noise routers) with the extracted data pack.
+//! # 5. Compare the data that the Rust code makes (the noises, the density functions, the
+//! #    overworld noise routers, the spawn targets, the material rules, the heightmap and feature
+//! #    block tags, and the feature lists of the overworld and End biomes) with the extracted data
+//! #    pack.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- check-data
+//! # 6. Measure the overworld generator in release mode (no reference data needed): the time of
+//! #    each stage, the spawn search, and the finished chunks with different worker counts and
+//! #    request orders.
+//! cargo run --release -p endstone-testbeds --bin worldgen_reference -- bench --seed Endstone
 //! ```
 //!
 //! `--seed <text>` (more than once) selects other seeds than the reference seeds.
@@ -35,11 +43,12 @@ use endstone::Chunk;
 use endstone::instance::dimension::DimensionKey;
 use endstone::instance::generator::{ChunkGenerator, VoidGenerator};
 use endstone_vanilla::storage::LevelStorage;
-use endstone_vanilla::storage::level_dat::read_world_seed;
+use endstone_vanilla::storage::level_dat::{LevelData, read_world_seed};
 use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::reference::{
-	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, SeedReport, Stage,
-	StageReference, check_density_function_data, check_noise_data, check_noise_settings_data, compare_probes, dimension_type, parse_probes,
+	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, SeedReport, SpawnCheck, Stage,
+	StageReference, check_biome_feature_data, check_density_function_data, check_heightmap_tag_data, check_material_data, check_noise_data, check_noise_settings_data, check_spawn_target_data,
+	compare_probes, dimension_type, parse_probes,
 };
 use endstone_vanilla::worldgen::seed::parse_seed;
 use endstone_vanilla::worldgen::{SERVER_JAR_SHA1, SERVER_JAR_URL, TARGET_VERSION, WORLDGEN_DATA_FOLDERS};
@@ -59,6 +68,8 @@ struct Options {
 	javac: String,
 	accept_eula: bool,
 	force: bool,
+	/// The dimensions that `compare` checks (`--dimension`), or all if empty.
+	dimensions: Vec<String>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -71,13 +82,14 @@ fn main() -> anyhow::Result<()> {
 		"compare" => compare(&work, &options),
 		"stages" => stages(&work, &options),
 		"check-data" => check_data(&work),
+		"bench" => bench(&options),
 		"all" => {
 			fetch(&work)?;
 			generate(&work, &options)?;
 			check_data(&work)?;
 			compare(&work, &options)
 		}
-		other => bail!("unknown command `{other}`: use fetch, generate, stages, compare, check-data, or all"),
+		other => bail!("unknown command `{other}`: use fetch, generate, stages, compare, check-data, bench, or all"),
 	}
 }
 
@@ -91,6 +103,7 @@ fn parse_options() -> anyhow::Result<Options> {
 		javac: "javac".into(),
 		accept_eula: false,
 		force: false,
+		dimensions: Vec::new(),
 	};
 	while let Some(arg) = args.next() {
 		match arg.as_str() {
@@ -100,6 +113,7 @@ fn parse_options() -> anyhow::Result<Options> {
 			"--javac" => options.javac = args.next().context("--javac needs a value")?,
 			"--accept-eula" => options.accept_eula = true,
 			"--force" => options.force = true,
+			"--dimension" => options.dimensions.push(args.next().context("--dimension needs a value (overworld, the_nether, or the_end)")?),
 			other => bail!("unknown option `{other}`"),
 		}
 	}
@@ -284,6 +298,16 @@ fn is_complete(path: &Path) -> bool {
 	std::fs::read_to_string(path).is_ok_and(|text| text == complete_marker())
 }
 
+/// The text of the `complete` file of the stage references: `complete_marker` and a hash of
+/// StageDump.java, so that a change of the tool makes the stage references again.
+fn stages_marker() -> String {
+	format!("{}stagedump {}\n", complete_marker(), sha1_hex(STAGE_DUMP_JAVA.as_bytes()))
+}
+
+fn stages_complete(path: &Path) -> bool {
+	std::fs::read_to_string(path).is_ok_and(|text| text == stages_marker())
+}
+
 fn generate(work: &Path, options: &Options) -> anyhow::Result<()> {
 	for seed_text in &options.seeds {
 		let dir = seed_dir(work, seed_text)?;
@@ -382,7 +406,7 @@ fn overworld_chunks() -> Vec<endstone::ChunkPos> {
 fn make_stages(work: &Path, dir: &Path, seed_text: &str, options: &Options) -> anyhow::Result<()> {
 	let out = dir.join("stages");
 	let complete = out.join("complete");
-	if is_complete(&complete) && !options.force {
+	if stages_complete(&complete) && !options.force {
 		println!("Seed `{seed_text}`: the stage references are ready ({})", out.display());
 		return Ok(());
 	}
@@ -450,7 +474,7 @@ fn make_stages(work: &Path, dir: &Path, seed_text: &str, options: &Options) -> a
 	if !status.success() || !out.join(STAGES_FILE).exists() || !out.join(PROBES_FILE).exists() {
 		bail!("StageDump failed for seed `{seed_text}`: {status}");
 	}
-	std::fs::write(&complete, complete_marker())?;
+	std::fs::write(&complete, stages_marker())?;
 	println!("  stage references: {}", out.display());
 	Ok(())
 }
@@ -482,20 +506,38 @@ fn unfinished_chunks(storage: &LevelStorage, scratch: &Path) -> anyhow::Result<u
 	Ok(waiting)
 }
 
-/// The candidate chunk of one generation stage. No Endstone generator has its stages apart yet,
-/// so each stage is the finished chunk of the generator.
-fn candidate_stage(generator: &dyn ChunkGenerator, pos: endstone::ChunkPos, _stage: Stage, chunk: &mut Chunk) {
-	generator.generate(pos, chunk);
+/// The candidate chunk of one generation stage. The vanilla overworld generator makes each stage
+/// apart. For the other generators, each stage is the finished chunk of the generator.
+fn candidate_stage(generator: &Candidate, pos: endstone::ChunkPos, stage: Stage, chunk: &mut Chunk) {
+	match generator {
+		Candidate::Overworld(overworld) => overworld.generate_stage(pos, stage, chunk),
+		Candidate::Other(generator) => generator.generate(pos, chunk),
+	}
 }
 
-fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionType, seed: i64) -> anyhow::Result<Box<dyn ChunkGenerator>> {
+/// A generator that `compare` checks.
+enum Candidate {
+	Overworld(Box<OverworldGenerator>),
+	Other(Box<dyn ChunkGenerator>),
+}
+
+impl Candidate {
+	fn generate(&self, pos: endstone::ChunkPos, chunk: &mut Chunk) {
+		match self {
+			Candidate::Overworld(overworld) => overworld.generate(pos, chunk),
+			Candidate::Other(generator) => generator.generate(pos, chunk),
+		}
+	}
+}
+
+fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionType, seed: i64) -> anyhow::Result<Candidate> {
 	match name {
-		"flat" => Ok(Box::new(flat_vanilla_generator(dimension))),
-		"void" => Ok(Box::new(VoidGenerator)),
-		// `vanilla_generator` does not use the overworld generator yet (milestone O8), so
-		// `compare` takes it here.
-		"vanilla" if dimension.name == endstone::instance::dimension::DimensionType::OVERWORLD.name => Ok(Box::new(OverworldGenerator::new(seed, *dimension))),
-		"vanilla" => Ok(vanilla_generator(dimension, seed)),
+		"flat" => Ok(Candidate::Other(Box::new(flat_vanilla_generator(dimension)))),
+		"void" => Ok(Candidate::Other(Box::new(VoidGenerator))),
+		// `vanilla_generator` gives this generator as a `dyn ChunkGenerator`. `compare` needs the
+		// type itself for the stages and the spawn.
+		"vanilla" if dimension.name == endstone::instance::dimension::DimensionType::OVERWORLD.name => Ok(Candidate::Overworld(Box::new(OverworldGenerator::new(seed, *dimension)))),
+		"vanilla" => Ok(Candidate::Other(vanilla_generator(dimension, seed))),
 		other => bail!("unknown generator `{other}`: use flat, void, or vanilla"),
 	}
 }
@@ -522,11 +564,18 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 			generator: options.generator.clone(),
 			dimensions: Vec::new(),
 			probes: None,
+			spawn: None,
 		};
 		for key in [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER, DimensionKey::THE_END] {
+			if !options.dimensions.is_empty() && !options.dimensions.iter().any(|d| key.trim_start_matches("minecraft:") == d.trim_start_matches("minecraft:")) {
+				continue;
+			}
 			let dimension = dimension_type(key).expect("a vanilla dimension");
 			let seed = report.level_seed.or(report.parsed_seed).context("the reference world has no seed")?;
 			let generator = candidate(&options.generator, &dimension, seed)?;
+			if let Candidate::Overworld(overworld) = &generator {
+				report.spawn = Some(spawn_check(overworld, &storage)?);
+			}
 			let region_dir = storage.region_dir(&DimensionKey::new(key));
 			let mut dimension_report = DimensionReport::new(key);
 			// The stage references are for the overworld only.
@@ -546,7 +595,7 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 						let mut chunk = Chunk::new(pos, &dimension);
 						generator.generate(pos, &mut chunk);
 						dimension_report.compare(&reference, &chunk, &BTreeSet::new(), &rules);
-						Some(reference)
+						Some((reference, chunk))
 					}
 					ReferenceRead::Unfinished(status) => {
 						dimension_report.skip(pos, format!("status {status}"));
@@ -558,14 +607,19 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 					}
 				};
 				let Some(stages) = &stages else { continue };
-				if let (Some(finished), Some(biomes)) = (&finished, stages.chunk(pos, Stage::Biomes)?) {
+				if let (Some((finished, _)), Some(biomes)) = (&finished, stages.chunk(pos, Stage::Biomes)?) {
 					dimension_report.check_stage_reference(finished, &biomes);
+				}
+				// The vanilla overworld has no later stages than the carvers, so each difference of
+				// the finished chunk must be a block that a later vanilla stage changed.
+				if let (Candidate::Overworld(_), Some((finished, chunk)), Some(carvers)) = (&generator, &finished, stages.chunk(pos, Stage::Carvers)?) {
+					dimension_report.explain_finished(finished, &carvers, chunk);
 				}
 				for stage in Stage::ALL {
 					match stages.chunk(pos, stage)? {
 						Some(reference) => {
 							let mut chunk = Chunk::new(pos, &dimension);
-							candidate_stage(generator.as_ref(), pos, stage, &mut chunk);
+							candidate_stage(&generator, pos, stage, &mut chunk);
 							dimension_report.compare_stage(stage, &reference, &chunk, &rules);
 						}
 						None => dimension_report.skip(pos, format!("no {} stage reference", stage.name())),
@@ -582,12 +636,144 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 	Ok(())
 }
 
+/// The world spawn of the reference world (`level.dat`) and of the overworld generator.
+fn spawn_check(overworld: &OverworldGenerator, storage: &LevelStorage) -> anyhow::Result<SpawnCheck> {
+	let vanilla = LevelData::read(&storage.level_dat())?.and_then(|data| data.spawn).map(|s| (s.x, s.y, s.z));
+	// The block under the vanilla spawn, from the finished vanilla chunk.
+	let vanilla_ground = match vanilla {
+		Some((x, y, z)) => {
+			let dimension = dimension_type(DimensionKey::OVERWORLD).expect("a vanilla dimension");
+			let region_dir = storage.region_dir(&DimensionKey::new(DimensionKey::OVERWORLD));
+			match ReferenceChunk::read(&region_dir, endstone::ChunkPos::of_block(x, z), &dimension)? {
+				ReferenceRead::Finished(chunk) => chunk
+					.chunk
+					.block(x.rem_euclid(16) as u8, y - 1, z.rem_euclid(16) as u8)
+					.and_then(endstone::instance::block::state_string),
+				_ => None,
+			}
+		}
+		None => None,
+	};
+	let started = Instant::now();
+	let check = SpawnCheck {
+		vanilla,
+		origin: overworld.spawn_origin(),
+		candidate: overworld.initial_spawn(),
+		vanilla_ground,
+	};
+	println!("  overworld spawn: {} ({:.2} s)", check.describe(), started.elapsed().as_secs_f64());
+	Ok(check)
+}
+
+/// Measure the overworld generator in release mode and compare fresh generators with different
+/// worker counts and request orders.
+fn bench(options: &Options) -> anyhow::Result<()> {
+	use endstone::instance::dimension::DimensionType;
+	if cfg!(debug_assertions) {
+		println!("Note: this is a debug build. Use `--release` for the times.");
+	}
+	let seed_text = options.seeds.first().context("no seed")?;
+	let seed = parse_seed(seed_text).unwrap_or(0);
+	let dimension = DimensionType::OVERWORLD;
+	let started = Instant::now();
+	let generator = OverworldGenerator::new(seed, dimension);
+	println!("Seed `{seed_text}` ({seed}): new generator {:.1} ms", ms(started.elapsed()));
+
+	let started = Instant::now();
+	let origin = generator.spawn_origin();
+	let search = started.elapsed();
+	let started = Instant::now();
+	let spawn = generator.initial_spawn();
+	println!(
+		"Spawn: {}, {}, {} (origin {}, {}): noise search {:.1} ms, with the chunk search {:.1} ms",
+		spawn.0,
+		spawn.1,
+		spawn.2,
+		origin.0,
+		origin.1,
+		ms(search),
+		ms(started.elapsed())
+	);
+
+	// A square of 8 x 8 chunks away from the spawn chunks, so that no cache holds them.
+	let chunks: Vec<endstone::ChunkPos> = (0..64).map(|i| endstone::ChunkPos::new(100 + i % 8, -40 + i / 8)).collect();
+	println!("{} chunks, one thread, the mean time for one chunk:", chunks.len());
+	for stage in Stage::ALL {
+		let generator = OverworldGenerator::new(seed, dimension);
+		let started = Instant::now();
+		for pos in &chunks {
+			let mut chunk = Chunk::new(*pos, &dimension);
+			generator.generate_stage(*pos, stage, &mut chunk);
+		}
+		println!("  up to the {} stage: {:.2} ms", stage.name(), ms(started.elapsed()) / chunks.len() as f64);
+	}
+	// The finished chunks: the 8 x 8 chunks need the terrain of 12 x 12 chunks and the features of
+	// 10 x 10 chunks.
+	let generator = OverworldGenerator::new(seed, dimension);
+	let started = Instant::now();
+	let baseline: std::collections::HashMap<_, _> = chunks
+		.iter()
+		.map(|&pos| {
+			let mut chunk = Chunk::new(pos, &dimension);
+			generator.generate(pos, &mut chunk);
+			(pos, chunk)
+		})
+		.collect();
+	println!("  finished, with the features: {:.2} ms per chunk", ms(started.elapsed()) / chunks.len() as f64);
+
+	let rules = HeightmapRules::vanilla();
+	let reverse: Vec<_> = chunks.iter().rev().copied().collect();
+	for (workers, requests, order) in [(1, &chunks, "original"), (1, &reverse, "reverse"), (4, &reverse, "reverse")] {
+		let generator = &OverworldGenerator::new(seed, dimension);
+		let started = Instant::now();
+		let candidates = std::thread::scope(|scope| {
+			let jobs: Vec<_> = (0..workers)
+				.map(|worker| {
+					scope.spawn(move || {
+						requests
+							.iter()
+							.skip(worker)
+							.step_by(workers)
+							.map(|&pos| {
+								let mut chunk = Chunk::new(pos, &dimension);
+								generator.generate(pos, &mut chunk);
+								chunk
+							})
+							.collect::<Vec<_>>()
+					})
+				})
+				.collect();
+			jobs.into_iter()
+				.map(|job| job.join().map_err(|_| anyhow::anyhow!("generation worker failed")))
+				.collect::<anyhow::Result<Vec<_>>>()
+		})?;
+		let elapsed = started.elapsed();
+		let mut report = DimensionReport::new(dimension.name);
+		for chunk in candidates.iter().flatten() {
+			if let Some(reference) = baseline.get(&chunk.pos()) {
+				report.compare_stage(Stage::Biomes, reference, chunk, &rules);
+				report.compare_stage(Stage::Carvers, reference, chunk, &rules);
+			}
+		}
+		println!("  {workers} worker(s), {order} request order: {:.2} ms per finished chunk", ms(elapsed) / requests.len() as f64);
+		for result in report.stages.iter().filter(|r| r.total > 0) {
+			let name = result.name.split_once(" stage: ").map_or(result.name.as_str(), |(_, name)| name);
+			println!("    {name}: {}/{} match", result.matched, result.total);
+		}
+	}
+	Ok(())
+}
+
+fn ms(duration: Duration) -> f64 {
+	duration.as_secs_f64() * 1000.0
+}
+
 /// The stage references of a seed and the result of its router probes, or `None` (with a note) if
 /// StageDump has not run for it.
 fn load_stages(dir: &Path, dimension: &endstone::instance::dimension::DimensionType, seed: i64) -> anyhow::Result<Option<(StageReference, ProbeCheck)>> {
 	let out = dir.join("stages");
-	if !is_complete(&out.join("complete")) {
-		println!("  no stage references for the current areas in {}: run `stages` or `generate`", out.display());
+	if !stages_complete(&out.join("complete")) {
+		println!("  no stage references for the current areas and StageDump.java in {}: run `stages` or `generate`", out.display());
 		return Ok(None);
 	}
 	let stages = StageReference::load(&out.join(STAGES_FILE), dimension)?;
@@ -620,7 +806,15 @@ fn check_data(work: &Path) -> anyhow::Result<()> {
 	if !data.exists() {
 		bail!("no extracted data: run `fetch` first");
 	}
-	let checks = [check_noise_data(&data)?, check_density_function_data(&data)?, check_noise_settings_data(&data)?];
+	let checks = [
+		check_noise_data(&data)?,
+		check_density_function_data(&data)?,
+		check_noise_settings_data(&data)?,
+		check_material_data(&data)?,
+		check_spawn_target_data(&data)?,
+		check_heightmap_tag_data(&data)?,
+		check_biome_feature_data(&data)?,
+	];
 	let mut failed = false;
 	for check in &checks {
 		println!("{}: {} the same, {} different", check.name, check.same, check.differences.len());

@@ -6,13 +6,13 @@
 //!    chunks). The chunks of all players go into one queue, nearest to their player first, and
 //!    each chunk is in the queue only once.
 //! 2. The queue is prepared in the budget of the tick (`ChunkSendConfig::prepare_per_tick`): the
-//!    loader reads missing chunks on worker threads, the generator makes chunks, the chunks are
-//!    lit and the chunk packets are made. Worker threads encode the packets (serialize and
+//!    workers load or generate missing chunks. On the game loop the chunks are lit and the chunk
+//!    packets are made. Worker threads encode the packets (serialize and
 //!    compress), and the instance keeps the frames, so all players get the same bytes.
 //! 3. Each player gets the ready chunks, nearest first, at the speed of its client, while the
 //!    bytes of the tick are in `ChunkSendConfig::bytes_per_tick`.
 //!
-//! The workers are tokio blocking threads, at most `ChunkSendConfig::workers` reads and as many
+//! The workers are tokio blocking threads, at most `ChunkSendConfig::workers` loads and as many
 //! encodes at the same time. With no tokio runtime (tests), all work runs on the game thread.
 
 use crate::game::GameContext;
@@ -20,12 +20,13 @@ use crate::instance::chunk::ChunkPos;
 use crate::instance::stream::encode_all;
 use crate::instance::{ChunkView, InstanceId};
 use crate::player::PlayerId;
+use log::error;
 use std::collections::HashMap;
 
 /// The jobs that run on worker threads now.
 #[derive(Debug, Default)]
 pub(crate) struct ChunkWork {
-	reads: usize,
+	loads: usize,
 	encodes: usize,
 }
 
@@ -60,6 +61,7 @@ impl GameContext {
 		let requests = self.chunk_requests(&order);
 		self.prepare_chunks(requests);
 		self.deliver_chunks(&order);
+		self.tick_pregen();
 	}
 
 	/// The chunks in the window of each player that are not ready.
@@ -107,54 +109,35 @@ impl GameContext {
 			config.prepare_per_tick
 		};
 		let workers = config.workers;
-		let can_spawn = workers > 0 && tokio::runtime::Handle::try_current().is_ok();
+		let can_spawn = config.use_workers();
 
 		for ((instance_id, pos), request) in queue {
 			if budget == 0 {
 				break;
 			}
-			let Some(instance) = self.instances.get_mut(instance_id) else { continue };
+			let Some(instance) = self.instances.get(instance_id) else { continue };
 			if instance.frames.is_encoding(pos) {
 				continue;
 			}
 
-			// Load the chunks that the packet needs. The loader reads on a worker thread, the
-			// generator runs here.
 			let mut waiting = false;
 			for needed in instance.missing_packet_chunks(pos) {
-				if instance.frames.is_reading(needed) {
-					waiting = true;
-					continue;
-				}
-				if can_spawn && let Some(job) = instance.read_job(needed) {
-					waiting = true;
-					if self.chunk_work.reads < workers {
-						instance.start_read(needed, job.save_number);
-						self.chunk_work.reads += 1;
-						let work = tokio::task::spawn_blocking(move || job.loader.load(needed, &job.dimension));
-						let save_number = job.save_number;
-						self.scheduler
-							.spawn_async_then(async move { work.await.unwrap_or_else(|e| Err(anyhow::anyhow!("the read thread failed: {e}"))) }, move |ctx, result| {
-								ctx.chunk_work.reads -= 1;
-								if let Some(instance) = ctx.instances.get_mut(instance_id) {
-									instance.finish_read(needed, save_number, result);
-								}
-							});
-					}
-					continue;
-				}
 				if budget == 0 {
 					waiting = true;
-					continue;
+					break;
 				}
-				instance.ensure_loaded(needed);
-				budget -= 1;
+				if self.request_chunk(instance_id, needed, can_spawn) {
+					budget -= 1;
+				} else {
+					waiting = true;
+				}
 			}
 			if waiting || budget == 0 {
 				continue;
 			}
 
 			// The encode of the packet waits for a worker, unless it must run here.
+			let Some(instance) = self.instances.get_mut(instance_id) else { continue };
 			let inline = !can_spawn || instance.frames.take_inline(pos);
 			if !inline && self.chunk_work.encodes >= workers {
 				continue;
@@ -176,6 +159,40 @@ impl GameContext {
 				}
 			});
 		}
+	}
+
+	/// Load inline only with workers disabled or when a pending save already has the data.
+	/// Returns whether the chunk is ready.
+	pub(super) fn request_chunk(&mut self, id: InstanceId, pos: ChunkPos, use_workers: bool) -> bool {
+		let Some(instance) = self.instances.get_mut(id) else { return false };
+		if instance.is_chunk_loaded(pos) {
+			return true;
+		}
+		if !use_workers || instance.has_pending_save(pos) {
+			instance.ensure_loaded(pos);
+			return true;
+		}
+		if self.chunk_work.loads < self.config.chunks.workers
+			&& let Some(job) = instance.worker_load(pos)
+		{
+			self.chunk_work.loads += 1;
+			let work = tokio::task::spawn_blocking(move || job.load(pos));
+			self.scheduler.spawn_async_then(work, move |ctx, result| {
+				ctx.chunk_work.loads -= 1;
+				let chunk = match result {
+					Ok(chunk) => Some(chunk),
+					Err(e) => {
+						error!("Chunk load or generation failed at {}, {}: {e}", pos.x, pos.z);
+						ctx.fail_pregen_load(id, pos);
+						None
+					}
+				};
+				if let Some(instance) = ctx.instances.get_mut(id) {
+					instance.finish_load(pos, chunk);
+				}
+			});
+		}
+		false
 	}
 
 	/// Send the ready chunks to each player, nearest first, at the speed of its client and in
@@ -229,9 +246,9 @@ mod tests {
 	use crate::instance::block::BlockPos;
 	use crate::instance::chunk::{Chunk, ChunkPos};
 	use crate::instance::dimension::DimensionType;
-	use crate::instance::generator::{FlatGenerator, FlatLayer};
+	use crate::instance::generator::{ChunkGenerator, FlatGenerator, FlatLayer};
 	use crate::instance::loader::{ChunkLoader, MemoryChunkLoader};
-	use crate::instance::{Instance, InstanceId};
+	use crate::instance::{Instance, InstanceId, SavePolicy};
 	use crate::network::login::GameProfile;
 	use crate::network::{ConnectionHandle, ConnectionId, Frame, Outbound};
 	use crate::player::gamemode::GameMode;
@@ -463,10 +480,9 @@ mod tests {
 		assert_eq!(instance.frames.cached_count(), 0);
 	}
 
-	/// The loader reads and the encodes run on worker threads, and the results come back to the
-	/// game loop.
+	/// Loading, generation and encoding run on workers and send results back to the game loop.
 	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-	async fn workers_read_and_encode_the_chunks() {
+	async fn workers_load_generate_and_encode_chunks() {
 		let loader = Arc::new(MemoryChunkLoader::new());
 		let mut saved = Chunk::new(ChunkPos::new(3, 0), &DimensionType::OVERWORLD);
 		saved.set_block(1, -64, 1, GLASS);
@@ -484,14 +500,14 @@ mod tests {
 		});
 		let instance = ctx.instances.add(flat().with_shared_loader(loader.clone()));
 		let (player, mut rx) = join(&mut ctx, instance, 1, Some(256));
-		answer_all(&mut ctx, player, &packets(&mut rx));
+		assert!(chunk_positions(&packets(&mut rx)).is_empty(), "join leaves missing chunks to the workers");
 
-		let mut all = HashSet::from([ChunkPos::new(0, 0)]);
+		let mut all = HashSet::new();
 		let mut glass = false;
 		for _ in 0..2000 {
 			ctx.tick += 1;
 			ctx.run_scheduler();
-			assert!(ctx.chunk_work.reads <= 2 && ctx.chunk_work.encodes <= 2, "the workers are limited");
+			assert!(ctx.chunk_work.loads <= 2 && ctx.chunk_work.encodes <= 2, "the workers are limited");
 			ctx.send_chunks();
 			let sent = packets(&mut rx);
 			answer_all(&mut ctx, player, &sent);
@@ -511,5 +527,110 @@ mod tests {
 		}
 		assert_eq!(all.len(), 81, "all chunks of the view come");
 		assert!(glass, "the chunk from the loader has its saved block");
+		let instance = ctx.instances.get(instance).unwrap();
+		let work = instance.chunk_performance();
+		assert_eq!(work.loaded, 1);
+		assert_eq!(work.generated, instance.loaded_chunk_count() as u64 - 1);
+	}
+
+	#[test]
+	fn a_worker_result_cannot_replace_a_chunk_loaded_and_saved_during_generation() {
+		let pos = ChunkPos::default();
+		let mut instance = flat().with_loader(MemoryChunkLoader::new()).with_save_policy(SavePolicy::OnUnload);
+		let stale = instance.worker_load(pos).unwrap().load(pos);
+		instance.load_chunk(pos).set_block(1, -64, 1, GLASS);
+		assert!(instance.take_save_batch().is_some());
+		instance.unload_chunk(pos);
+
+		instance.finish_load(pos, Some(stale));
+		assert!(!instance.is_chunk_loaded(pos));
+		assert_eq!(instance.load_chunk(pos).block(1, -64, 1), Some(GLASS));
+		let work = instance.chunk_performance();
+		assert_eq!(work.generated, 1, "the discarded worker result does not count");
+		assert_eq!(work.loaded, 1, "loading from a pending save counts as a load");
+	}
+
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn pregen_saves_the_same_chunks_as_streaming_and_keeps_existing_chunks() {
+		struct Seeded {
+			seed: i32,
+			game_thread: std::thread::ThreadId,
+		}
+		impl ChunkGenerator for Seeded {
+			fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
+				assert_ne!(std::thread::current().id(), self.game_thread);
+				let y = -64 + (self.seed + 3 * pos.x + pos.z).rem_euclid(16);
+				chunk.set_block(1, y, 1, STONE);
+			}
+			fn surface_y(&self, _: i32, _: i32) -> i32 {
+				0
+			}
+		}
+
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let dimension = DimensionType::OVERWORLD;
+		let center = ChunkPos::default();
+		let mut saved = Chunk::new(center, &dimension);
+		saved.set_block(1, -64, 1, GLASS);
+		loader.save(&saved).unwrap();
+		let new_instance = || {
+			Instance::new(
+				dimension,
+				Seeded {
+					seed: 17,
+					game_thread: std::thread::current().id(),
+				},
+			)
+		};
+		let config = |workers| ServerConfig {
+			view_distance: 1,
+			chunks: ChunkSendConfig {
+				workers,
+				..Default::default()
+			},
+			..Default::default()
+		};
+
+		let mut pregen = GameContext::new(config(4));
+		pregen.instances.add(new_instance().with_shared_loader(loader.clone()).with_save_policy(SavePolicy::OnUnload));
+		pregen.execute_command(crate::CommandSender::Console, "pregen 1");
+		assert!(pregen.pregen.is_some());
+		for _ in 0..500 {
+			pregen.run_scheduler();
+			pregen.send_chunks();
+			pregen.unload_unused_chunks();
+			if pregen.pregen.is_none() {
+				break;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+		}
+		assert!(pregen.pregen.is_none());
+		assert_eq!(loader.len(), 9);
+		assert_eq!(loader.save_count(), 9, "the preexisting chunk was never written again");
+		assert_eq!(loader.block(center, 1, -64, 1), Some(GLASS));
+
+		let mut streaming = GameContext::new(config(1));
+		let id = streaming.instances.add(new_instance());
+		let (player, mut rx) = join(&mut streaming, id, 1, None);
+		let mut delivered = HashSet::new();
+		for _ in 0..500 {
+			streaming.run_scheduler();
+			streaming.send_chunks();
+			let sent = packets(&mut rx);
+			answer_all(&mut streaming, player, &sent);
+			delivered.extend(chunk_positions(&sent));
+			if delivered.len() == 9 {
+				break;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+		}
+		assert_eq!(delivered.len(), 9);
+		let instance = streaming.instances.get(id).unwrap();
+		for pos in delivered.into_iter().filter(|&pos| pos != center) {
+			let chunk = instance.chunk(pos).unwrap();
+			for y in -64..-48 {
+				assert_eq!(loader.block(pos, 1, y, 1), chunk.block(1, y, 1), "chunk {pos:?} at y {y}");
+			}
+		}
 	}
 }

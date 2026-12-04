@@ -19,6 +19,12 @@ use uuid::Uuid;
 /// How often `wait_for_saves` writes a log line.
 const WAIT_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
+enum ChunkSave {
+	Full,
+	Unload,
+	Pregen,
+}
+
 /// The state of the saves that run now.
 pub(crate) struct Saves {
 	store: Option<Arc<dyn PlayerStore>>,
@@ -77,7 +83,7 @@ impl GameContext {
 			});
 			return true;
 		};
-		self.spawn_chunk_save(id, batch, true);
+		self.spawn_chunk_save(id, batch, ChunkSave::Full);
 		true
 	}
 
@@ -157,10 +163,14 @@ impl GameContext {
 	/// Save the chunks that the unload pass removed.
 	pub(crate) fn save_unloaded(&mut self, id: InstanceId, batch: SaveBatch) {
 		debug!("Saving {} unloaded chunks", batch.chunks.len());
-		self.spawn_chunk_save(id, batch, false);
+		self.spawn_chunk_save(id, batch, ChunkSave::Unload);
 	}
 
-	fn spawn_chunk_save(&mut self, id: InstanceId, batch: SaveBatch, full: bool) {
+	pub(super) fn save_pregen(&mut self, id: InstanceId, batch: SaveBatch) {
+		self.spawn_chunk_save(id, batch, ChunkSave::Pregen);
+	}
+
+	fn spawn_chunk_save(&mut self, id: InstanceId, batch: SaveBatch, kind: ChunkSave) {
 		let SaveBatch {
 			loader,
 			lock,
@@ -173,7 +183,7 @@ impl GameContext {
 			async move {
 				let _guard = lock.lock_owned().await;
 				let job = tokio::task::spawn_blocking(move || {
-					let results: Vec<SaveResult> = chunks
+					let mut results: Vec<SaveResult> = chunks
 						.into_iter()
 						.map(|(number, chunk)| {
 							let result = loader.save(&chunk).map_err(|e| format!("{e:#}"));
@@ -182,6 +192,11 @@ impl GameContext {
 						.collect();
 					if let Err(e) = loader.flush() {
 						error!("Cannot flush the chunk loader: {e:#}");
+						for (_, _, result) in &mut results {
+							if result.is_ok() {
+								*result = Err(format!("cannot flush the chunk loader: {e:#}"));
+							}
+						}
 					}
 					results
 				});
@@ -192,13 +207,19 @@ impl GameContext {
 			},
 			move |ctx, results| {
 				ctx.saves.in_flight -= 1;
-				let failed = ctx.instances.get_mut(id).map_or(0, |i| i.finish_save(results));
-				if full {
-					ctx.fire(&mut InstanceSaved {
+				let failed = if let Some(instance) = ctx.instances.get_mut(id) {
+					instance.finish_save(results)
+				} else {
+					results.iter().filter(|(_, _, r)| r.is_err()).count()
+				};
+				match kind {
+					ChunkSave::Full => ctx.fire(&mut InstanceSaved {
 						instance: id,
 						chunks: count,
 						failed,
-					});
+					}),
+					ChunkSave::Pregen => ctx.finish_pregen_batch(id, failed),
+					ChunkSave::Unload => {}
 				}
 			},
 		);

@@ -42,6 +42,7 @@ use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use view::{ChunkView, chunk_coord};
 
@@ -70,6 +71,22 @@ pub enum SavePolicy {
 /// A chunk copy that waits for its save, and the number of the save. A later save of the same
 /// chunk has a higher number.
 type PendingSave = (u64, Arc<Chunk>);
+
+/// Cumulative counts and generation time for chunks brought into an instance.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChunkPerformance {
+	/// Chunks made by the generator.
+	pub generated: u64,
+	/// Chunks read from the loader, template, or a pending save copy.
+	pub loaded: u64,
+	/// Total time spent calling the generator for these chunks, including work on worker threads.
+	pub generation_time: Duration,
+}
+
+pub(crate) struct PreparedChunk {
+	chunk: Chunk,
+	generation_time: Option<Duration>,
+}
 
 /// The chunks to save in one job, and what the job needs to run off the game thread.
 pub(crate) struct SaveBatch {
@@ -126,13 +143,14 @@ pub struct Instance {
 	pub merge_items: bool,
 	/// The rain and the thunder. See `weather`.
 	weather: weather::Weather,
-	generator: Box<dyn ChunkGenerator>,
+	generator: Arc<dyn ChunkGenerator>,
 	loader: Option<Arc<dyn ChunkLoader>>,
 	/// The map that this instance was made from. Its chunks come after the loader and before the
 	/// generator, and `reset` goes back to it.
 	template: Option<Arc<InstanceTemplate>>,
 	save_policy: SavePolicy,
 	chunks: HashMap<ChunkPos, Chunk>,
+	chunk_performance: ChunkPerformance,
 	/// The chunks that are in a save now. `load_chunk` reads from here first, so that a chunk
 	/// does not load again from the old saved data.
 	pending_saves: HashMap<ChunkPos, PendingSave>,
@@ -158,14 +176,9 @@ impl_attachments!(Instance);
 
 impl Instance {
 	/// Make an instance. The dimension key is the name of the dimension type, and the spawn point
-	/// is on the surface at 0, 0.
+	/// comes from the generator (`ChunkGenerator::spawn_point`: by default on the surface at 0, 0).
 	pub fn new(dimension_type: DimensionType, generator: impl ChunkGenerator + 'static) -> Self {
-		let spawn = SpawnPoint {
-			x: 0,
-			y: generator.surface_y(0, 0),
-			z: 0,
-			yaw: 0.0,
-		};
+		let spawn = generator.spawn_point();
 		Self {
 			name: None,
 			dimension_key: DimensionKey::new(dimension_type.name),
@@ -176,11 +189,12 @@ impl Instance {
 			item_lifetime: crate::entity::ItemLifetime::VANILLA,
 			merge_items: true,
 			weather: weather::Weather::default(),
-			generator: Box::new(generator),
+			generator: Arc::new(generator),
 			loader: None,
 			template: None,
 			save_policy: SavePolicy::Never,
 			chunks: HashMap::new(),
+			chunk_performance: ChunkPerformance::default(),
 			pending_saves: HashMap::new(),
 			next_save: 0,
 			save_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -418,6 +432,10 @@ impl Instance {
 		self.pending_saves.len()
 	}
 
+	pub(crate) fn has_pending_save(&self, pos: ChunkPos) -> bool {
+		self.pending_saves.contains_key(&pos)
+	}
+
 	/// Set the dimension name that the client gets.
 	pub fn with_key(mut self, key: DimensionKey) -> Self {
 		self.dimension_key = key;
@@ -483,6 +501,12 @@ impl Instance {
 		self.chunks.len()
 	}
 
+	/// Chunk work since the instance was created. Chunks already in memory and discarded worker
+	/// results do not affect these counters.
+	pub fn chunk_performance(&self) -> ChunkPerformance {
+		self.chunk_performance
+	}
+
 	/// The chunk at `pos`. If it is not loaded, read it with the loader, or make it with the
 	/// generator.
 	pub fn load_chunk(&mut self, pos: ChunkPos) -> &mut Chunk {
@@ -495,65 +519,38 @@ impl Instance {
 	/// The same as `load_chunk`, for the server: the encoded packet of the chunk stays.
 	pub(crate) fn ensure_loaded(&mut self, pos: ChunkPos) -> &mut Chunk {
 		if !self.chunks.contains_key(&pos) {
-			let loaded = if let Some((_, pending)) = self.pending_saves.get(&pos) {
-				Ok(Some(pending.save_copy()))
-			} else {
-				match &self.loader {
-					Some(loader) => loader.load(pos, &self.dimension_type),
-					None => Ok(None),
+			self.frames.invalidate_load(pos);
+			let chunk = if let Some((_, pending)) = self.pending_saves.get(&pos) {
+				PreparedChunk {
+					chunk: pending.save_copy(),
+					generation_time: None,
 				}
+			} else {
+				self.chunk_job().load(pos)
 			};
-			self.insert_loaded(pos, loaded);
+			self.insert_chunk(chunk);
 		}
 		self.chunks.get_mut(&pos).expect("the chunk is loaded")
 	}
 
-	/// Add a chunk from the loader (or from a save that is in progress). If the loader has no
-	/// chunk, the template or the generator makes it. Does nothing if the chunk is loaded.
-	pub(crate) fn insert_loaded(&mut self, pos: ChunkPos, loaded: anyhow::Result<Option<Chunk>>) {
-		if self.chunks.contains_key(&pos) {
-			return;
+	fn insert_chunk(&mut self, prepared: PreparedChunk) {
+		if let Some(time) = prepared.generation_time {
+			self.chunk_performance.generated += 1;
+			self.chunk_performance.generation_time += time;
+		} else {
+			self.chunk_performance.loaded += 1;
 		}
-		let mut blocked = false;
-		let loaded = match loaded {
-			Ok(chunk) => chunk,
-			Err(e) => {
-				error!("Cannot load chunk {}, {}: {e:#}. The generator makes it, and it is not saved.", pos.x, pos.z);
-				blocked = true;
-				None
-			}
-		};
-		let Self {
-			generator,
-			dimension_type,
-			template,
-			..
-		} = self;
-		let loaded = loaded.or_else(|| template.as_ref().and_then(|t| t.chunk(pos)).map(|c| c.copy_at(pos)));
-		let mut chunk = match loaded {
-			Some(chunk) if chunk.pos() == pos && chunk.sections().len() == dimension_type.section_count() => chunk,
-			other => {
-				if other.is_some() {
-					error!("The loader gave a wrong chunk for {}, {}. The generator makes it, and it is not saved.", pos.x, pos.z);
-					blocked = true;
-				}
-				let mut chunk = Chunk::new(pos, dimension_type);
-				generator.generate(pos, &mut chunk);
-				chunk
-			}
-		};
-		if blocked {
-			chunk.block_save();
-		}
+		let mut chunk = prepared.chunk;
 		chunk.start_tracking();
 		self.block_stamp += 1;
 		chunk.stamp = self.block_stamp;
-		self.chunks.insert(pos, chunk);
+		self.chunks.insert(chunk.pos(), chunk);
 	}
 
 	/// Remove a chunk from memory, and return it. It is not saved (the changes are lost). The
 	/// clients that have the chunk keep it, so use this only for chunks that no player sees.
 	pub fn unload_chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
+		self.frames.invalidate_load(pos);
 		self.light.remove(pos);
 		self.frames.forget(pos);
 		self.chunks.remove(&pos)
@@ -673,7 +670,26 @@ impl Instance {
 		self.batch(to_save)
 	}
 
+	/// Save only newly generated chunks in the pregen batch. Chunks read from disk already
+	/// have a saved version, and a failed read must never result in a write.
+	pub(crate) fn take_pregen_save(&mut self, positions: &[ChunkPos]) -> Option<SaveBatch> {
+		if !self.can_save() {
+			return None;
+		}
+		let mut pending = Vec::new();
+		for pos in positions {
+			let Some(chunk) = self.chunks.get_mut(pos).filter(|c| c.unstored && !c.save_blocked()) else {
+				continue;
+			};
+			chunk.set_needs_save(false);
+			let copy = chunk.save_copy();
+			pending.push(self.add_pending(copy));
+		}
+		self.batch(pending)
+	}
+
 	fn add_pending(&mut self, chunk: Chunk) -> PendingSave {
+		self.frames.invalidate_load(chunk.pos());
 		self.next_save += 1;
 		let pending = (self.next_save, Arc::new(chunk));
 		self.pending_saves.insert(pending.1.pos(), pending.clone());
@@ -702,7 +718,12 @@ impl Instance {
 			if latest {
 				self.pending_saves.remove(&pos);
 			}
-			let Err(e) = result else { continue };
+			let Err(e) = result else {
+				if let Some(loaded) = self.chunks.get_mut(&pos) {
+					loaded.unstored = false;
+				}
+				continue;
+			};
 			failed += 1;
 			error!("Cannot save chunk {}, {}: {e}", pos.x, pos.z);
 			if let Some(loaded) = self.chunks.get_mut(&pos) {

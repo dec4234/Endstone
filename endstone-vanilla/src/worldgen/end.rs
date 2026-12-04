@@ -16,11 +16,15 @@
 //! surface rule gives end stone). The beardifier is 0, because no End structure changes the
 //! terrain.
 //!
-//! The features (the spikes, chorus plants, end gateways, the small islands of
-//! `minecraft:end_island_decorated`) and the structures (end cities) come in milestone 16.3.
+//! The features (the spikes, chorus plants, return gateways, the small islands of
+//! `minecraft:end_island_decorated`, and the platform) are in `feature::end` (milestone 16.3).
+//! The structures (end cities) are not done yet.
 
 use super::noise::{BlendedNoise, BlendedNoiseSettings, SimplexNoise, clamp, java_max, lerp, lerp_density, sqrt};
 use super::random::RandomSource;
+use super::carver::GenerationContext;
+use super::feature::end::end_feature_steps;
+use super::feature::{FeatureStage, TerrainSource};
 use super::seed::{BLENDED_NOISE_SEED, GenerationSeeds};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{ChunkGenerator, biome_id};
@@ -209,31 +213,43 @@ fn squeeze(value: f32) -> f32 {
 	c / 2.0 - c * c * c / 24.0
 }
 
-/// The vanilla End terrain as a `ChunkGenerator`: the main island, the outer islands, and the
-/// five End biomes. It does not make features or structures yet (milestone 16.3).
-#[derive(Debug, Clone)]
+/// The vanilla End as a `ChunkGenerator`: the main island, the outer islands, the five End
+/// biomes, and the End features (`feature::end`). It does not make structures yet (end cities,
+/// milestone 16.3).
 pub struct EndGenerator {
 	noise: EndNoise,
 	dimension: DimensionType,
+	features: FeatureStage,
 }
 
 impl EndGenerator {
 	/// A generator for the End of the world with this seed. `dimension` is the End dimension type
 	/// (or another type that has Y 0 to 128).
 	pub fn new(seed: i64, dimension: DimensionType) -> Self {
+		// `WorldGenerationContext`: the generator starts at Y 0 and is 128 blocks deep.
+		let context = GenerationContext {
+			min_y: NOISE_MIN_Y.max(dimension.min_y),
+			height: NOISE_HEIGHT.min(dimension.height),
+		};
 		Self {
 			noise: EndNoise::new(seed),
 			dimension,
+			features: FeatureStage::new(seed, dimension, context, end_feature_steps()),
 		}
 	}
 
 	pub fn noise(&self) -> &EndNoise {
 		&self.noise
 	}
-}
 
-impl ChunkGenerator for EndGenerator {
-	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
+	/// The feature stage, for example to set its cache capacity.
+	pub fn features_mut(&mut self) -> &mut FeatureStage {
+		&mut self.features
+	}
+
+	/// The chunk after the terrain stage: the biomes and the end stone of the noise, with no
+	/// features.
+	pub fn terrain_chunk(&self, pos: ChunkPos, chunk: &mut Chunk) {
 		chunk.fill_biome(biome_id(self.noise.biome(pos.x, pos.z)));
 		let densities = self.noise.chunk_densities(pos);
 		let height = NOISE_HEIGHT as usize;
@@ -250,8 +266,29 @@ impl ChunkGenerator for EndGenerator {
 			}
 		}
 	}
+}
 
-	/// The Y above the highest end stone of the column, or Y 64 over the void.
+impl TerrainSource for EndGenerator {
+	fn terrain(&self, pos: ChunkPos) -> Chunk {
+		let mut chunk = Chunk::new(pos, &self.dimension);
+		self.terrain_chunk(pos, &mut chunk);
+		chunk
+	}
+
+	/// `TheEndBiomeSource.getNoiseBiome`: the biome of the chunk of the quart.
+	fn uncached_noise_biome(&self, quart_x: i32, _quart_y: i32, quart_z: i32) -> i32 {
+		biome_id(self.noise.biome(quart_x >> 2, quart_z >> 2))
+	}
+}
+
+impl ChunkGenerator for EndGenerator {
+	/// The terrain and the features of the chunk and of its 8 neighbors.
+	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
+		self.features.generate(self, pos, chunk);
+	}
+
+	/// The Y above the highest end stone of the column, or Y 64 over the void. This is the
+	/// terrain only, with no features.
 	fn surface_y(&self, x: i32, z: i32) -> i32 {
 		let densities = self.noise.chunk_densities(ChunkPos::of_block(x, z));
 		let (bx, bz) = (x.rem_euclid(16) as usize, z.rem_euclid(16) as usize);
@@ -285,6 +322,120 @@ mod tests {
 		let outer: Vec<_> = (100..140).map(|x| noise.biome(x, 7)).collect();
 		assert!(outer.iter().all(|b| *b != THE_END));
 		assert!(outer.contains(&SMALL_END_ISLANDS), "{outer:?}");
+	}
+
+	/// The spikes of the main island: obsidian up to the height, then bedrock and fire for the
+	/// crystal, and iron bars on the guarded spikes.
+	#[test]
+	fn the_spikes_are_generated() {
+		use crate::worldgen::feature::end::end_spikes;
+		use endstone::instance::block::{block_name, property};
+		let generator = EndGenerator::new(12345, DimensionType::THE_END);
+		for spike in end_spikes(12345) {
+			let pos = ChunkPos::of_block(spike.center_x, spike.center_z);
+			let mut chunk = Chunk::new(pos, &DimensionType::THE_END);
+			generator.generate(pos, &mut chunk);
+			let (x, z) = (spike.center_x.rem_euclid(16) as u8, spike.center_z.rem_euclid(16) as u8);
+			let name = |y: i32| chunk.block(x, y, z).and_then(block_name);
+			assert_eq!(name(spike.height - 1), Some("minecraft:obsidian"), "{spike:?}");
+			assert_eq!(name(spike.height), Some("minecraft:bedrock"), "{spike:?}");
+			assert_eq!(name(spike.height + 1), Some("minecraft:fire"), "{spike:?}");
+			let top = chunk.block(x, spike.height + 3, z).unwrap_or(0);
+			if spike.guarded {
+				assert_eq!(block_name(top), Some("minecraft:iron_bars"), "{spike:?}");
+				assert_eq!(property(top, "north"), Some("true"));
+			} else {
+				assert_eq!(block_name(top), Some("minecraft:air"), "{spike:?}");
+			}
+		}
+	}
+
+	/// The same chunks in a different request order, and after the chunks left a small cache.
+	#[test]
+	fn the_request_order_and_the_cache_do_not_change_the_spikes() {
+		let positions: Vec<ChunkPos> = (-3..=3).flat_map(|z| (-3..=3).map(move |x| ChunkPos::new(x, z))).collect();
+		let first = EndGenerator::new(7, DimensionType::THE_END);
+		let mut second = EndGenerator::new(7, DimensionType::THE_END);
+		second.features_mut().set_cache_capacity(25);
+		let generate = |generator: &EndGenerator, pos: ChunkPos| {
+			let mut chunk = Chunk::new(pos, &DimensionType::THE_END);
+			generator.generate(pos, &mut chunk);
+			chunk
+		};
+		let forward: Vec<Chunk> = positions.iter().map(|p| generate(&first, *p)).collect();
+		let backward: Vec<Chunk> = positions.iter().rev().map(|p| generate(&second, *p)).collect();
+		assert!(second.features_mut().cached_chunks() <= 25 + 25);
+		for (a, b) in forward.iter().zip(backward.iter().rev()) {
+			assert_eq!(a.to_packet_data(), b.to_packet_data(), "chunk {:?}", a.pos());
+		}
+		// A chunk that left the cache is made again with the same blocks.
+		let again = generate(&second, positions[0]);
+		assert_eq!(again.to_packet_data(), forward[0].to_packet_data());
+	}
+
+	/// Four workers that generate overlapping chunks at the same time, with a small cache, give
+	/// the same spikes as one worker.
+	#[test]
+	fn parallel_workers_give_the_same_spikes() {
+		let positions: Vec<ChunkPos> = (-4..=4).flat_map(|z| (-4..=4).map(move |x| ChunkPos::new(x, z))).collect();
+		let generate = |generator: &EndGenerator, pos: ChunkPos| {
+			let mut chunk = Chunk::new(pos, &DimensionType::THE_END);
+			generator.generate(pos, &mut chunk);
+			chunk.to_packet_data()
+		};
+		let single = EndGenerator::new(7, DimensionType::THE_END);
+		let want: Vec<_> = positions.iter().map(|p| generate(&single, *p)).collect();
+		let mut parallel = EndGenerator::new(7, DimensionType::THE_END);
+		parallel.features_mut().set_cache_capacity(40);
+		let parallel = &parallel;
+		let got: Vec<Vec<Option<_>>> = std::thread::scope(|scope| {
+			let workers: Vec<_> = (0..4)
+				.map(|worker| {
+					let positions = &positions;
+					let generate = &generate;
+					scope.spawn(move || {
+						// Each worker starts at a different chunk, so the areas overlap.
+						let start = worker * positions.len() / 4;
+						let mut out: Vec<_> = positions.iter().map(|_| None).collect();
+						for i in (start..positions.len()).chain(0..start) {
+							out[i] = Some(generate(parallel, positions[i]));
+						}
+						out
+					})
+				})
+				.collect();
+			workers.into_iter().map(|w| w.join().unwrap()).collect()
+		});
+		for out in got {
+			for ((pos, want), got) in positions.iter().zip(&want).zip(out) {
+				assert_eq!(got.as_ref(), Some(want), "chunk {pos:?}");
+			}
+		}
+	}
+
+	/// A flight away and back: the stage forgets the decorated chunks of areas that left the
+	/// cache, so the area generates again as new chunks do (no restore of each chunk), with the
+	/// same blocks.
+	#[test]
+	fn an_area_that_left_the_cache_generates_again_with_the_same_spikes() {
+		let mut generator = EndGenerator::new(7, DimensionType::THE_END);
+		generator.features_mut().set_cache_capacity(25);
+		let generate = |generator: &EndGenerator, pos: ChunkPos| {
+			let mut chunk = Chunk::new(pos, &DimensionType::THE_END);
+			generator.generate(pos, &mut chunk);
+			chunk
+		};
+		let home: Vec<ChunkPos> = (-2..=2).flat_map(|z| (-2..=2).map(move |x| ChunkPos::new(x, z))).collect();
+		let before: Vec<Chunk> = home.iter().map(|p| generate(&generator, *p)).collect();
+		for x in 3..40 {
+			for z in -2..=2 {
+				generate(&generator, ChunkPos::new(x, z));
+			}
+		}
+		assert!(generator.features_mut().decorated_chunks() < 100, "the decorated chunks far behind are forgotten");
+		for (pos, chunk) in home.iter().zip(&before) {
+			assert_eq!(generate(&generator, *pos).to_packet_data(), chunk.to_packet_data(), "chunk {pos:?}");
+		}
 	}
 
 	#[test]

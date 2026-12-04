@@ -17,7 +17,7 @@ use super::router::{OverworldNoise, OverworldPreset};
 use super::sampler::{Sampler, SamplerContext};
 use endstone::instance::generator::biome_id;
 use endstone::{Chunk, ChunkPos};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// The overworld biome keys.
 pub mod biomes {
@@ -637,10 +637,6 @@ impl ClimateSamplers {
 pub struct OverworldBiomeSource {
 	samplers: ClimateSamplers,
 	list: Arc<ParameterList<&'static str>>,
-	/// The result of the last search (`RTree.lastResult`). Vanilla keeps one for each thread, and
-	/// it changes the result at a tie. This source keeps one for all its searches, as one
-	/// vanilla worker thread does.
-	last: Mutex<Option<usize>>,
 }
 
 impl OverworldBiomeSource {
@@ -656,7 +652,6 @@ impl OverworldBiomeSource {
 				weirdness: noise.sampler(&router.ridges),
 			},
 			list: overworld_parameter_list().clone(),
-			last: Mutex::new(None),
 		}
 	}
 
@@ -675,8 +670,7 @@ impl OverworldBiomeSource {
 
 	/// `MultiNoiseBiomeSource.getNoiseBiome(TargetPoint)`.
 	pub fn biome(&self, target: &TargetPoint) -> &'static str {
-		let mut last = self.last.lock().expect("the last result");
-		self.list.find_value(target, &mut last)
+		self.list.find_value(target, &mut None)
 	}
 
 	/// The biome at a quart position, with the point path (the path of `getNoiseBiome` outside
@@ -700,7 +694,9 @@ impl OverworldBiomeSource {
 		});
 
 		let mut out = vec![""; (16 * size_y) as usize];
-		let mut last = self.last.lock().expect("the last result");
+		// Reuse the previous search within the column. Starting each column fresh keeps
+		// tie results independent of the other chunks scheduled on this worker.
+		let mut last = None;
 		// `ChunkAccess.fillBiomesFromNoise`: each section from the bottom, and in a section the
 		// order X, Y, Z.
 		for section in 0..size_y / 4 {

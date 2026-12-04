@@ -123,7 +123,7 @@ fn send_spawn_point(player: &Player, instance: &Instance) -> Result<(), Serializ
 	Ok(())
 }
 
-/// Set the view around the player and send the spawn area now, in one batch
+/// Set the view around the player and send the ready spawn chunks now, in one batch
 /// (`ChunkSendConfig::spawn_radius`). The other chunks go out in the next ticks, at the send speed
 /// of the client.
 ///
@@ -135,7 +135,9 @@ fn send_view(config: &ServerConfig, player: &mut Player, instance: &mut Instance
 	}
 	let view = ChunkView::around(player.position, config.view_distance);
 	player.chunks.set_view(&player.connection, view);
-	player.chunks.send_spawn_area(&player.connection, instance, config.chunks.spawn_radius.max(0));
+	player
+		.chunks
+		.send_spawn_area(&player.connection, instance, config.chunks.spawn_radius.max(0), !config.chunks.use_workers());
 }
 
 /// Send Respawn, then the position, the chunks and the inventory again. The player must be in

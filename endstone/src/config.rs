@@ -53,13 +53,14 @@ pub struct ServerConfig {
 /// How fast the server prepares and sends chunks. The limits are for the whole server, so many
 /// players that join at the same time do not make the ticks slow.
 ///
-/// A new player gets the chunks of the spawn area at once. The other chunks of the view go out
+/// A new player gets ready spawn chunks at once. The other chunks of the view go out
 /// over the next ticks, nearest first, at the speed that the client asks for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChunkSendConfig {
 	/// The radius in chunks of the square around a joining (or respawning) player that the
-	/// client gets at once, before the other chunks. 0 sends only the chunk of the player.
+	/// client gets at once if ready. With workers disabled, this area is prepared inline.
+	/// 0 selects only the chunk of the player.
 	pub spawn_radius: i32,
 	/// The most chunk preparation steps on the game thread in each tick: a chunk that the
 	/// generator makes, a chunk that is lit, or a chunk packet that is made. 0 has no limit.
@@ -67,9 +68,15 @@ pub struct ChunkSendConfig {
 	/// The most bytes of chunk packets that go to the connections in each tick, after
 	/// compression. At least one chunk goes out in each tick. 0 has no limit.
 	pub bytes_per_tick: usize,
-	/// The most chunk reads of the loader, and the most packet encodes, that run on worker threads
-	/// at the same time (each).
+	/// The most chunk loads or generations, and the most packet encodes, that run on worker
+	/// threads at the same time (each). 0 runs the work on the game thread.
 	pub workers: usize,
+}
+
+impl ChunkSendConfig {
+	pub(crate) fn use_workers(&self) -> bool {
+		self.workers > 0 && tokio::runtime::Handle::try_current().is_ok()
+	}
 }
 
 impl Default for ChunkSendConfig {

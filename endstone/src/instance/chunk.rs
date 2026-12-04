@@ -222,6 +222,8 @@ pub struct Chunk {
 	/// True after a block change, until a save. This is not the same as `changes`: the sync pass
 	/// clears `changes` each tick, but this flag stays set until the chunk is saved.
 	needs_save: bool,
+	/// A generated or template chunk that has not been written to the loader.
+	pub(crate) unstored: bool,
 	/// True if the loader could not read the saved chunk, so the generator made it. The instance
 	/// never saves this chunk, so the saved data stays on disk.
 	save_blocked: bool,
@@ -244,6 +246,7 @@ impl Chunk {
 			changes: vec![Vec::new(); count],
 			track: false,
 			needs_save: false,
+			unstored: true,
 			save_blocked: false,
 			light_changes: Vec::new(),
 			stamp: 0,
@@ -291,6 +294,7 @@ impl Chunk {
 			sections,
 			track: false,
 			needs_save: false,
+			unstored: true,
 			save_blocked: false,
 			light_changes: Vec::new(),
 			stamp: 0,
@@ -424,6 +428,10 @@ impl Chunk {
 		self.save_blocked = true;
 	}
 
+	pub(crate) fn save_blocked(&self) -> bool {
+		self.save_blocked
+	}
+
 	/// A copy for a save: the blocks and biomes only, with no recorded changes.
 	pub(crate) fn save_copy(&self) -> Chunk {
 		Chunk {
@@ -433,6 +441,7 @@ impl Chunk {
 			changes: vec![Vec::new(); self.sections.len()],
 			track: false,
 			needs_save: false,
+			unstored: self.unstored,
 			save_blocked: false,
 			light_changes: Vec::new(),
 			stamp: 0,
