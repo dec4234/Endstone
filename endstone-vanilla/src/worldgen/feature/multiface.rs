@@ -71,19 +71,7 @@ impl MultifaceGrowth {
 	}
 
 	fn state_for_face(&self, region: &Region, pos: Pos, face: BlockFace) -> Option<i32> {
-		if !is_face_sturdy(block(region, relative(pos, face)), opposite(face)) {
-			return None;
-		}
-		let old = block(region, pos);
-		let state = if self.same_block(old) {
-			if property(old, face_name(face)) == Some("true") {
-				return None;
-			}
-			old
-		} else {
-			with_waterlogged(self.state, Fluid::of(old) == Fluid::Water)
-		};
-		with_property(state, face_name(face), "true")
+		state_for_face(region, pos, face, self.state)
 	}
 
 	fn same_block(&self, state: i32) -> bool {
@@ -101,20 +89,14 @@ impl MultifaceGrowth {
 			let next = relative(origin, direction);
 			for (index, (pos, face)) in [(origin, direction), (next, from), (relative(next, from), opposite(direction))].into_iter().enumerate() {
 				let old = block(region, pos);
-				if sculk {
-					let support = block(region, relative(pos, face));
-					if matches!(block_name(support), Some("minecraft:sculk" | "minecraft:sculk_catalyst" | "minecraft:moving_piston"))
-						|| (index == 2 && is_face_sturdy(block(region, relative(origin, opposite(face))), face))
-						|| !matches!(Fluid::of(old), Fluid::Empty | Fluid::Water)
-						|| matches!(block_name(old), Some("minecraft:fire" | "minecraft:soul_fire"))
-					{
-						continue;
-					}
-				}
-				let source_water = block_name(old) == Some("minecraft:water") && Fluid::of(old) == Fluid::Water;
-				if (is_air(old) || source_water || self.same_block(old) || (sculk && replaceable(old)))
-					&& let Some(state) = self.state_for_face(region, pos, face)
-				{
+				let state = if sculk {
+					vein_spread_state(region, origin, pos, face, self.state, index == 2)
+				} else if can_replace(old, self.state) {
+					self.state_for_face(region, pos, face)
+				} else {
+					None
+				};
+				if let Some(state) = state {
 					set(region, pos, state);
 					return;
 				}
@@ -123,11 +105,45 @@ impl MultifaceGrowth {
 	}
 }
 
+fn can_replace(old: i32, state: i32) -> bool {
+	is_air(old) || block_name(old) == block_name(state) || (block_name(old) == Some("minecraft:water") && Fluid::of(old) == Fluid::Water)
+}
+
+fn state_for_face(region: &Region, pos: Pos, face: BlockFace, default: i32) -> Option<i32> {
+	if !is_face_sturdy(block(region, relative(pos, face)), opposite(face)) {
+		return None;
+	}
+	let old = block(region, pos);
+	let state = if block_name(old) == block_name(default) {
+		if property(old, face_name(face)) == Some("true") {
+			return None;
+		}
+		old
+	} else {
+		with_waterlogged(default, Fluid::of(old) == Fluid::Water)
+	};
+	with_property(state, face_name(face), "true")
+}
+
+pub(super) fn vein_spread_state(region: &Region, origin: Pos, pos: Pos, face: BlockFace, vein: i32, wraps_corner: bool) -> Option<i32> {
+	let old = block(region, pos);
+	let support = block(region, relative(pos, face));
+	if matches!(block_name(support), Some("minecraft:sculk" | "minecraft:sculk_catalyst" | "minecraft:moving_piston"))
+		|| (wraps_corner && is_face_sturdy(block(region, relative(origin, opposite(face))), face))
+		|| !matches!(Fluid::of(old), Fluid::Empty | Fluid::Water)
+		|| matches!(block_name(old), Some("minecraft:fire" | "minecraft:soul_fire"))
+		|| !(can_replace(old, vein) || replaceable(old))
+	{
+		return None;
+	}
+	state_for_face(region, pos, face, vein)
+}
+
 fn air_or_water(state: i32) -> bool {
 	is_air(state) || block_name(state) == Some("minecraft:water")
 }
 
-fn shuffle<T>(values: &mut [T], random: &mut impl RandomSource) {
+pub(super) fn shuffle<T>(values: &mut [T], random: &mut impl RandomSource) {
 	for len in (2..=values.len()).rev() {
 		let index = random.next_int_bounded(len as i32) as usize;
 		values.swap(len - 1, index);

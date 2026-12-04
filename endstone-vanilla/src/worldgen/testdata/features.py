@@ -49,9 +49,34 @@ def intp(v):
     if t == 'minecraft:biased_to_bottom': return f'IntProvider::BiasedToBottom {{ min: {v["min_inclusive"]}, max: {v["max_inclusive"]} }}'
     if t == 'minecraft:trapezoid': return f'IntProvider::Trapezoid {{ min: {v["min"]}, max: {v["max"]}, plateau: {v["plateau"]} }}'
     if t == 'minecraft:clamped': return f'IntProvider::Clamped {{ source: Box::new({intp(v["source"])}), min: {v["min_inclusive"]}, max: {v["max_inclusive"]} }}'
+    if t == 'minecraft:clamped_normal':
+        return (f'IntProvider::ClampedNormal {{ mean: {float(v["mean"])!r}, deviation: {float(v["deviation"])!r}, '
+                f'min: {v["min_inclusive"]}, max: {v["max_inclusive"]} }}')
     if t == 'minecraft:weighted_list':
         return 'IntProvider::WeightedList(vec![' + ', '.join(f'({intp(e["data"])}, {e["weight"]})' for e in v['distribution']) + '])'
     raise Unsupported('int provider ' + t)
+
+def int_bounds(v):
+    if isinstance(v, int):
+        return v, v
+    if v['type'] == 'minecraft:clamped':
+        lo, hi = int_bounds(v['source'])
+        clamp = lambda n: min(v['max_inclusive'], max(v['min_inclusive'], n))
+        return clamp(lo), clamp(hi)
+    if v['type'] == 'minecraft:uniform':
+        return v['min_inclusive'], v['max_inclusive']
+    raise Unsupported('int bounds ' + v['type'])
+
+def floatp(v):
+    if isinstance(v, (int, float)):
+        return f'FloatProvider::Constant({float(v)!r})'
+    t = v['type']
+    if t == 'minecraft:uniform':
+        return f'FloatProvider::Uniform {{ min: {float(v["min_inclusive"])!r}, max: {float(v["max_exclusive"])!r} }}'
+    if t == 'minecraft:clamped_normal':
+        return (f'FloatProvider::ClampedNormal {{ mean: {float(v["mean"])!r}, deviation: {float(v["deviation"])!r}, '
+                f'min: {float(v["min"])!r}, max: {float(v["max"])!r} }}')
+    raise Unsupported('float provider ' + t)
 
 def heightp(v):
     if 'type' not in v:
@@ -332,12 +357,61 @@ def tree(f):
             f'ignore_vines: {boolean(f.get("ignore_vines", False))}, decorators: {decorators(f["decorators"])} }}))')
 
 
+def geode(f):
+    b, layers, crack = f['blocks'], f['layers'], f['crack']
+    thresholds = [float(layers.get(k, default)) for k, default in [('filling', 1.7), ('inner_layer', 2.2), ('middle_layer', 3.2), ('outer_layer', 4.2)]]
+    wall = f.get('outer_wall_distance', {'type': 'minecraft:uniform', 'min_inclusive': 4, 'max_inclusive': 5})
+    points = f.get('distribution_points', {'type': 'minecraft:uniform', 'min_inclusive': 3, 'max_inclusive': 4})
+    offset = f.get('point_offset', {'type': 'minecraft:uniform', 'min_inclusive': 1, 'max_inclusive': 2})
+    return (f'Feature::Geode(Box::new(Geode {{ filling: {plant_provider(b["filling_provider"])}, inner: {plant_provider(b["inner_layer_provider"])}, '
+            f'alternate: {plant_provider(b["alternate_inner_layer_provider"])}, middle: {plant_provider(b["middle_layer_provider"])}, '
+            f'outer: {plant_provider(b["outer_layer_provider"])}, buds: {state_list(b["inner_placements"])}, '
+            f'protected: {block_set(b["cannot_replace"])}, invalid: {block_set(b["invalid_blocks"])}, invalid_threshold: {f["invalid_blocks_threshold"]}, '
+            f'layers: {thresholds}, crack_chance: {float(crack.get("generate_crack_chance", 1.0))!r}, '
+            f'crack_size: {float(crack.get("base_crack_size", 2.0))!r}, crack_point_offset: {crack.get("crack_point_offset", 2)}, '
+            f'bud_chance: {float(f.get("use_potential_placements_chance", 0.35))!r}, alternate_chance: {float(f.get("use_alternate_layer0_chance", 0.0))!r}, '
+            f'buds_require_alternate: {boolean(f.get("placements_require_layer0_alternate", True))}, wall_distance: {intp(wall)}, max_wall_distance: {int_bounds(wall)[1]}, '
+            f'distribution_points: {intp(points)}, point_offset: {intp(offset)}, min_offset: {f.get("min_gen_offset", -16)}, '
+            f'max_offset: {f.get("max_gen_offset", 16)}, noise_multiplier: {float(f.get("noise_multiplier", 0.05))!r} }}))')
+
+
+def speleothem_blocks(f):
+    return (f'SpeleothemBlocks {{ base: {state(f["base_block"])}, pointed: {state(f["pointed_block"])}, '
+            f'replaceable: {block_set(f["replaceable_blocks"])} }}')
+
+
 def feature(f):
     if isinstance(f, str):
         f = load('feature', f)
     t = f['type']
     if t == 'minecraft:tree':
         return tree(f)
+    if t == 'minecraft:geode':
+        return geode(f)
+    if t == 'minecraft:spike':
+        return f'Feature::IceSpike(IceSpike {{ state: {state(f["state"])}, ground: {pred(f["can_place_on"])}, replaceable: {pred(f["can_replace"])} }})'
+    if t == 'minecraft:monster_room':
+        return 'Feature::MonsterRoom'
+    if t == 'minecraft:speleothem':
+        return (f'Feature::Speleothem(Speleothem {{ blocks: {speleothem_blocks(f)}, tall_chance: {float(f.get("chance_of_taller_generation", 0.2))!r}, '
+                f'spread_chance: {float(f.get("chance_of_directional_spread", 0.7))!r}, radius_two_chance: {float(f.get("chance_of_spread_radius2", 0.5))!r}, '
+                f'radius_three_chance: {float(f.get("chance_of_spread_radius3", 0.5))!r} }})')
+    if t == 'minecraft:speleothem_cluster':
+        return (f'Feature::SpeleothemCluster(Box::new(SpeleothemCluster {{ blocks: {speleothem_blocks(f)}, search_range: {f["floor_to_ceiling_search_range"]}, '
+                f'height: {intp(f["height"])}, radius: {intp(f["radius"])}, max_height_difference: {f["max_stalagmite_stalactite_height_diff"]}, '
+                f'height_deviation: {f["height_deviation"]}, base_thickness: {intp(f["speleothem_block_layer_thickness"])}, '
+                f'density: {floatp(f["density"])}, wetness: {floatp(f["wetness"])}, edge_chance: {float(f["chance_of_speleothem_at_max_distance_from_center"])!r}, '
+                f'edge_distance: {f["max_distance_from_edge_affecting_chance_of_speleothem"]}, height_bias_distance: {f["max_distance_from_center_affecting_height_bias"]} }}))')
+    if t == 'minecraft:large_dripstone':
+        lo, hi = int_bounds(f['column_radius'])
+        return (f'Feature::LargeDripstone(Box::new(LargeDripstone {{ replaceable: {block_set(f["replaceable_blocks"])}, '
+                f'search_range: {f.get("floor_to_ceiling_search_range", 30)}, min_radius: {lo}, max_radius: {hi}, '
+                f'height_scale: {floatp(f["height_scale"])}, radius_to_height: {float(f["max_column_radius_to_cave_height_ratio"])!r}, '
+                f'ceiling_bluntness: {floatp(f["stalactite_bluntness"])}, floor_bluntness: {floatp(f["stalagmite_bluntness"])}, '
+                f'wind_speed: {floatp(f["wind_speed"])}, min_wind_radius: {f["min_radius_for_wind"]}, min_wind_bluntness: {float(f["min_bluntness_for_wind"])!r} }}))')
+    if t == 'minecraft:sculk_patch':
+        fields = ', '.join(f'{key}: {f[key]}' for key in ('charge_count', 'amount_per_charge', 'spread_attempts', 'spread_rounds', 'growth_rounds'))
+        return f'Feature::SculkPatch(SculkPatch {{ {fields} }})'
     if t == 'minecraft:fallen_tree':
         return (f'Feature::FallenTree(FallenTree {{ log: {plant_provider(f["trunk_provider"])}, length: {intp(f["log_length"])}, '
                 f'stump_decorators: {decorators(f["stump_decorators"])}, log_decorators: {decorators(f["log_decorators"])} }})')
@@ -461,6 +535,8 @@ with open(OUT, 'w', newline='\n') as w:
 //! `testdata/features.py` writes this file from the 26.3 data pack. Change the script, not this
 //! file.
 
+use super::cave::{Geode, IceSpike};
+use super::dripstone::{FloatProvider, LargeDripstone, Speleothem, SpeleothemBlocks, SpeleothemCluster};
 use super::iceberg::Iceberg;
 use super::lake::Lake;
 use super::multiface::MultifaceGrowth;
@@ -468,6 +544,7 @@ use super::ore::Ore;
 use super::placement::{HeightProvider, IntProvider, Placement, PlacedFeature};
 use super::predicate::{%s};
 use super::provider::{PlantStateProvider, ProviderNoise};
+use super::sculk::SculkPatch;
 use super::simple::{BlockBlob, Disk, Spring, StateProvider, UnderwaterMagma};
 use super::sorter::{BiomeFeatureList, FeatureSteps};
 use super::tree::{Clearance, Decorator, FallenTree, Foliage, FoliageKind, HugeMushroom, MangroveRoots, Tree, Trunk};

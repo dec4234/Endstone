@@ -277,6 +277,39 @@ Status: implemented. Finished-chunk differences remain.
 `monster_room`, `fossil` (with templates, F7), `sculk` features of the deep dark, and the lush
 cave features.
 
+Status: implemented for non-template features. Finished-chunk differences remain.
+
+- The cave features place amethyst geode shells, cracks, and buds, ice spikes, and monster-room
+  walls, floors, chests, and spawners. The speleothem ports cover individual formations and
+  clusters for both dripstone and sulfur, plus the large dripstone columns. The deep-dark sculk
+  patch runs the charge cursors, vein spreading, and sculk growth during decoration.
+- Lush caves use the moss floor and ceiling patches, clay pools and dripleaves, and the azalea
+  root system from F3 and F4. The isolated 26.3 comparison matched the return value, changed
+  block states, and next random draw in 36 cases across 12 configured features, including the
+  moss and clay patches. The workspace test checks those vectors.
+- The generated table implements 168 of 171 top-level placed features and preserves all their
+  indices. `check-data` matches all 61 biome feature lists and 48 heightmap and feature tags.
+- `compare --generator vanilla`, 133 finished Overworld chunks per seed:
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | block states | 99.42% | 99.78% | 99.62% |
+  | different blocks | 76,268 | 29,379 | 50,177 |
+  | fewer different blocks than F4 | 20,137 | 22,832 | 30,269 |
+  | heightmap WORLD_SURFACE | 96.24% | 99.40% | 97.32% |
+  | heightmap MOTION_BLOCKING_NO_LEAVES | 99.48% | 99.95% | 99.68% |
+
+  All three Overworld spawn positions match. The Overworld terrain stages and the 43 finished End
+  chunks per seed still match at 100% on the block and heightmap reference rows.
+- Remaining Overworld differences include missing structure pieces (F7), vegetation, sculk, and
+  dripstone. More than 98% of the differing blocks in each seed are in chunks with a vanilla
+  structure start. The ancient city contributes terrain and sculk of its own. Other differences,
+  including some moss and pointed dripstone placements, remain unisolated. Decoration order can
+  change the ground available to overlapping features.
+- Fossils and ancient-city placement use the structure template work in F7. Monster-room loot
+  and spawner configuration, geode fluid ticks, and sculk vein and speleothem postprocessing
+  depend on F8.
+
 ### F6. Structure placement and starts
 
 1. `StructurePlacement` (`random_spread` with the spread types and the exclusion zone,

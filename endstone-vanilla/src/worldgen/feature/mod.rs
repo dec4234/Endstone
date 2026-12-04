@@ -25,6 +25,8 @@
 //! the chunks are decorated, as in vanilla. `FeatureStage` decorates the 8 neighbors of a chunk in
 //! a fixed order, so the same requests in the same order on one worker give the same chunks.
 
+pub mod cave;
+pub mod dripstone;
 pub mod end;
 pub mod iceberg;
 pub mod lake;
@@ -34,6 +36,7 @@ pub mod overworld;
 pub mod placement;
 pub mod predicate;
 pub mod provider;
+pub mod sculk;
 pub mod simple;
 pub mod sorter;
 pub mod tree;
@@ -846,6 +849,13 @@ pub enum Feature {
 	BlueIce,
 	/// `iceberg`.
 	Iceberg(iceberg::Iceberg),
+	IceSpike(cave::IceSpike),
+	Geode(Box<cave::Geode>),
+	MonsterRoom,
+	Speleothem(dripstone::Speleothem),
+	SpeleothemCluster(Box<dripstone::SpeleothemCluster>),
+	LargeDripstone(Box<dripstone::LargeDripstone>),
+	SculkPatch(sculk::SculkPatch),
 	SimpleBlock(provider::PlantStateProvider),
 	BlockColumn(vegetation::BlockColumn),
 	Bamboo(f32),
@@ -883,6 +893,13 @@ impl Feature {
 			Self::UnderwaterMagma(magma) => magma.place(region, random, origin),
 			Self::BlueIce => simple::place_blue_ice(region, random, origin),
 			Self::Iceberg(iceberg) => iceberg.place(region, random, origin),
+			Self::IceSpike(spike) => spike.place(region, random, origin),
+			Self::Geode(geode) => geode.place(region, random, origin),
+			Self::MonsterRoom => cave::place_monster_room(region, random, origin),
+			Self::Speleothem(speleothem) => speleothem.place(region, random, origin),
+			Self::SpeleothemCluster(cluster) => cluster.place(region, random, origin),
+			Self::LargeDripstone(dripstone) => dripstone.place(region, random, origin),
+			Self::SculkPatch(patch) => patch.place(region, random, origin),
 			Self::SimpleBlock(provider) => vegetation::place_simple_block(provider, region, random, origin),
 			Self::BlockColumn(column) => column.place(region, random, origin),
 			Self::Bamboo(chance) => vegetation::place_bamboo(region, random, origin, *chance),

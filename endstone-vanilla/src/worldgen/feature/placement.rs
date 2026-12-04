@@ -21,6 +21,8 @@ pub enum IntProvider {
 	Trapezoid { min: i32, max: i32, plateau: i32 },
 	/// `ClampedInt`.
 	Clamped { source: Box<IntProvider>, min: i32, max: i32 },
+	/// `ClampedNormalInt`.
+	ClampedNormal { mean: f32, deviation: f32, min: i32, max: i32 },
 	/// `WeightedListInt`: a provider from a weighted list (`(provider, weight)`).
 	WeightedList(Vec<(IntProvider, i32)>),
 }
@@ -61,6 +63,12 @@ impl IntProvider {
 				min,
 				max,
 			} => source.sample(random).clamp(*min, *max),
+			Self::ClampedNormal {
+				mean,
+				deviation,
+				min,
+				max,
+			} => (mean + random.next_gaussian() as f32 * deviation).clamp(*min as f32, *max as f32) as i32,
 			Self::WeightedList(entries) => weighted(entries, random).map_or(0, |provider| provider.sample(random)),
 		}
 	}
