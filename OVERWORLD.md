@@ -263,6 +263,45 @@ finished chunks are both 100% on `biomes`.
 
 Done when: `biomes` is 100% for the three seeds in all the overworld areas.
 
+Status: done.
+
+- `worldgen::climate` ports `Climate`: `Parameter`, `ParameterPoint` (with `fitness`), the
+  quantization in `float` (`TargetPoint`), `RTree`, and `ParameterList`. The tree is built as
+  vanilla builds it: the stable sorts of the child list for each parameter, the bucket cost, and
+  the sort of the buckets by the absolute middle. The search keeps the result of the last search
+  (`lastResult`), because it decides the result at a tie. Ties occur: for example, `lush_caves`
+  and `dripstone_caves` overlap. Vanilla keeps one last result for each thread, so the server
+  itself can give different biomes at these cells. `OverworldBiomeSource` keeps one last result,
+  as one vanilla worker thread does.
+- `worldgen::overworld_biomes` ports `OverworldBiomeBuilder` (7594 entries, 56 biomes). 26.3
+  has these changes from 1.21: `dappled_forest` is the middle biome variant of the second
+  temperature at the lowest humidity, `sulfur_caves` is an underground biome (continentalness
+  coast to inland, erosion 5 to 6, weirdness -1.1 to -0.85), and in `addLowSlice` the coast at
+  erosion 5 takes the shattered coast biome (it was the beach). The Java dump of the list found
+  the last change.
+- `OverworldBiomeSource` makes the chunk biomes as `ChunkGenerator.doCreateBiomes` does in 26.3:
+  it samples the six climate functions with the volume path (a `DensityVolume` of 4 x 96 x 4
+  quarts with a step of 4 blocks) in one caching context, and searches each cell in the order of
+  `LevelChunkSection.fillBiomesFromNoise` (each section from the bottom, then X, Y, Z). It also
+  has the point path (`sample`, `biome_at`) for O8 (the spawn search).
+- `OverworldGenerator` (in `worldgen::overworld`) has the vanilla biomes on the flat layers of
+  `flat_vanilla_generator`. `compare --generator vanilla` uses it for the overworld.
+  `vanilla_generator` does not use it yet (O8).
+- `Vectors.java` prints `biomeparams` (the size and an FNV-1a hash of the list) and `climate`
+  (the results of 3000 searches in sequence, one third of them in the overlap of `lush_caves`
+  and `dripstone_caves`). The Rust list has the same hash, and all 3000 results are the same.
+  Some of these results are not the first entry with the lowest fitness, so a brute force search
+  would not be correct.
+- `testdata/biomes_26.3_12345.txt` has the biomes stage of the center chunk of each overworld
+  area for the seed 12345. The unit test checks these 13 chunks (20 biomes, also
+  `sulfur_caves`, `deep_dark`, `lush_caves`, and `dripstone_caves`).
+- `compare --generator vanilla`: `biomes` (finished chunks), `stage reference check: biomes`, and
+  `biomes stage: biomes` are 100% (204,288 of 204,288 cells) for each of the three seeds, in all
+  133 overworld chunks.
+- The `large_biomes` and `amplified` presets use the same list with the router of their preset
+  (`OverworldBiomeSource::new` with their `OverworldNoise`). They are not checked against
+  vanilla. `getDebugString*` is not ported.
+
 ### O4. Base terrain (the noise fill)
 
 1. Port `NoiseChunk`: the 4 x 8 x 4 cells, the corner densities, and the trilinear

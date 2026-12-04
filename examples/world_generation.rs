@@ -97,11 +97,13 @@ impl Plugin for WorldGeneration {
 			let name = cmd.args.string("dimension").expect("the parse checked the argument");
 			go_to_dimension(ctx, cmd.player()?, name)
 		})));
-		ctx.commands.register(literal("goto").then(argument("x", ArgumentType::integer()).then(argument("z", ArgumentType::integer()).executes(|ctx, cmd| {
-			let x = cmd.args.integer("x").expect("the parse checked the argument");
-			let z = cmd.args.integer("z").expect("the parse checked the argument");
-			go_to_column(ctx, cmd.player()?, x, z)
-		}))));
+		ctx.commands.register(
+			literal("goto").then(argument("x", ArgumentType::integer()).then(argument("z", ArgumentType::integer()).executes(|ctx, cmd| {
+				let x = cmd.args.integer("x").expect("the parse checked the argument");
+				let z = cmd.args.integer("z").expect("the parse checked the argument");
+				go_to_column(ctx, cmd.player()?, x, z)
+			}))),
+		);
 		ctx.commands.register(literal("worldgen").executes(|ctx, cmd| show_info(ctx, cmd.player()?)));
 	}
 }

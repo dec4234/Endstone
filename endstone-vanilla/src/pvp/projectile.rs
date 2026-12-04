@@ -1,6 +1,6 @@
 use super::gear::enchantment;
-use endstone::entity::damage::{DamageSource, DamageType};
 use endstone::entity::ai::Random;
+use endstone::entity::damage::{DamageSource, DamageType};
 use endstone::entity::meta::MetadataValue;
 use endstone::entity::physics::{Aabb, Physics};
 use endstone::event::{ItemUse, PlayerReleaseItem, ServerTick};
@@ -170,12 +170,15 @@ fn release(ctx: &mut GameContext, e: &mut PlayerReleaseItem) {
 			}
 			let Some((ammo_slot, arrow)) = ammo(ctx, e.player) else { return };
 			let level = enchantment(item, 26);
-			let damage = 2.0 + if level > 0 {
-				0.5 * (level + 1) as f32
-			} else {
-				0.0
+			let damage = 2.0
+				+ if level > 0 {
+					0.5 * (level + 1) as f32
+				} else {
+					0.0
+				};
+			let Some(id) = launch_entity(ctx, e.player, Kind::Arrow, arrow, 3.0 * power, damage, 0.0) else {
+				return;
 			};
-			let Some(id) = launch_entity(ctx, e.player, Kind::Arrow, arrow, 3.0 * power, damage, 0.0) else { return };
 			// Vanilla: an arrow at full power is critical.
 			if power >= 1.0 {
 				set_critical(ctx, id);
@@ -187,10 +190,9 @@ fn release(ctx: &mut GameContext, e: &mut PlayerReleaseItem) {
 		"minecraft:crossbow" if e.ticks_used >= (25 - 5 * enchantment(item, 30)).max(1) as u64 => {
 			load_crossbow(ctx, e.player, e.hand, item);
 		}
-		"minecraft:trident" if e.ticks_used >= 10
-			&& launch(ctx, e.player, Kind::Trident, item.copy_with_count(1), 2.5, 8.0, 0.0) => {
-				consume(ctx, e.player, slot);
-			}
+		"minecraft:trident" if e.ticks_used >= 10 && launch(ctx, e.player, Kind::Trident, item.copy_with_count(1), 2.5, 8.0, 0.0) => {
+			consume(ctx, e.player, slot);
+		}
 		_ => {}
 	}
 }

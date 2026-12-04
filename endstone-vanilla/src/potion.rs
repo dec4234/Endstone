@@ -19,9 +19,9 @@ use endstone::player::gamemode::GameMode;
 use endstone::sandstone::protocol::game::effects::particle::Particle;
 use endstone::sandstone::protocol::game::player::inventory::components::{PotionContentsComponent, StructuredComponent};
 use endstone::sandstone::protocol::packets::{Packet, WorldEventPacket};
+use endstone::sandstone::protocol::serialization::serializer_types::PrefixedOptional;
 use endstone::sandstone::protocol_types::datatypes::game_types::{Position, WorldEventType};
 use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
-use endstone::sandstone::protocol::serialization::serializer_types::PrefixedOptional;
 use endstone::{Entity, EntityId, EntityRef, EntityType, GameContext, InstanceId, ItemStack, Vec3};
 use std::collections::HashMap;
 
@@ -241,7 +241,11 @@ fn give_scaled(ctx: &mut GameContext, target: EntityRef, effect: Effect, scale: 
 
 fn world_event(ctx: &GameContext, instance: InstanceId, at: Vec3, event: WorldEventType, data: i32) {
 	let packet = Packet::WorldEvent(WorldEventPacket::new(event, Position::new(at.x.floor() as i64, at.y.floor() as i64, at.z.floor() as i64), data, false));
-	for p in ctx.players.in_instance(instance).filter(|p| (p.position.x - at.x).powi(2) + (p.position.z - at.z).powi(2) <= 64.0_f64.powi(2)) {
+	for p in ctx
+		.players
+		.in_instance(instance)
+		.filter(|p| (p.position.x - at.x).powi(2) + (p.position.z - at.z).powi(2) <= 64.0_f64.powi(2))
+	{
 		p.connection.send(packet.clone());
 	}
 }
@@ -387,7 +391,9 @@ fn tick_cloud(ctx: &mut GameContext, id: EntityId) -> bool {
 	if !(tick - 10).is_multiple_of(5) {
 		return true;
 	}
-	let Some(cloud) = ctx.entities.get(id).and_then(|e| e.get::<EffectCloud>()).cloned() else { return false };
+	let Some(cloud) = ctx.entities.get(id).and_then(|e| e.get::<EffectCloud>()).cloned() else {
+		return false;
+	};
 	let targets: Vec<EntityRef> = living_targets(ctx, instance)
 		.into_iter()
 		.filter(|(target, pos)| {

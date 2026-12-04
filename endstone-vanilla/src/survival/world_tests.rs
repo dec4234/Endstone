@@ -38,7 +38,9 @@ fn viewers_see_effect_particles_and_flags() {
 	effects::add_effect(&mut w.ctx, w.player, Effect::new(EffectType::INVISIBILITY, 100, 0).ambient(true));
 	effects::add_effect(&mut w.ctx, w.player, Effect::new(EffectType::GLOWING, 100, 0).with_particles(false));
 	let m = w.ctx.players.get(w.player).unwrap().metadata();
-	let Some(MetadataValue::Particles(particles)) = m.get(index::EFFECT_PARTICLES) else { panic!("no effect particles") };
+	let Some(MetadataValue::Particles(particles)) = m.get(index::EFFECT_PARTICLES) else {
+		panic!("no effect particles")
+	};
 	assert_eq!(particles.slice().len(), 2, "glowing has no particles");
 	assert_eq!(m.get(index::EFFECT_AMBIENT), Some(&MetadataValue::Boolean(false)));
 	assert!(m.has_flag(EntityFlag::INVISIBLE) && m.has_flag(EntityFlag::GLOWING));
@@ -73,14 +75,22 @@ fn speed_and_slowness_send_movement_modifiers() {
 
 	effects::remove_effect(&mut w.ctx, w.player, EffectType::SPEED);
 	w.ticks(1);
-	assert!(w.client.packets().iter().any(|p| matches!(p, Packet::UpdateAttributes(u) if u.modifiers.slice().iter().any(|a| a.id.0 == attribute::MOVEMENT_SPEED && a.modifiers.slice().is_empty()))));
+	assert!(
+		w.client
+			.packets()
+			.iter()
+			.any(|p| matches!(p, Packet::UpdateAttributes(u) if u.modifiers.slice().iter().any(|a| a.id.0 == attribute::MOVEMENT_SPEED && a.modifiers.slice().is_empty())))
+	);
 }
 
 #[test]
 fn mobs_walk_faster_and_levitate() {
 	let mut w = World::new(SurvivalPlugin::default());
 	let zombie = EntityType::from_name("zombie").unwrap();
-	let id = w.ctx.spawn_entity(w.instance, Entity::new(zombie, Vec3::new(4.5, FLOOR, 4.5)).with_ai(AiBehavior::new(zombie))).unwrap();
+	let id = w
+		.ctx
+		.spawn_entity(w.instance, Entity::new(zombie, Vec3::new(4.5, FLOOR, 4.5)).with_ai(AiBehavior::new(zombie)))
+		.unwrap();
 	let base = w.ctx.entities.get_mut(id).unwrap().ai_mut().unwrap().mob.movement_speed;
 	effects::add_effect(&mut w.ctx, id, Effect::new(EffectType::SPEED, 100, 0));
 	let fast = w.ctx.entities.get_mut(id).unwrap().ai_mut().unwrap().mob.movement_speed;
@@ -187,7 +197,9 @@ fn frost_walker_freezes_still_water_and_it_melts() {
 		}
 	}
 	w.set_block(BlockPos::new(3, -61, 3), "stone");
-	w.player_mut().inventory_mut().set(endstone::inventory::slot::FEET, enchanted("diamond_boots", crate::enchantment::FROST_WALKER, 1));
+	w.player_mut()
+		.inventory_mut()
+		.set(endstone::inventory::slot::FEET, enchanted("diamond_boots", crate::enchantment::FROST_WALKER, 1));
 	let packet = Packet::SetPlayerPosition(SetPlayerPositionPacket::new(0.5, FLOOR, 0.6, PlayerPositionFlags::new(true, false)));
 	testing::receive(&mut w.ctx, w.player, packet);
 	w.ticks(1);
@@ -255,7 +267,12 @@ fn a_bed_sets_the_respawn_point() {
 	w.ctx.respawn(w.player);
 	w.ticks(1);
 	assert!(respawn::respawn_point(&w.ctx, w.player).is_none());
-	assert!(w.client.packets().iter().any(|p| matches!(p, Packet::GameEvent(e) if e.event == GameEventType::NoRespawnBlockAvailable)));
+	assert!(
+		w.client
+			.packets()
+			.iter()
+			.any(|p| matches!(p, Packet::GameEvent(e) if e.event == GameEventType::NoRespawnBlockAvailable))
+	);
 }
 
 #[test]

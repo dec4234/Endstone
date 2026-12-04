@@ -247,9 +247,9 @@ fn use_anchor(ctx: &mut GameContext, e: &mut PlayerInteractBlock) {
 fn can_stand(world: &Instance, feet: BlockPos) -> bool {
 	let solid = |pos: BlockPos| world.get_block(pos).and_then(collision_shape).is_some_and(|s| !s.is_empty());
 	let free = |pos: BlockPos| {
-		world.get_block(pos).is_some_and(|state| {
-			collision_shape(state).is_none_or(|s| s.is_empty()) && !crate::survival::environment::is_water(state) && block_name(state) != Some("minecraft:lava")
-		})
+		world
+			.get_block(pos)
+			.is_some_and(|state| collision_shape(state).is_none_or(|s| s.is_empty()) && !crate::survival::environment::is_water(state) && block_name(state) != Some("minecraft:lava"))
 	};
 	solid(feet.offset(0, -1, 0)) && free(feet) && free(feet.offset(0, 1, 0))
 }

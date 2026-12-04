@@ -20,15 +20,15 @@
 
 use crate::effects::{self, Effect, EffectType};
 use crate::survival::hunger;
-use endstone::event::ItemUse;
-use endstone::player::gamemode::GameMode;
-use endstone::sandstone::protocol::game::player::inventory::components::StructuredComponent;
-use endstone::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use endstone::entity::Aabb;
 use endstone::entity::ai::Random;
+use endstone::event::ItemUse;
 use endstone::instance::block::block_name;
+use endstone::player::gamemode::GameMode;
+use endstone::sandstone::protocol::game::player::inventory::components::StructuredComponent;
 use endstone::sandstone::protocol::game::world::block_physics::collision_shape;
 use endstone::sandstone::protocol::packets::packet_parts::effects::ConsumeEffect;
+use endstone::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use endstone::sandstone::protocol::packets::{EntityEventPacket, Packet, SetCooldownPacket};
 use endstone::sandstone::protocol_types::datatypes::internal_types::Identifier;
 use endstone::sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -297,11 +297,10 @@ fn safe_place(world: &endstone::Instance, x: f64, y: f64, z: f64) -> Option<Vec3
 					return None;
 				}
 				let offset = Vec3::new(cx as f64, cy as f64, cz as f64);
-				let blocked = collision_shape(state).unwrap_or(&[]).iter().any(|&[x0, y0, z0, x1, y1, z1]| {
-					Aabb::new(Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1))
-						.offset(offset)
-						.intersects(&body)
-				});
+				let blocked = collision_shape(state)
+					.unwrap_or(&[])
+					.iter()
+					.any(|&[x0, y0, z0, x1, y1, z1]| Aabb::new(Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1)).offset(offset).intersects(&body));
 				if blocked {
 					return None;
 				}

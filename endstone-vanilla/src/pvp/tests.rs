@@ -148,7 +148,11 @@ fn a_thrown_lingering_potion_makes_an_effect_cloud() {
 	for _ in 0..40 {
 		testing::tick(&mut ctx);
 	}
-	let cloud = ctx.entities.in_instance(instance).find(|(_, e)| e.entity_type().name() == "minecraft:area_effect_cloud").map(|(id, _)| id);
+	let cloud = ctx
+		.entities
+		.in_instance(instance)
+		.find(|(_, e)| e.entity_type().name() == "minecraft:area_effect_cloud")
+		.map(|(id, _)| id);
 	assert!(cloud.is_some(), "a cloud");
 	// The cloud is under the attacker: the attacker gets a quarter of the poison (900 / 4).
 	let poison = effects::effect(&ctx, attacker, EffectType::POISON).expect("poison from the cloud");
@@ -194,6 +198,12 @@ fn combat_checks_cancel_far_and_fast_attacks() {
 	ctx.players.get_mut(victim).unwrap().position = Vec3::new(0.5, -60.0, 0.5);
 	attack(&mut ctx);
 	attack(&mut ctx);
-	assert!(matches!(failed.lock().unwrap().last(), Some(checks::CombatCheck::AttackRate { per_second: 4, max: 3 })));
+	assert!(matches!(
+		failed.lock().unwrap().last(),
+		Some(checks::CombatCheck::AttackRate {
+			per_second: 4,
+			max: 3
+		})
+	));
 	assert_eq!(checks::attacks_per_second(&ctx, attacker), 4);
 }

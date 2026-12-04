@@ -438,3 +438,70 @@ fn cubic_spline_matches_vanilla() {
 	}
 	assert_eq!(bits(got), want);
 }
+
+#[test]
+fn overworld_biome_parameters_match_vanilla() {
+	use super::overworld_biomes::{overworld_parameters, parameter_text};
+	let vectors = lines("biomeparams:");
+	assert_eq!(vectors.len(), 1, "expected one biomeparams vector");
+	let line = vectors[0];
+	let (count, hash) = line.split_once(' ').unwrap();
+	let list = overworld_parameters();
+	assert_eq!(list.len(), count.parse::<usize>().unwrap());
+	// FNV-1a over the lines `<biome> <parameters>\n`.
+	let mut h = 0xcbf2_9ce4_8422_2325u64;
+	for (point, biome) in &list {
+		for b in format!("{biome} {}\n", parameter_text(point)).bytes() {
+			h ^= b as u64;
+			h = h.wrapping_mul(0x100_0000_01b3);
+		}
+	}
+	assert_eq!(h as i64, hash.parse::<i64>().unwrap());
+}
+
+/// The tree search, with the result of the last search kept between the searches.
+#[test]
+fn climate_search_matches_vanilla() {
+	use super::climate::TargetPoint;
+	use super::overworld_biomes::overworld_parameter_list;
+	let list = overworld_parameter_list();
+	let mut want = Vec::new();
+	for line in lines("climate") {
+		let (_, names) = line.split_once(": ").unwrap();
+		want.extend(names.split(' ').map(|n| format!("minecraft:{n}")));
+	}
+	assert_eq!(want.len(), 3000);
+	let mut r = LegacyRandom::new(42);
+	let mut last = None;
+	let mut ties = 0;
+	for (i, want) in want.iter().enumerate() {
+		let [t, h, c, e, d, w] = if i % 3 == 2 {
+			let t = r.next_float() * 2.0 - 1.0;
+			let h = 0.7 + r.next_float() * 0.3;
+			let c = 0.8 + r.next_float() * 0.2;
+			let e = r.next_float() * 2.0 - 1.0;
+			let d = 0.2 + r.next_float() * 0.7;
+			let w = r.next_float() * 2.0 - 1.0;
+			[t, h, c, e, d, w]
+		} else {
+			let mut v = [0.0f32; 6];
+			for (k, value) in v.iter_mut().enumerate() {
+				*value = if k == 4 {
+					r.next_float() * 1.6 - 0.3
+				} else {
+					r.next_float() * 2.6 - 1.3
+				};
+			}
+			v
+		};
+		let target = TargetPoint::new(t, h, c, e, d, w);
+		let got = *list.find_value(&target, &mut last);
+		assert_eq!(got, want, "target {i}: {target:?}");
+		if got != *list.find_value_brute_force(&target) {
+			ties += 1;
+		}
+	}
+	// Some results are not the first point with the lowest fitness, so the tree order and the
+	// last result are necessary.
+	assert!(ties > 0);
+}

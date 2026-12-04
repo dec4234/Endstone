@@ -19,7 +19,10 @@ import net.minecraft.util.CubicSpline;
 import net.minecraft.util.Interval;
 import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.OverworldBiomeBuilder;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.densityfunction.DensityBuffer;
 import net.minecraft.world.level.levelgen.densityfunction.DensityFunction;
@@ -203,6 +206,63 @@ public class Vectors {
         OUT.println(s);
     }
 
+    /**
+     * The overworld biome parameter list (`OverworldBiomeBuilder.addBiomes`) as its size and the
+     * FNV-1a hash of its lines (`<biome> <min> <max> of each parameter <offset>`), and the result
+     * of `Climate.ParameterList.findValue` for a sequence of targets. One third of the targets are
+     * in both `lush_caves` and `dripstone_caves`, so the result of the last search decides them.
+     */
+    static void climateVectors() {
+        List<com.mojang.datafixers.util.Pair<Climate.ParameterPoint, ResourceKey<Biome>>> list = new ArrayList<>();
+        try {
+            java.lang.reflect.Method add = OverworldBiomeBuilder.class.getDeclaredMethod("addBiomes", java.util.function.Consumer.class);
+            add.setAccessible(true);
+            java.util.function.Consumer<com.mojang.datafixers.util.Pair<Climate.ParameterPoint, ResourceKey<Biome>>> consumer = list::add;
+            add.invoke(new OverworldBiomeBuilder(), consumer);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+        long hash = 0xcbf29ce484222325L;
+        for (var entry : list) {
+            Climate.ParameterPoint p = entry.getFirst();
+            StringBuilder line = new StringBuilder(entry.getSecond().identifier().toString());
+            for (Climate.Parameter r : new Climate.Parameter[]{p.temperature(), p.humidity(), p.continentalness(), p.erosion(), p.depth(), p.weirdness()})
+                line.append(' ').append(r.min()).append(' ').append(r.max());
+            line.append(' ').append(p.offset()).append('\n');
+            for (byte b : line.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+                hash ^= b & 0xFF;
+                hash *= 0x100000001b3L;
+            }
+        }
+        OUT.println("biomeparams: " + list.size() + " " + hash);
+        Climate.ParameterList<ResourceKey<Biome>> parameters = new Climate.ParameterList<>(list);
+        RandomSource r = new LegacyRandomSource(42L);
+        StringBuilder s = new StringBuilder();
+        for (int i = 0; i < 3000; i++) {
+            float t, h, c, e, d, w;
+            if (i % 3 == 2) {
+                t = r.nextFloat() * 2.0F - 1.0F;
+                h = 0.7F + r.nextFloat() * 0.3F;
+                c = 0.8F + r.nextFloat() * 0.2F;
+                e = r.nextFloat() * 2.0F - 1.0F;
+                d = 0.2F + r.nextFloat() * 0.7F;
+                w = r.nextFloat() * 2.0F - 1.0F;
+            } else {
+                t = r.nextFloat() * 2.6F - 1.3F;
+                h = r.nextFloat() * 2.6F - 1.3F;
+                c = r.nextFloat() * 2.6F - 1.3F;
+                e = r.nextFloat() * 2.6F - 1.3F;
+                d = r.nextFloat() * 1.6F - 0.3F;
+                w = r.nextFloat() * 2.6F - 1.3F;
+            }
+            s.append(' ').append(parameters.findValue(Climate.target(t, h, c, e, d, w)).identifier().getPath());
+            if (i % 100 == 99) {
+                OUT.println("climate " + (i - 99) + ":" + s);
+                s.setLength(0);
+            }
+        }
+    }
+
     public static void main(String[] a) {
         long[] seeds = {0L, 1L, -1L, 12345L, -4172144997902289642L, Long.MIN_VALUE, Long.MAX_VALUE};
         for (long seed : seeds) {
@@ -247,6 +307,7 @@ public class Vectors {
         RandomSupport.Seed128bit h = RandomSupport.seedFromHashOf("minecraft:offset");
         OUT.println("hashof: " + h.seedLo() + " " + h.seedHi());
         noiseVectors();
+        climateVectors();
         System.exit(0);
     }
 }

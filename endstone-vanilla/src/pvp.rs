@@ -324,6 +324,6 @@ fn totem(ctx: &mut GameContext, e: &mut EntityDeath) {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod duel_tests;
+#[cfg(test)]
+mod tests;

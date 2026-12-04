@@ -10,6 +10,7 @@ use super::*;
 use crate::survival::SurvivalPlugin;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
+use endstone::sandstone::protocol::game::entity::EntityMetadataValue;
 use endstone::sandstone::protocol::game::world::block_states::STONE;
 use endstone::sandstone::protocol::packets::packet_parts::block::BlockFace;
 use endstone::sandstone::protocol::packets::packet_parts::player::{PlayerActionStatus, UseItemHand};
@@ -17,7 +18,6 @@ use endstone::sandstone::protocol::packets::packet_parts::{PlayerCommandAction, 
 use endstone::sandstone::protocol::packets::{AttackPacket, PlayerActionPacket, PlayerCommandPacket, SetPlayerPositionPacket, UseItemPacket};
 use endstone::sandstone::protocol_types::datatypes::game_types::Position;
 use endstone::testing::{self, TestClient};
-use endstone::sandstone::protocol::game::entity::EntityMetadataValue;
 use endstone::{ChunkPos, EntityType, Instance, ItemStack};
 
 const FLOOR: f64 = -60.0;

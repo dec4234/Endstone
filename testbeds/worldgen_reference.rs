@@ -16,7 +16,8 @@
 //! #    router probes with the Rust overworld router. The reports go to
 //! #    target/worldgen-reference/26.3/reports/.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator flat
-//! # 4. Compare the vanilla generators of Endstone (the End terrain, flat for the others).
+//! # 4. Compare the vanilla generators of Endstone (the End terrain, the overworld biomes on flat
+//! #    layers, and flat for the nether).
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
 //! # Only the stage references (StageDump.java, no server and no EULA), for worlds that exist.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- stages
@@ -35,6 +36,7 @@ use endstone::instance::dimension::DimensionKey;
 use endstone::instance::generator::{ChunkGenerator, VoidGenerator};
 use endstone_vanilla::storage::LevelStorage;
 use endstone_vanilla::storage::level_dat::read_world_seed;
+use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::reference::{
 	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, SeedReport, Stage,
 	StageReference, check_density_function_data, check_noise_data, check_noise_settings_data, compare_probes, dimension_type, parse_probes,
@@ -490,6 +492,9 @@ fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionTyp
 	match name {
 		"flat" => Ok(Box::new(flat_vanilla_generator(dimension))),
 		"void" => Ok(Box::new(VoidGenerator)),
+		// `vanilla_generator` does not use the overworld generator yet (milestone O8), so
+		// `compare` takes it here.
+		"vanilla" if dimension.name == endstone::instance::dimension::DimensionType::OVERWORLD.name => Ok(Box::new(OverworldGenerator::new(seed, *dimension))),
 		"vanilla" => Ok(vanilla_generator(dimension, seed)),
 		other => bail!("unknown generator `{other}`: use flat, void, or vanilla"),
 	}
