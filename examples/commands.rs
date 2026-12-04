@@ -10,9 +10,9 @@ use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::event::{PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use endstone::{ClickEvent, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
+use endstone_examples::ExampleTools;
 
 /// The colors that `/color` accepts. The server sends them to the client as suggestions.
 const COLORS: [(&str, TextColor); 4] = [("red", TextColor::Red), ("green", TextColor::Green), ("blue", TextColor::Blue), ("gold", TextColor::Gold)];
@@ -94,5 +94,5 @@ impl Plugin for Commands {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Commands).plugin(DebugScoreboardPlugin).build().run().await
+	Server::builder(config).plugin(Commands).plugin(ExampleTools).build().run().await
 }

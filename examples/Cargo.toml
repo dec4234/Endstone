@@ -6,10 +6,13 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-[dev-dependencies]
+[dependencies]
 endstone.workspace = true
-endstone-vanilla.workspace = true
 endstone-admin.workspace = true
+
+[dev-dependencies]
+endstone = { workspace = true, features = ["testing"] }
+endstone-vanilla.workspace = true
 endstone-online.workspace = true
 endstone-skins.workspace = true
 tokio.workspace = true

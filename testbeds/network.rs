@@ -19,10 +19,10 @@ use endstone::command::{ArgumentType, argument, literal};
 use endstone::event::{CookieReceived, PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use endstone::{GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
+use endstone_examples::ExampleTools;
 use std::time::Duration;
 
 const COOKIE: &str = "endstone:test";
@@ -107,5 +107,5 @@ async fn main() -> anyhow::Result<()> {
 	config.accepts_transfers = !args.iter().any(|a| a == "--no-transfers");
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	log::info!("Forwarding: {:?}. Accepts transfers: {}.", config.proxy.forwarding, config.accepts_transfers);
-	Server::builder(config).plugin(Network).plugin(DebugScoreboardPlugin).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(Network).plugin(ExampleTools).plugin(LoggingPlugin).build().run().await
 }

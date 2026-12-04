@@ -176,6 +176,27 @@ impl Arguments {
 		}
 	}
 
+	pub fn coordinates(&self, name: &str) -> Option<&sandstone::game::command::Coordinates> {
+		match self.get(name)? {
+			ArgumentValue::Coordinates(v) => Some(v),
+			_ => None,
+		}
+	}
+
+	pub fn entity(&self, name: &str) -> Option<&sandstone::game::command::EntitySelector> {
+		match self.get(name)? {
+			ArgumentValue::Entity(v) => Some(v),
+			_ => None,
+		}
+	}
+
+	pub fn rotation(&self, name: &str) -> Option<&str> {
+		match self.get(name)? {
+			ArgumentValue::Rotation(v) => Some(v),
+			_ => None,
+		}
+	}
+
 	pub fn player(&self, name: &str) -> Option<PlayerId> {
 		match self.get(name)? {
 			ArgumentValue::Player(v) => Some(*v),

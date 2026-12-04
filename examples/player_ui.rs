@@ -17,12 +17,12 @@ use endstone::entity::display::{self, BlockDisplay, ItemDisplay, TextDisplay};
 use endstone::event::{PlayerJoin, PlayerPreJoin, ServerTick};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIAMOND_BLOCK, DIRT, GRASS_BLOCK};
 use endstone::ui::{
 	BossBar, BossBarColor, BossBarId, BossBarStyle, Button, Dialog, DisplaySlot, Input, Objective, Particle, ParticleEffect, Sidebar, SidebarLine, Sound, SoundCategory, TabEntry, Team, Title,
 };
 use endstone::{EntityId, GameContext, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone_examples::ExampleTools;
 
 /// The length of one round, in ticks.
 const ROUND_TICKS: u64 = 200;
@@ -193,5 +193,5 @@ fn update(ctx: &mut GameContext, tick: u64) {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(PlayerUi).plugin(DebugScoreboardPlugin).build().run().await
+	Server::builder(config).plugin(PlayerUi).plugin(ExampleTools).build().run().await
 }

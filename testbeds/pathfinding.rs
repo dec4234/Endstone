@@ -23,10 +23,10 @@ use endstone::instance::block::with_property;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, GRASS_BLOCK, LAVA, OAK_DOOR, OAK_PLANKS, OAK_SLAB, STONE, STONE_BRICKS};
 use endstone::{BlockPos, Entity, EntityId, EntityType, GameContext, Instance, InstanceId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone_examples::ExampleTools;
 
 /// The top of the ground: the first block above the grass.
 const TOP: i32 = -60;
@@ -288,5 +288,5 @@ impl Plugin for Pathfinding {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(DebugScoreboardPlugin).plugin(Pathfinding).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(ExampleTools).plugin(Pathfinding).plugin(LoggingPlugin).build().run().await
 }

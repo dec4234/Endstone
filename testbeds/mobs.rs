@@ -34,10 +34,10 @@ use endstone::instance::block::with_property;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_DOOR, STONE_BRICKS, WATER};
 use endstone::{BlockPos, EntityId, GameContext, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone_examples::ExampleTools;
 use endstone_vanilla::lightning::{LightningOptions, strike};
 use endstone_vanilla::mobs::spawning::count;
 use endstone_vanilla::mobs::{MobCategory, MobKind, MobRules, MobState, charge_creeper, create_baby, spawn};
@@ -276,7 +276,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(DeathPlugin::new())
 		.plugin(MobsPlugin::new())
 		.plugin(BlocksPlugin)
-		.plugin(DebugScoreboardPlugin)
+		.plugin(ExampleTools)
 		.plugin(LoggingPlugin)
 		.build()
 		.run()

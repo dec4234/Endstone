@@ -13,9 +13,9 @@ use endstone::event::PlayerPreJoin;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use endstone::{Entity, EntityBehavior, EntityId, EntityProfile, EntityType, GameContext, Hand, Instance, InstanceId, Plugin, Server, ServerConfig, Vec3};
+use endstone_examples::ExampleTools;
 
 const GRID_SIDE: usize = 32;
 const BOTS_PER_GRID: usize = GRID_SIDE * GRID_SIDE;
@@ -148,5 +148,5 @@ impl Plugin for PlayerBots {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(PlayerBots).plugin(DebugScoreboardPlugin).build().run().await
+	Server::builder(config).plugin(PlayerBots).plugin(ExampleTools).build().run().await
 }

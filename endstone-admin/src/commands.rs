@@ -2,7 +2,7 @@
 
 use crate::Shared;
 use crate::lists::{Ban, BanEntry, FOREVER, IpBanEntry, List, OpEntry, WhitelistEntry, format_date, now, parse_duration};
-use endstone::command::{ArgumentType, CommandContext, CommandResult, argument, literal};
+use endstone::command::{ArgumentType, CommandContext, CommandNode, CommandResult, argument, literal};
 use endstone::player::gamemode::GameMode;
 use endstone::{CommandSender, GameContext, PlayerId, TextColor, TextComponent};
 use log::info;
@@ -39,21 +39,26 @@ fn done(ctx: &GameContext, cmd: &CommandContext, text: String) {
 }
 
 pub(crate) fn register(ctx: &mut GameContext, lists: &Shared) {
-	register_game_mode(ctx);
-	register_tp(ctx);
+	ctx.commands.register(game_mode_command(true).permission(2));
+	for name in ["tp", "teleport"] {
+		ctx.commands.register(crate::teleport_command(name).permission(2));
+	}
 	register_chat(ctx);
 	register_bans(ctx, lists);
 	register_ops(ctx, lists);
 	register_whitelist(ctx, lists);
 }
 
-fn register_game_mode(ctx: &mut GameContext) {
+/// Build a game mode command for the caller, optionally with an online player target.
+/// Set the root permission before registering it on a server that requires operator access.
+pub fn game_mode_command(allow_target: bool) -> CommandNode {
 	fn set(ctx: &mut GameContext, cmd: &CommandContext, target: PlayerId) -> CommandResult {
 		let mode = match cmd.args.string("gamemode") {
 			Some("creative") => GameMode::Creative,
 			Some("adventure") => GameMode::Adventure,
 			Some("spectator") => GameMode::Spectator,
-			_ => GameMode::Survival,
+			Some("survival") => GameMode::Survival,
+			_ => return Err("Specify a game mode".into()),
 		};
 		let player = ctx.players.get_mut(target).ok_or("The player is not online")?;
 		player.set_game_mode(mode);
@@ -66,69 +71,17 @@ fn register_game_mode(ctx: &mut GameContext) {
 	}
 
 	let modes = ArgumentType::enumeration(["survival", "creative", "adventure", "spectator"]);
-	ctx.commands.register(
-		literal("gamemode").permission(2).then(
-			argument("gamemode", modes)
-				.executes(|ctx, cmd| {
-					let target = cmd.player()?;
-					set(ctx, cmd, target)
-				})
-				.then(argument("target", ArgumentType::Player).executes(|ctx, cmd| {
-					let target = cmd.args.player("target").expect("checked by the parse");
-					set(ctx, cmd, target)
-				})),
-		),
-	);
-}
-
-fn register_tp(ctx: &mut GameContext) {
-	fn name(ctx: &GameContext, player: PlayerId) -> Result<String, endstone::CommandError> {
-		ctx.players.get(player).map(|p| p.name.clone()).ok_or_else(|| "The player is not online".into())
+	let mut mode = argument("gamemode", modes).executes(|ctx, cmd| {
+		let target = cmd.player()?;
+		set(ctx, cmd, target)
+	});
+	if allow_target {
+		mode = mode.then(argument("target", ArgumentType::Player).executes(|ctx, cmd| {
+			let target = cmd.args.player("target").ok_or("Specify an online player")?;
+			set(ctx, cmd, target)
+		}));
 	}
-
-	fn to_position(ctx: &mut GameContext, cmd: &CommandContext, target: PlayerId) -> CommandResult {
-		let position = cmd.args.position("location").expect("checked by the parse");
-		let instance = ctx.players.get(target).ok_or("The player is not online")?.instance();
-		ctx.transfer(target, instance, position);
-		done(ctx, cmd, format!("Teleported {} to {:.2}, {:.2}, {:.2}", name(ctx, target)?, position.x, position.y, position.z));
-		Ok(())
-	}
-
-	fn to_player(ctx: &mut GameContext, cmd: &CommandContext, target: PlayerId, to: PlayerId) -> CommandResult {
-		let destination = ctx.players.get(to).ok_or("The player is not online")?;
-		let (instance, position, yaw, pitch) = (destination.instance(), destination.position, destination.yaw, destination.pitch);
-		ctx.transfer_with_rotation(target, instance, position, yaw, pitch);
-		done(ctx, cmd, format!("Teleported {} to {}", name(ctx, target)?, name(ctx, to)?));
-		Ok(())
-	}
-
-	ctx.commands.register(
-		literal("tp")
-			.permission(2)
-			.then(argument("location", ArgumentType::Position).executes(|ctx, cmd| {
-				let target = cmd.player()?;
-				to_position(ctx, cmd, target)
-			}))
-			.then(
-				argument("destination", ArgumentType::Player)
-					.executes(|ctx, cmd| {
-						let target = cmd.player()?;
-						let to = cmd.args.player("destination").expect("checked by the parse");
-						to_player(ctx, cmd, target, to)
-					})
-					// tp <target> <position> and tp <target> <destination>. Brigadier merges the
-					// nodes, so the first argument is "destination" here too.
-					.then(argument("location", ArgumentType::Position).executes(|ctx, cmd| {
-						let target = cmd.args.player("destination").expect("checked by the parse");
-						to_position(ctx, cmd, target)
-					}))
-					.then(argument("to", ArgumentType::Player).executes(|ctx, cmd| {
-						let target = cmd.args.player("destination").expect("checked by the parse");
-						let to = cmd.args.player("to").expect("checked by the parse");
-						to_player(ctx, cmd, target, to)
-					})),
-			),
-	);
+	literal("gamemode").then(mode)
 }
 
 fn register_chat(ctx: &mut GameContext) {

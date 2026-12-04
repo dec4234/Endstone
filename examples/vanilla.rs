@@ -4,9 +4,9 @@
 //!
 //! Run: `cargo run --example vanilla`. The world folder is `level-name` in `endstone.toml`.
 
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::{Server, ServerConfig};
+use endstone_examples::ExampleTools;
 use endstone_vanilla::{BlocksPlugin, VanillaPlugin};
 
 #[tokio::main]
@@ -21,7 +21,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(vanilla)
 		.plugin(BlocksPlugin)
 		.plugin(LoggingPlugin)
-		.plugin(DebugScoreboardPlugin)
+		.plugin(ExampleTools)
 		.build()
 		.run()
 		.await

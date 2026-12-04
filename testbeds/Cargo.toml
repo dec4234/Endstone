@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 endstone.workspace = true
+endstone-examples = { path = "../examples" }
 endstone-vanilla.workspace = true
 endstone-skins.workspace = true
 sandstone.workspace = true

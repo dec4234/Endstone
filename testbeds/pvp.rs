@@ -14,9 +14,9 @@ use endstone::event::{EntityDamage, PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::sandstone::protocol::game::world::block_states::STONE;
 use endstone::{Entity, EntityType, GameContext, Instance, ItemStack, Plugin, Priority, Server, ServerConfig, Vec3};
+use endstone_examples::ExampleTools;
 use endstone_vanilla::{CombatStyle, PvpPlugin, SurvivalPlugin};
 
 struct Arena;
@@ -84,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
 	};
 	Server::builder(config)
 		.plugin(Arena)
-		.plugin(DebugScoreboardPlugin)
+		.plugin(ExampleTools)
 		.plugin(SurvivalPlugin::new())
 		.plugin(PvpPlugin {
 			style,

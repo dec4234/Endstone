@@ -10,8 +10,7 @@
 //! Run: `cargo run --example world_generation -- [seed]`. The seed is a number or a text, as the
 //! vanilla `level-seed` (the default is `Endstone`). Then in the game:
 //! - `/dimension <overworld|the_nether|the_end>`: go to the spawn point of a dimension.
-//! - `/goto <x> <z>`: go to the surface at a block column of your dimension. In the End, try
-//!   `/goto 1100 0` for the outer islands.
+//! - In the End, try `/tp 1100 100 0` to fly over the outer islands.
 //! - `/worldgen`: show the seed, your biome, and the generator of each dimension.
 
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
@@ -19,9 +18,9 @@ use endstone::event::PlayerPreJoin;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{ChunkGenerator, biome_name};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
-use endstone::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig, Vec3};
+use endstone::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
+use endstone_examples::ExampleTools;
 use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::seed::parse_seed;
 use endstone_vanilla::{has_vanilla_terrain, vanilla_generator};
@@ -29,13 +28,10 @@ use endstone_vanilla::{has_vanilla_terrain, vanilla_generator};
 /// The default seed text, the same as one of the reference worlds of milestone 16.
 const DEFAULT_SEED: &str = "Endstone";
 
-/// A dimension's commands use its generator description and a second copy of the generator
-/// to find the surface for `/goto`.
 struct Dimension {
 	name: &'static str,
 	terrain: &'static str,
 	instance: InstanceId,
-	generator: Box<dyn ChunkGenerator>,
 }
 
 /// The dimensions and the seed, in `ctx.resources`.
@@ -48,10 +44,6 @@ struct Worlds {
 impl Worlds {
 	fn by_name(&self, name: &str) -> Option<&Dimension> {
 		self.dimensions.iter().find(|d| d.name == name)
-	}
-
-	fn by_instance(&self, instance: InstanceId) -> Option<&Dimension> {
-		self.dimensions.iter().find(|d| d.instance == instance)
 	}
 }
 
@@ -69,14 +61,14 @@ impl Plugin for WorldGeneration {
 		let mut dimensions = Vec::new();
 		for (name, dimension) in [("overworld", DimensionType::OVERWORLD), ("the_nether", DimensionType::THE_NETHER), ("the_end", DimensionType::THE_END)] {
 			let is_overworld = dimension.name == DimensionType::OVERWORLD.name;
-			let generator = || -> Box<dyn ChunkGenerator> {
+			let generator: Box<dyn ChunkGenerator> = {
 				if is_overworld {
 					Box::new(OverworldGenerator::new(self.seed, dimension))
 				} else {
 					vanilla_generator(&dimension, self.seed)
 				}
 			};
-			let mut instance = Instance::new(dimension, generator());
+			let mut instance = Instance::new(dimension, generator);
 			instance.flat = !is_overworld && !has_vanilla_terrain(&dimension);
 			let terrain = if is_overworld {
 				"overworld base terrain and biomes (preview)"
@@ -89,7 +81,6 @@ impl Plugin for WorldGeneration {
 				name,
 				terrain,
 				instance: ctx.instances.add(instance),
-				generator: generator(),
 			});
 		}
 		let start = dimensions[0].instance;
@@ -108,13 +99,6 @@ impl Plugin for WorldGeneration {
 			let name = cmd.args.string("dimension").expect("the parse checked the argument");
 			go_to_dimension(ctx, cmd.player()?, name)
 		})));
-		ctx.commands.register(
-			literal("goto").then(argument("x", ArgumentType::integer()).then(argument("z", ArgumentType::integer()).executes(|ctx, cmd| {
-				let x = cmd.args.integer("x").expect("the parse checked the argument");
-				let z = cmd.args.integer("z").expect("the parse checked the argument");
-				go_to_column(ctx, cmd.player()?, x, z)
-			}))),
-		);
 		ctx.commands.register(literal("worldgen").executes(|ctx, cmd| show_info(ctx, cmd.player()?)));
 	}
 }
@@ -124,16 +108,6 @@ fn go_to_dimension(ctx: &mut GameContext, player: PlayerId, name: &str) -> Comma
 	let instance = worlds.by_name(name).ok_or("Unknown dimension")?.instance;
 	let spawn = ctx.instances.get(instance).ok_or("The dimension was removed")?.spawn.position();
 	ctx.transfer(player, instance, spawn);
-	Ok(())
-}
-
-fn go_to_column(ctx: &mut GameContext, player: PlayerId, x: i32, z: i32) -> CommandResult {
-	let instance = ctx.players.get(player).ok_or("You are not online")?.instance();
-	let worlds = ctx.resources.get::<Worlds>().ok_or("The worlds are not ready")?;
-	let dimension = worlds.by_instance(instance).ok_or("You are not in a vanilla dimension")?;
-	// The generator gives the first free block above the ground (or a Y over the void).
-	let y = dimension.generator.surface_y(x, z);
-	ctx.transfer(player, instance, Vec3::new(x as f64 + 0.5, y as f64, z as f64 + 0.5));
 	Ok(())
 }
 
@@ -167,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
 			seed,
 		})
 		.plugin(LoggingPlugin)
-		.plugin(DebugScoreboardPlugin)
+		.plugin(ExampleTools)
 		.build()
 		.run()
 		.await

@@ -27,6 +27,7 @@ pub(crate) fn place_new_player(ctx: &mut GameContext, handle: ConnectionHandle, 
 	let mut player = Player::new(PlayerId::default(), handle.clone(), entity_id, profile, &spawn);
 
 	send_login(ctx, &player, instance)?;
+	player.send_abilities();
 	send_spawn_point(&player, instance)?;
 	let (position, yaw, pitch) = (player.position, player.yaw, player.pitch);
 	player.teleport(position, yaw, pitch);
@@ -141,6 +142,7 @@ fn send_view(config: &ServerConfig, player: &mut Player, instance: &mut Instance
 /// `instance` already. See `send_respawn` for `keep_metadata`.
 fn respawn(config: &ServerConfig, player: &mut Player, instance: &mut Instance, position: Vec3, yaw: f32, pitch: f32, keep_metadata: bool) -> Result<(), SerializingErr> {
 	send_respawn(player, instance, keep_metadata)?;
+	player.send_abilities();
 	// The client makes a new level with no rain.
 	player.client_weather = (false, 0.0, 0.0);
 	if !keep_metadata && let Some(metadata) = player.tracked.metadata.full() {

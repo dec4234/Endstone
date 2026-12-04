@@ -28,9 +28,15 @@ pub enum ArgumentType {
 	Greedy,
 	/// The name of an online player, or `@s` for the sender. The value is a `PlayerId`.
 	Player,
+	/// A vanilla entity name, UUID or selector. The handler resolves it against game state.
+	Entity { single: bool },
+	/// A pair of yaw and pitch angles, each of which may start with `~`.
+	Rotation,
 	/// Three coordinates. `~` is relative to the position of the sender and `^` to the direction
 	/// that the sender looks, for example `~ ~1 ~` or `^ ^ ^5`.
 	Position,
+	/// Three coordinates left unresolved so the handler can choose the command origin.
+	Coordinates,
 	/// One of a fixed list of words. Case is ignored, and the value is the word from the list.
 	Enum(Vec<String>),
 }
@@ -84,7 +90,11 @@ impl ArgumentType {
 			ArgumentType::Quoted => Parser::BrigadierString(VarInt(1)),
 			ArgumentType::Greedy => Parser::BrigadierString(VarInt(2)),
 			ArgumentType::Player => sc::ArgumentType::<SourceType>::parser(&EntityArgument::player()),
-			ArgumentType::Position => Parser::MinecraftVec3,
+			ArgumentType::Entity {
+				single,
+			} => Parser::MinecraftEntity(u8::from(*single)),
+			ArgumentType::Rotation => Parser::MinecraftRotation,
+			ArgumentType::Position | ArgumentType::Coordinates => Parser::MinecraftVec3,
 		}
 	}
 }
@@ -98,8 +108,11 @@ pub enum ArgumentValue {
 	/// From `Word`, `Quoted`, `Greedy` and `Enum`. Quotes and escapes are removed.
 	String(String),
 	Player(PlayerId),
+	Entity(EntitySelector),
+	Rotation(String),
 	/// The absolute position (relative and local coordinates are already resolved).
 	Position(Vec3),
+	Coordinates(Coordinates),
 }
 
 impl ArgumentValue {
@@ -110,6 +123,9 @@ impl ArgumentValue {
 			sc::ArgumentValue::Integer(v) => ArgumentValue::Integer(*v),
 			sc::ArgumentValue::Double(v) => ArgumentValue::Float(*v),
 			sc::ArgumentValue::String(v) => ArgumentValue::String(v.clone()),
+			sc::ArgumentValue::Entity(v) => ArgumentValue::Entity(v.clone()),
+			sc::ArgumentValue::Coordinates(v) => ArgumentValue::Coordinates(v.clone()),
+			sc::ArgumentValue::Raw(v) => ArgumentValue::Rotation(v.clone()),
 			sc::ArgumentValue::Custom(v) => {
 				if let Some(id) = v.get::<PlayerId>() {
 					ArgumentValue::Player(*id)

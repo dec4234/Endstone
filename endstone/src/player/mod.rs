@@ -23,11 +23,11 @@ use crate::text::TextComponent;
 use crate::ui::dialog::OpenDialog;
 use crate::ui::tablist::{INFO_DISPLAY_NAME, INFO_GAME_MODE, INFO_LATENCY, INFO_LISTED, INFO_ORDER};
 use crate::ui::{ParticleEffect, Sidebars, Sound, SoundCategory, Title};
-use sandstone::protocol::packets::packet_parts::GameEventType;
+use sandstone::protocol::packets::packet_parts::{GameEventType, PlayerAbilityFlags};
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
 use sandstone::protocol::packets::{
-	ClearTitlesPacket, CombatDeathPacket, DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, SetActionBarTextPacket, SetHealthPacket, SetHeldItemPacket,
+	ClearTitlesPacket, CombatDeathPacket, DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, PlayerAbilitiesPacket, SetActionBarTextPacket, SetHealthPacket, SetHeldItemPacket,
 	SetTabListHeaderAndFooterPacket, SyncPlayerPositionPacket, SystemChatMessagePacket,
 };
 use sandstone::protocol_types::datatypes::var_types::VarInt;
@@ -110,6 +110,7 @@ pub struct Player {
 	pub(crate) fall_distance: f64,
 	/// The client says that the player flies (creative mode or `allow_flying`).
 	pub(crate) flying: bool,
+	flight_speed_multiplier: f32,
 	/// The hand that uses an item (eats, drinks, draws a bow, blocks with a shield) and the tick
 	/// when the use started. See `GameContext::start_using_item`.
 	pub(crate) using_item: Option<(Hand, u64)>,
@@ -208,7 +209,8 @@ impl Player {
 			pitch: spawn.pitch,
 			on_ground: false,
 			fall_distance: 0.0,
-			flying: false,
+			flying: spawn.game_mode == GameMode::Spectator,
+			flight_speed_multiplier: 1.0,
 			using_item: None,
 			game_mode: spawn.game_mode,
 			previous_game_mode: spawn.previous_game_mode,
@@ -744,8 +746,34 @@ impl Player {
 		}
 		self.previous_game_mode = Some(self.game_mode);
 		self.game_mode = mode;
+		self.flying = mode == GameMode::Spectator || (mode == GameMode::Creative && self.flying);
+		if self.flying {
+			self.fall_distance = 0.0;
+		}
 		self.info_changes |= INFO_GAME_MODE;
 		self.connection.send(Packet::GameEvent(GameEventPacket::new(GameEventType::ChangeGameMode, mode.id() as f32)));
+		self.send_abilities();
+	}
+
+	/// Set the flight speed relative to normal creative flight. A multiplier of 1 restores the
+	/// default. The setting only affects flight in creative and spectator modes.
+	///
+	/// Returns an error if the multiplier is negative or not finite.
+	pub fn set_flight_speed_multiplier(&mut self, multiplier: f32) -> Result<(), &'static str> {
+		if !multiplier.is_finite() || multiplier < 0.0 {
+			return Err("Flight speed multiplier must be finite and nonnegative");
+		}
+		self.flight_speed_multiplier = multiplier;
+		self.send_abilities();
+		Ok(())
+	}
+
+	pub(crate) fn send_abilities(&self) {
+		let creative = self.game_mode == GameMode::Creative;
+		let spectator = self.game_mode == GameMode::Spectator;
+		let can_fly = creative || spectator;
+		let flags = PlayerAbilityFlags::new(can_fly, spectator || (creative && self.flying), can_fly, creative);
+		self.connection.send(PlayerAbilitiesPacket::new(flags, 0.05 * self.flight_speed_multiplier, 0.1));
 	}
 
 	/// Show a system message in the chat.

@@ -20,10 +20,10 @@ use endstone::instance::dimension::DimensionType;
 use endstone::instance::schematic::{PasteOptions, Schematic};
 use endstone::instance::template::InstanceTemplate;
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{GLASS, GLOWSTONE, LIGHT_BLUE_WOOL, LIME_WOOL, ORANGE_WOOL, SMOOTH_STONE, STONE_BRICKS, WHITE_WOOL, YELLOW_WOOL};
 use endstone::{GameContext, InstanceId, Plugin, Server, ServerConfig, TextColor, TextComponent};
+use endstone_examples::ExampleTools;
 use log::{info, warn};
 use std::path::Path;
 use std::sync::Arc;
@@ -214,5 +214,5 @@ impl Plugin for Templates {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Templates).plugin(DebugScoreboardPlugin).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(Templates).plugin(ExampleTools).plugin(LoggingPlugin).build().run().await
 }

@@ -1,13 +1,13 @@
 //! Manual test for block light and skylight.
 //!
 //! Usage: `cargo run -p endstone-testbeds --bin lighting`, then in the game (creative mode):
-//! - `/room`: go into a closed stone room. It is dark (sky light 0).
+//! - `/tp @s 8 -58 8 -45 20`: go into a closed stone room. It is dark (sky light 0).
 //! - Place a torch (by hand or with `/torch`). The room gets light. Break it: the room is dark again.
 //! - `/light`: the sky light and block light that the server has at your feet. Compare with the
 //!   light that the client shows on the F3 screen.
 //! - Rejoin, or press F3 + A: the client shows the same light (the server sends its light with
 //!   the chunks).
-//! - Outside: the stone roof at Y -50 east of the spawn makes a shadow (sky light 14), the glass
+//! - Use `/tp 0 -58 0` to return outside. The stone roof at Y -50 east of the spawn makes a shadow (sky light 14), the glass
 //!   roof next to it does not.
 //! - `/go bright` and `/go calc`: the same map with `Lighting::FullBright` (everything at full
 //!   light, also in the room) and with `Lighting::Calculated`.
@@ -18,10 +18,10 @@ use endstone::instance::block::default_state;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, GLASS, GRASS_BLOCK, STONE};
-use endstone::{BlockPos, GameContext, Instance, InstanceId, Lighting, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone::{BlockPos, GameContext, Instance, InstanceId, Lighting, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
+use endstone_examples::ExampleTools;
 
 /// The floor of the map: the first block above the grass.
 const FLOOR: i32 = -58;
@@ -90,12 +90,6 @@ fn torch(ctx: &mut GameContext, player: PlayerId) -> CommandResult {
 	Ok(())
 }
 
-fn teleport(ctx: &mut GameContext, player: PlayerId, x: f64, z: f64) -> CommandResult {
-	let p = ctx.players.get_mut(player).ok_or("You are not online")?;
-	p.teleport(Vec3::new(x, FLOOR as f64, z), -45.0, 20.0);
-	Ok(())
-}
-
 fn go(ctx: &mut GameContext, player: PlayerId, target: &str) -> CommandResult {
 	let maps = ctx.resources.get::<Maps>().ok_or("No maps")?;
 	let instance = if target == "bright" {
@@ -129,12 +123,9 @@ impl Plugin for Lights {
 		});
 		ctx.events.on(|ctx, e: &mut PlayerJoin| {
 			if let Some(p) = ctx.players.get(e.player) {
-				p.send_message(TextComponent::new("Lighting test. ").append(TextComponent::new("/room /out /torch /light /go <calc|bright>").color(TextColor::Aqua)));
+				p.send_message(TextComponent::new("Lighting test. ").append(TextComponent::new("/tp 8 -58 8 /torch /light /go <calc|bright>").color(TextColor::Aqua)));
 			}
 		});
-		let center = (ROOM.0 + ROOM.1) as f64 / 2.0 + 0.5;
-		ctx.commands.register(literal("room").executes(move |ctx, cmd| teleport(ctx, cmd.player()?, center, center)));
-		ctx.commands.register(literal("out").executes(|ctx, cmd| teleport(ctx, cmd.player()?, 0.5, 0.5)));
 		ctx.commands.register(literal("torch").executes(|ctx, cmd| torch(ctx, cmd.player()?)));
 		ctx.commands.register(literal("light").executes(|ctx, cmd| light(ctx, cmd.player()?)));
 		let target = ArgumentType::enumeration(["calc", "bright"]);
@@ -149,5 +140,5 @@ impl Plugin for Lights {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Lights).plugin(DebugScoreboardPlugin).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(Lights).plugin(ExampleTools).plugin(LoggingPlugin).build().run().await
 }

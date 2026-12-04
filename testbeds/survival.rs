@@ -11,7 +11,7 @@
 //! - Fire and soul fire (x 4), a cactus (x 7), sweet berry bushes (x 9; walk through them),
 //!   magma blocks (x 12; sneak on them for no damage) and a lit campfire (x 15).
 //! - A low ceiling (x 18): stand up in the hole to suffocate.
-//! - The void: the edge of the world is far, so use `/void` to fall out of the world.
+//! - The void: the edge of the world is far, so use `/tp ~ -140 ~` to fall out of the world.
 //!
 //! Commands:
 //! - `/effect <name> [seconds] [level]`: give yourself an effect (tab-completion shows the
@@ -23,7 +23,7 @@
 //!   Eat with full food: only golden apples work. Release the button early: no food.
 //! - `/difficulty <peaceful|easy|normal|hard>`: the starvation limit and peaceful regeneration.
 //! - `/hurt <amount>`: damage yourself twice in one tick, to see the hurt cooldown.
-//! - `/heal`, `/survival`, `/creative`, `/void`, `/status`.
+//! - `/heal`, `/gamemode <survival|creative>`, `/tp ~ -140 ~`, `/status`.
 
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::entity::DamageSource;
@@ -32,10 +32,10 @@ use endstone::instance::block::default_state;
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK};
-use endstone::{BlockPos, EntityRef, GameContext, Instance, ItemStack, PlayerId, Plugin, Priority, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone::{BlockPos, EntityRef, GameContext, Instance, ItemStack, PlayerId, Plugin, Priority, Server, ServerConfig, TextColor, TextComponent};
+use endstone_examples::ExampleTools;
 use endstone_vanilla::effects::{self, Effect, EffectType};
 use endstone_vanilla::survival::{Difficulty, SurvivalRules, environment, hunger};
 use endstone_vanilla::{BlocksPlugin, DeathPlugin, SurvivalPlugin};
@@ -234,21 +234,6 @@ fn register_commands(ctx: &mut GameContext) {
 		ctx.heal(cmd.player()?, 1000.0).ok_or("You are dead")?;
 		Ok(())
 	}));
-	ctx.commands.register(literal("survival").executes(|ctx, cmd| {
-		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.set_game_mode(GameMode::Survival);
-		Ok(())
-	}));
-	ctx.commands.register(literal("creative").executes(|ctx, cmd| {
-		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.set_game_mode(GameMode::Creative);
-		Ok(())
-	}));
-	ctx.commands.register(literal("void").executes(|ctx, cmd| {
-		let player = cmd.player()?;
-		let p = ctx.players.get(player).ok_or("You are not online")?;
-		let instance = p.instance();
-		ctx.transfer(player, instance, Vec3::new(0.5, -140.0, 0.5));
-		Ok(())
-	}));
 }
 
 struct Survival;
@@ -272,7 +257,7 @@ impl Plugin for Survival {
 		ctx.events.on(|ctx, e: &mut PlayerJoin| {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(TextComponent::new("The hazard course is north (z -4 to -12). Climb the tower and jump.").color(TextColor::Aqua));
-				p.send_message(TextComponent::new("Try /effect, /clear, /foods, /food, /saturation, /exhaustion, /difficulty, /hurt, /status and /void.").color(TextColor::Aqua));
+				p.send_message(TextComponent::new("Try /effect, /clear, /foods, /food, /saturation, /exhaustion, /difficulty, /hurt, /status and /tp ~ -140 ~.").color(TextColor::Aqua));
 			}
 		});
 		// Show each damage that a player takes.
@@ -296,7 +281,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(SurvivalPlugin::new())
 		.plugin(DeathPlugin::new())
 		.plugin(BlocksPlugin)
-		.plugin(DebugScoreboardPlugin)
+		.plugin(ExampleTools)
 		.plugin(LoggingPlugin)
 		.build()
 		.run()

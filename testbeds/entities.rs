@@ -28,7 +28,7 @@
 //! - Hit a living entity or a player: 4 damage (`player_attack`). The target flashes red. At 0
 //!   health it dies: the death animation, then smoke, then it goes away. The chat shows the death
 //!   message.
-//! - `/survival` and `/creative`: change your game mode. Creative players take no damage.
+//! - `/gamemode <survival|creative>`: change your game mode. Creative players take no damage.
 //! - `/hurt <amount>`: damage yourself (`generic`). `/laser <amount>`: damage yourself with the
 //!   custom type `testbed:laser` (its own death message).
 //! - `/heal`, `/absorb <amount>` (yellow hearts), `/maxhealth <amount>`, `/hunger <food>`.
@@ -51,10 +51,10 @@ use endstone::event::{EntityDeath, EntityEnterView, EntityLand, EntityLeaveView,
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_SLAB, STONE, STONE_BRICKS};
 use endstone::{BlockPos, Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use endstone_examples::ExampleTools;
 use endstone_vanilla::DeathPlugin;
 use log::info;
 
@@ -182,14 +182,6 @@ fn hurt(ctx: &mut GameContext, player: endstone::PlayerId, amount: f64, ty: Dama
 }
 
 fn register_damage_commands(ctx: &mut GameContext, laser: DamageType) {
-	ctx.commands.register(literal("survival").executes(|ctx, cmd| {
-		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.set_game_mode(GameMode::Survival);
-		Ok(())
-	}));
-	ctx.commands.register(literal("creative").executes(|ctx, cmd| {
-		ctx.players.get_mut(cmd.player()?).ok_or("You are not online")?.set_game_mode(GameMode::Creative);
-		Ok(())
-	}));
 	ctx.commands.register(
 		literal("hurt").then(
 			argument("amount", ArgumentType::float_range(0.0, 1000.0)).executes(|ctx, cmd| hurt(ctx, cmd.player()?, cmd.args.float("amount").expect("checked by the parse"), DamageType::GENERIC)),
@@ -393,7 +385,7 @@ impl Plugin for Entities {
 			if let Some(p) = ctx.players.get(e.player) {
 				p.send_message(TextComponent::new("Try /spawn, /ride, /dismount, /hide, /show and /entities. Click the zombie.").color(TextColor::Aqua));
 				p.send_message(TextComponent::new("Physics: go east (x 10 to 30). Try /rain, /shove, /knock, /tick and /clearmobs.").color(TextColor::Aqua));
-				p.send_message(TextComponent::new("Damage: hit mobs. Try /survival, /hurt, /laser, /heal, /absorb, /maxhealth, /hunger and /die.").color(TextColor::Aqua));
+				p.send_message(TextComponent::new("Damage: hit mobs. Try /gamemode survival, /hurt, /laser, /heal, /absorb, /maxhealth, /hunger and /die.").color(TextColor::Aqua));
 			}
 		});
 		// Vanilla gets a player off its vehicle when it sneaks.
@@ -451,7 +443,7 @@ async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	Server::builder(config)
-		.plugin(DebugScoreboardPlugin)
+		.plugin(ExampleTools)
 		.plugin(Entities)
 		.plugin(DeathPlugin::new())
 		.plugin(LoggingPlugin)

@@ -42,13 +42,13 @@ use endstone::event::{MobTargetChange, PlayerJoin, PlayerPreJoin};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::player::gamemode::GameMode;
-use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, LADDER, OAK_FENCE, STONE_BRICKS, WATER};
 use endstone::{
 	BlockPos, Entity, EntityBehavior, EntityId, EntityProfile, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Menu, PerViewerFacing, PlayerNpc, Plugin, Server,
 	ServerConfig, TextColor, TextComponent, Vec3,
 };
+use endstone_examples::ExampleTools;
 use endstone_vanilla::{PvpPlugin, SurvivalPlugin};
 
 /// The top of the ground: the first block above the grass.
@@ -481,7 +481,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(AiTestbed)
 		.plugin(SurvivalPlugin::new())
 		.plugin(PvpPlugin::default())
-		.plugin(DebugScoreboardPlugin)
+		.plugin(ExampleTools)
 		.plugin(LoggingPlugin)
 		.build()
 		.run()
