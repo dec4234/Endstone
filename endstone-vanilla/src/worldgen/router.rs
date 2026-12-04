@@ -740,6 +740,11 @@ impl OverworldNoise {
 		}
 	}
 
+	/// The seeds of the world.
+	pub fn seeds(&self) -> GenerationSeeds {
+		self.compiler.seeds()
+	}
+
 	/// The sampler of a function (made once for each function).
 	pub fn sampler(&mut self, function: &Df) -> Arc<Sampler> {
 		self.compiler.sampler(function)

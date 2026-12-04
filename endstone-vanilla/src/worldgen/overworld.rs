@@ -4,13 +4,13 @@
 //! Status:
 //!
 //! - The biomes are the vanilla biomes (`OverworldBiomeSource`, milestone O3 of `OVERWORLD.md`).
-//! - The terrain is the noise fill of `NoiseBasedChunkGenerator.doFill` (milestone O4): the
-//!   volume path of `final_density` over the chunk, in one caching context, as one `NoiseChunk`
-//!   does. A block with a density above 0 is stone. The other blocks get the global fluid picker:
-//!   lava below Y -54, water below the sea level (Y 63), and air above. The aquifers come in O5,
-//!   the surface rules in O6, and the carvers in O7.
+//! - The terrain is the noise fill of `NoiseBasedChunkGenerator.doFill` (milestones O4 and O5):
+//!   the volume path of `final_density` over the chunk, in one caching context, as one
+//!   `NoiseChunk` does, and the vanilla aquifers (`aquifer::NoiseBasedAquifer`) for each block.
+//!   The surface rules come in O6, and the carvers in O7.
 //! - `vanilla_generator` does not use this generator yet (O8).
 
+use super::aquifer::{AquiferSamplers, FluidPicker, NoiseBasedAquifer};
 use super::noise::DensityVolume;
 use super::overworld_biomes::OverworldBiomeSource;
 use super::router::{OverworldNoise, OverworldPreset};
@@ -28,12 +28,28 @@ pub const NOISE_HEIGHT: i32 = 384;
 pub const SEA_LEVEL: i32 = 63;
 /// The global fluid picker gives lava below this Y (`min(-54, sea_level)`).
 pub const LAVA_LEVEL: i32 = -54;
+/// `default_block` of the noise settings.
+pub const DEFAULT_BLOCK: i32 = STONE;
+/// The global fluid picker of the noise settings (`default_fluid` is water).
+pub const FLUID_PICKER: FluidPicker = FluidPicker::new(SEA_LEVEL, WATER);
 
-/// The vanilla overworld as a `ChunkGenerator`: the vanilla biomes and the noise fill.
+/// The vanilla overworld as a `ChunkGenerator`: the vanilla biomes and the noise fill with the
+/// aquifers.
 pub struct OverworldGenerator {
 	biomes: OverworldBiomeSource,
 	final_density: Arc<Sampler>,
+	aquifer: AquiferSamplers,
 	dimension: DimensionType,
+}
+
+/// A block of the noise fill that vanilla marks for postprocessing
+/// (`ChunkAccess.markPosForPostProcessing`): a fluid that the aquifer gives a fluid update. `x`
+/// and `z` are local to the chunk, and `y` is the world Y.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostProcessPos {
+	pub x: u8,
+	pub y: i32,
+	pub z: u8,
 }
 
 impl OverworldGenerator {
@@ -42,9 +58,11 @@ impl OverworldGenerator {
 	pub fn new(seed: i64, dimension: DimensionType) -> Self {
 		let mut noise = OverworldNoise::new(seed, OverworldPreset::Default);
 		let final_density = noise.sampler(&noise.router.final_density.clone());
+		let aquifer = AquiferSamplers::new(&mut noise);
 		Self {
 			biomes: OverworldBiomeSource::new(&mut noise),
 			final_density,
+			aquifer,
 			dimension,
 		}
 	}
@@ -53,75 +71,94 @@ impl OverworldGenerator {
 		&self.biomes
 	}
 
-	/// The noise Y range in the dimension (`NoiseSettings.clampToHeightAccessor`), or `None` if
-	/// they do not overlap.
-	fn noise_range(&self) -> Option<(i32, i32)> {
+	/// The noise volume of a chunk (`NoiseBasedChunkGenerator.chunkVolume`, clamped to the
+	/// dimension), or `None` if the noise range and the dimension do not overlap.
+	pub fn chunk_volume(&self, pos: ChunkPos) -> Option<DensityVolume> {
 		let min_y = NOISE_MIN_Y.max(self.dimension.min_y);
 		let max_y = (NOISE_MIN_Y + NOISE_HEIGHT).min(self.dimension.min_y + self.dimension.height);
-		(max_y > min_y).then_some((min_y, max_y - min_y))
+		(max_y > min_y).then(|| DensityVolume::new(16, max_y - min_y, 16, pos.x * 16, min_y, pos.z * 16))
 	}
 
-	/// The `final_density` of each block of a chunk in the noise range (`NoiseBasedChunkGenerator
-	/// .chunkVolume`), with the volume path in a new caching context. The index of a block is
-	/// `volume.index(x, y, z)`.
+	/// The `final_density` of each block of a chunk in the noise range, with the volume path in
+	/// a new caching context. The index of a block is `volume.index(x, y, z)`.
 	pub fn chunk_densities(&self, pos: ChunkPos) -> Option<(DensityVolume, Vec<f32>)> {
-		let (min_y, height) = self.noise_range()?;
-		let volume = DensityVolume::new(16, height, 16, pos.x * 16, min_y, pos.z * 16);
+		let volume = self.chunk_volume(pos)?;
 		let mut densities = vec![0.0f32; volume.size()];
 		self.final_density.sample_volume(&mut SamplerContext::cached(), &mut densities, &volume);
 		Some((volume, densities))
 	}
 
-	/// `NoiseBasedChunkGenerator.doFill` with the disabled aquifer (`Aquifer.createDisabled`): set
-	/// the block of each density in the chunk. Air is not set.
-	pub fn fill_noise(&self, pos: ChunkPos, chunk: &mut Chunk) {
-		let Some((volume, densities)) = self.chunk_densities(pos) else { return };
+	/// `NoiseBasedChunkGenerator.doFill`: set the block of each position in the chunk from its
+	/// density and the aquifer. Air is not set.
+	///
+	/// As in vanilla, one caching context (the `NoiseChunk`) holds the whole fill: the aquifer is
+	/// made first (it samples the surface level volume), then the fill samples the
+	/// `final_density` volume, then the aquifer samples its functions for each block.
+	///
+	/// The result is the list of the fluids that vanilla marks for postprocessing. Endstone does
+	/// not run these fluid updates yet.
+	pub fn fill_noise(&self, pos: ChunkPos, chunk: &mut Chunk) -> Vec<PostProcessPos> {
+		let mut post_processing = Vec::new();
+		let Some(volume) = self.chunk_volume(pos) else { return post_processing };
+		let mut ctx = SamplerContext::cached();
+		let mut aquifer = NoiseBasedAquifer::new(&self.aquifer, FLUID_PICKER, &mut ctx, &volume);
+		let mut densities = vec![0.0f32; volume.size()];
+		self.final_density.sample_volume(&mut ctx, &mut densities, &volume);
 		for z in 0..volume.size_z {
+			let block_z = volume.block_z(z);
 			for x in 0..volume.size_x {
+				let block_x = volume.block_x(x);
 				for y in (0..volume.size_y).rev() {
 					let block_y = volume.block_y(y);
-					let state = substance(block_y, densities[volume.index(x, y, z)]);
-					if state != AIR {
-						chunk.set_block(x as u8, block_y, z as u8, state);
+					let density = densities[volume.index(x, y, z)];
+					let state = aquifer.compute_substance(&mut ctx, block_x, block_y, block_z, density as f64).unwrap_or(DEFAULT_BLOCK);
+					if state == AIR {
+						continue;
+					}
+					chunk.set_block(x as u8, block_y, z as u8, state);
+					if aquifer.should_schedule_fluid_update() && is_fluid(state) {
+						post_processing.push(PostProcessPos {
+							x: x as u8,
+							y: block_y,
+							z: z as u8,
+						});
 					}
 				}
 			}
 		}
+		post_processing
 	}
+}
+
+/// True if the block state has a fluid (`!getFluidState().isEmpty()`). The noise fill places only
+/// the default block, water, and lava.
+fn is_fluid(state: i32) -> bool {
+	state == WATER || state == LAVA
 }
 
 /// `Aquifer.createDisabled(...).computeSubstance` with the global fluid picker of the overworld
-/// noise settings, then the default block for `null`.
+/// noise settings, then the default block for `None`: the noise fill without aquifers.
 pub fn substance(y: i32, density: f32) -> i32 {
-	if (density as f64) > 0.0 {
-		STONE
-	} else if y < LAVA_LEVEL {
-		LAVA
-	} else if y < SEA_LEVEL {
-		WATER
-	} else {
-		AIR
-	}
+	super::aquifer::disabled_substance(&FLUID_PICKER, 0, y, 0, density as f64).unwrap_or(DEFAULT_BLOCK)
 }
 
 impl ChunkGenerator for OverworldGenerator {
+	/// The biomes and the noise fill. The postprocessing list of the fill is not kept yet.
 	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
 		self.biomes.fill_chunk(pos, chunk, self.dimension.min_y, self.dimension.height);
 		self.fill_noise(pos, chunk);
 	}
 
 	/// The Y above the highest block that is not air in the noise fill of the column (the
-	/// `WORLD_SURFACE_WG` heightmap), or the bottom of the noise range.
+	/// `WORLD_SURFACE_WG` heightmap), or the bottom of the dimension. This fills the whole chunk,
+	/// because the aquifer of a block depends on the caching context of the chunk.
 	fn surface_y(&self, x: i32, z: i32) -> i32 {
-		let Some((volume, densities)) = self.chunk_densities(ChunkPos::of_block(x, z)) else {
-			return self.dimension.min_y;
-		};
-		let (bx, bz) = (x.rem_euclid(16), z.rem_euclid(16));
-		(0..volume.size_y)
-			.rev()
-			.map(|y| volume.block_y(y))
-			.find(|&y| substance(y, densities[volume.index(bx, y - volume.min_y, bz)]) != AIR)
-			.map_or(volume.min_y, |y| y + 1)
+		let pos = ChunkPos::of_block(x, z);
+		let mut chunk = Chunk::new(pos, &self.dimension);
+		self.fill_noise(pos, &mut chunk);
+		let (bx, bz) = (x.rem_euclid(16) as u8, z.rem_euclid(16) as u8);
+		let (min_y, max_y) = (self.dimension.min_y, self.dimension.min_y + self.dimension.height);
+		(min_y..max_y).rev().find(|&y| chunk.block(bx, y, bz).is_some_and(|b| b != AIR)).map_or(min_y, |y| y + 1)
 	}
 }
 
@@ -135,10 +172,9 @@ mod tests {
 	/// overworld reference area (the format of `stages.txt`).
 	const NOISE: &str = include_str!("testdata/noise_26.3_12345.txt");
 
-	/// Without aquifers (O5), only the blocks that go to the aquifer can differ: each block that
-	/// the candidate fills must be the same, and each block below the lava level too.
+	/// The noise fill with the aquifers matches the vanilla noise stage in each block.
 	#[test]
-	fn the_noise_fill_matches_vanilla_outside_the_aquifers() {
+	fn the_noise_fill_matches_vanilla() {
 		let dimension = DimensionType::OVERWORLD;
 		let reference = StageReference::parse(NOISE, &dimension).unwrap();
 		let generator = OverworldGenerator::new(12345, dimension);
@@ -160,7 +196,12 @@ mod tests {
 			report.compare_stage(Stage::Noise, &want, &chunk, &rules);
 		}
 		let row = |name: &str| report.stages.iter().find(|s| s.name == name).unwrap().clone();
-		for name in ["noise stage: solid blocks of the candidate", "noise stage: below the lava level"] {
+		for name in [
+			"noise stage: solid blocks of the candidate",
+			"noise stage: below the lava level",
+			"noise stage: aquifer blocks",
+			"noise stage: block states",
+		] {
 			let row = row(name);
 			assert!(row.is_exact(), "{name}: {} of {}, {:?}", row.matched, row.total, row.examples);
 		}

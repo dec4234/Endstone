@@ -16,13 +16,15 @@
 //! - `climate`: the climate parameters and the biome search tree (`Climate`).
 //! - `overworld_biomes`: the overworld biome parameter list (`OverworldBiomeBuilder`) and the
 //!   overworld biome source.
+//! - `aquifer`: the global fluid picker and the vanilla aquifers (`Aquifer.NoiseBasedAquifer`).
 //! - `overworld`: the overworld generator (`OverworldGenerator`): the vanilla biomes and the noise
-//!   fill (stone, water, and lava, without aquifers, surface rules, and carvers for now).
+//!   fill with the aquifers (without the surface rules and the carvers for now).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //!
-//! The End has its terrain generator (milestone 16.2). The overworld has its biomes and its base
-//! terrain shape, but not its aquifers, surface, and carvers yet. `vanilla_generator` still uses flat generators for the overworld and the nether.
+//! The End has its terrain generator (milestone 16.2). The overworld has its biomes, its base
+//! terrain, and its aquifers, but not its surface and carvers yet. `vanilla_generator` still uses flat generators for the overworld and the nether.
 
+pub mod aquifer;
 pub mod climate;
 pub mod density;
 pub mod end;

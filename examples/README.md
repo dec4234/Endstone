@@ -17,7 +17,7 @@ cargo run -p endstone-examples --example hello_world
 | [blocks](blocks.rs) | Set blocks, protect an area, orient placed logs, and inspect chunk streaming with `/chunks`. |
 | [vanilla](vanilla.rs) | Open a vanilla-style world with persistent data and vanilla commands. |
 | [server_plugins](server_plugins.rs) | Add administration, optional online authentication, and player and NPC skins. |
-| [world_generation](world_generation.rs) | Generate the vanilla dimensions from a world seed with the vanilla generators (now the End terrain), and move between them. |
+| [world_generation](world_generation.rs) | Explore the Overworld terrain and biome preview, a flat Nether, and the End from one world seed. |
 | [player_ui](player_ui.rs) | Show a sidebar, a boss bar countdown, titles, the tab list, teams, sounds, particles, holograms and a dialog form. |
 
 See the [testbeds](../testbeds/README.md) for manual scenarios and headless clients.

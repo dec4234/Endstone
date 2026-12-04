@@ -1060,6 +1060,11 @@ impl Compiler {
 		&self.registry
 	}
 
+	/// The seeds of the world that the samplers are for.
+	pub fn seeds(&self) -> GenerationSeeds {
+		self.seeds
+	}
+
 	/// `getSampler`: the sampler of a function, made once for each equal function.
 	pub fn sampler(&mut self, function: &Df) -> Arc<Sampler> {
 		if let Some((_, sampler)) = self.samplers.iter().find(|(f, _)| f == function) {

@@ -1,11 +1,8 @@
-//! Vanilla world generation: one instance for each vanilla dimension, made by the vanilla
-//! generators of `endstone-vanilla` from one world seed.
+//! Generate the Overworld, Nether, and End from one world seed.
 //!
-//! `endstone_vanilla::vanilla_generator` gives the vanilla terrain for each dimension that
-//! Endstone can generate, and flat layers for the others. This example shows each dimension
-//! through that function, so a dimension gets its vanilla terrain here when Endstone adds it.
-//! Now the End has its vanilla terrain: the main island, the outer islands after 1000 blocks,
-//! and the five End biomes. The features (spikes, chorus plants) and structures come later.
+//! Players start in the Overworld, which has vanilla biomes and base terrain made of stone,
+//! water, lava, and air. Surface rules, aquifers, and cave carvers are still in development.
+//! The Nether uses flat layers. The End has its main island, outer islands, and five biomes.
 //!
 //! The example does not save the worlds, so each start shows the generator output.
 //! Players join in Creative mode and can double-tap jump to fly.
@@ -25,17 +22,18 @@ use endstone::player::gamemode::GameMode;
 use endstone::plugin::DebugScoreboardPlugin;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig, Vec3};
+use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::seed::parse_seed;
 use endstone_vanilla::{has_vanilla_terrain, vanilla_generator};
 
 /// The default seed text, the same as one of the reference worlds of milestone 16.
 const DEFAULT_SEED: &str = "Endstone";
 
-/// One vanilla dimension: its name for `/dimension`, its instance, and a second copy of its
-/// generator, to find the surface for `/goto`.
+/// A dimension's commands use its generator description and a second copy of the generator
+/// to find the surface for `/goto`.
 struct Dimension {
 	name: &'static str,
-	dimension: DimensionType,
+	terrain: &'static str,
 	instance: InstanceId,
 	generator: Box<dyn ChunkGenerator>,
 }
@@ -70,18 +68,31 @@ impl Plugin for WorldGeneration {
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		let mut dimensions = Vec::new();
 		for (name, dimension) in [("overworld", DimensionType::OVERWORLD), ("the_nether", DimensionType::THE_NETHER), ("the_end", DimensionType::THE_END)] {
-			let mut instance = Instance::new(dimension, vanilla_generator(&dimension, self.seed));
-			// A flat world horizon only for the dimensions that still use flat layers.
-			instance.flat = !has_vanilla_terrain(&dimension);
+			let is_overworld = dimension.name == DimensionType::OVERWORLD.name;
+			let generator = || -> Box<dyn ChunkGenerator> {
+				if is_overworld {
+					Box::new(OverworldGenerator::new(self.seed, dimension))
+				} else {
+					vanilla_generator(&dimension, self.seed)
+				}
+			};
+			let mut instance = Instance::new(dimension, generator());
+			instance.flat = !is_overworld && !has_vanilla_terrain(&dimension);
+			let terrain = if is_overworld {
+				"overworld base terrain and biomes (preview)"
+			} else if instance.flat {
+				"flat layers"
+			} else {
+				"vanilla terrain"
+			};
 			dimensions.push(Dimension {
 				name,
-				dimension,
+				terrain,
 				instance: ctx.instances.add(instance),
-				generator: vanilla_generator(&dimension, self.seed),
+				generator: generator(),
 			});
 		}
-		// New players start in the End, the dimension with vanilla terrain now.
-		let start = dimensions.iter().find(|d| has_vanilla_terrain(&d.dimension)).unwrap_or(&dimensions[0]).instance;
+		let start = dimensions[0].instance;
 		ctx.resources.insert(Worlds {
 			seed_text: self.seed_text.clone(),
 			seed: self.seed,
@@ -135,12 +146,7 @@ fn show_info(ctx: &GameContext, player: PlayerId) -> CommandResult {
 	p.send_message(format!("Seed: {} ({})", worlds.seed_text, worlds.seed));
 	p.send_message(format!("Biome at {}, {}, {}: {biome}", block.x, block.y, block.z));
 	for d in &worlds.dimensions {
-		let kind = if has_vanilla_terrain(&d.dimension) {
-			"vanilla terrain"
-		} else {
-			"flat layers (no vanilla terrain yet)"
-		};
-		p.send_message(format!("{}: {kind}", d.name));
+		p.send_message(format!("{}: {}", d.name, d.terrain));
 	}
 	Ok(())
 }

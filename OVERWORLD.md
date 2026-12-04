@@ -104,7 +104,7 @@ Make vanilla values for each stage, so that each later milestone has an exact ta
 Done when: `fetch` and `generate` make the stage files and the probe file for the three seeds,
 and `compare` shows a row for each stage (all 0% for the flat generator).
 
-Status: done, except the new areas in the finished worlds (see below).
+Status: done.
 
 - `testdata/StageDump.java` runs the stages of `NoiseBasedChunkGenerator` one at a time on a
   `ProtoChunk`: `createBiomes`, then `doFill`, `buildSurface`, and `generateCarvers` by
@@ -139,9 +139,8 @@ Status: done, except the new areas in the finished worlds (see below).
   chunks): biomes stage 0 to 23%, noise stage block states 64.9 to 69.0%, surface stage 65.1 to
   69.3%, carvers stage 65.6 to 69.8%. The finished rows did not change (seed `Endstone`: terrain
   shape 69.3%, block states 68.4%).
-- Remaining: the finished worlds do not have the 81 chunks of the new areas yet, so `compare`
-  skips them. Run `generate --accept-eula` one time to make the worlds again (it sees the new
-  areas).
+- The finished worlds did not have the 81 chunks of the new areas at first. Since O5 they have
+  them (`generate` was run again).
 - Since O2, `compare` computes each probe with the Rust router (see the status of O2).
 
 ### O1. Noise primitives
@@ -376,6 +375,51 @@ Status: done.
 Verify: the noise stage `block states` (stone, water, lava, air) and `terrain shape`.
 
 Done when: the noise stage reference matches at 100% for the three seeds.
+
+Status: done.
+
+- `worldgen::aquifer` ports `Aquifer.FluidStatus`, the global fluid picker of
+  `NoiseBasedChunkGenerator.createFluidPicker` (`FluidPicker`: lava at level -54 below
+  `min(-54, sea_level)`, else the default fluid at the sea level), `Aquifer.createDisabled`, and
+  `Aquifer.NoiseBasedAquifer` from the bytecode of 26.3: the grid of aquifer centers, the four
+  nearest centers (a tie puts the new center first), `similarity`, `calculatePressure` with the
+  barrier noise sampled once for each block, `computeFluid` with the 13 surface samples,
+  `computeSurfaceLevel`, `computeRandomizedFluidSurfaceLevel`, and `computeFluidType`. The math
+  is in `double` with the `float` values of the density functions, as in vanilla (for example the
+  spread noise is multiplied by `10.0f` in `float`). The fluid level of an aquifer without fluid is
+  `DimensionType.WAY_BELOW_MIN_Y` (-32512).
+- `AquiferSamplers` compiles the six functions of `Aquifer.Config` with the compiler of the router
+  (so equal cache inputs share their cache) and makes the positional random `minecraft:aquifer`.
+- 26.3 has a surface level cache in the aquifer: the constructor samples the surface level
+  function (`preliminary_surface_level`) with the volume path, at each quart position of the grid
+  area (a volume with a step of 4 blocks), keeps the floor of each value, and computes
+  `skipSamplingAboveY` from the highest. Other positions use the point path. Thus the order of the
+  calls changes float bits. `fill_noise` now uses one caching context for the whole chunk, in the
+  vanilla order: it makes the aquifer, then samples the `final_density` volume, then calls the
+  aquifer for each block (Z, X, then Y from the top).
+- `fill_noise` returns the list of the fluids that vanilla marks for postprocessing
+  (`markPosForPostProcessing` when `shouldScheduleFluidUpdate` is true and the block has a
+  fluid), as `PostProcessPos`. The fluid updates do not run. The `Chunk` of the engine has no
+  postprocessing list, so `generate` does not keep it yet (16.3 needs it). The list is not
+  checked against vanilla: StageDump does not write the postprocessing of the chunk.
+- `surface_y` now fills the whole chunk and reads the column, because the aquifer of a block
+  depends on the caching context of the chunk.
+- `compare --generator vanilla`, noise stage, 133 chunks for each seed (13,074,432 blocks):
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | block states | 100% | 100% | 100% |
+  | terrain shape | 100% | 100% | 100% |
+  | aquifer blocks | 100% (8,854,102) | 100% (8,902,727) | 100% (9,147,507) |
+  | the four heightmaps | 100% | 100% | 100% |
+
+  This confirms the note of O4: each difference of O4 was an aquifer block.
+- The finished worlds now have the 81 chunks of the new areas (`generate` was run again), so
+  `compare` has 133 finished chunks for each seed with no skips. Finished chunks: terrain shape
+  98.50%, 98.77%, and 98.83%, block states 77.82%, 77.58%, and 78.72% (the surface rules, the
+  carvers, and the features are not done).
+- The unit test `the_noise_fill_matches_vanilla` checks that the noise fill of the 13 center
+  chunks of the seed 12345 (`testdata/noise_26.3_12345.txt`) is the same in each block.
 
 ### O6. Surface rules
 
