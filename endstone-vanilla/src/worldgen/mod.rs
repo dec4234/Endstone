@@ -3,7 +3,10 @@
 //! - `random`: the vanilla random sources, ported so that each value and each call order matches.
 //! - `seed`: the seed text, the hashed biome seed, and the seed of each generation stage.
 //! - `reference`: compare chunks from a generator with chunks that a vanilla server made.
-//! - `noise`: the vanilla noise samplers (simplex, smeared Perlin, and the legacy blended noise).
+//! - `noise`: the vanilla noise samplers (simplex, Perlin, `NormalNoise`, smeared Perlin, and the
+//!   legacy blended noise), and the noise and shift density functions.
+//! - `noises`: the vanilla `worldgen/noise` entries (`NoiseData`).
+//! - `spline`: `CubicSpline`, for the terrain shape splines.
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //!
 //! The End has its terrain generator (milestone 16.2). The overworld and the nether still use flat
@@ -11,9 +14,11 @@
 
 pub mod end;
 pub mod noise;
+pub mod noises;
 pub mod random;
 pub mod reference;
 pub mod seed;
+pub mod spline;
 #[cfg(test)]
 mod vectors;
 

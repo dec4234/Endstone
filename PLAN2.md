@@ -81,7 +81,9 @@ Status: done.
 4. Verify the Overworld stages first, then apply the dimension-specific settings and algorithms
    for the Nether and End.
 
-Status: the End is done. The overworld and the nether are not started.
+Status: the End is done. The overworld is in progress: O0 (stage references and probes) and O1
+(noise primitives) are done. The nether is not started. See [OVERWORLD.md](OVERWORLD.md) for the
+overworld plan and the status of each part.
 
 - `worldgen::noise` ports the 26.3 noise samplers. Since 26.1 the density functions calculate in
   `float`, and chunk generation uses the volume path (`addToVolume`), so the port follows the

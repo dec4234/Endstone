@@ -16,6 +16,13 @@
 //! - `structure starts`: the structures that start in each chunk.
 //! - `heightmap rules check`: the heightmaps from the reference blocks against the saved reference
 //!   heightmaps. This checks the comparison itself, so it must be 100%.
+//!
+//! The finished chunks have features, so a correct base terrain cannot match them exactly. For
+//! the overworld, `StageDump.java` also writes the chunks after each generation stage
+//! (`StageReference`), and the router values at fixed points (`Probe`). `compare` then has the
+//! rows `<stage> stage: ...` for the `biomes`, `noise`, `surface`, and `carvers` stages. The
+//! heightmaps of a stage come from its blocks. The row `stage reference check: biomes` compares
+//! the biomes stage with the finished vanilla chunks, so it must be 100%.
 
 use endstone::instance::block::{block_info, is_air, is_fluid};
 use endstone::instance::dimension::{DimensionKey, DimensionType};
@@ -84,6 +91,72 @@ pub const REFERENCE_AREAS: &[ReferenceArea] = &[
 		center_z: -1000,
 		radius: 1,
 		note: "far from the origin, both negative",
+	},
+	// The next areas are the result of the `/locate biome` search (`BiomeSource.findClosestBiome3d`
+	// from 0, 64, 0) for the seed 12345. For the other seeds they are other terrain. The origin area
+	// has lush caves for the seed 12345.
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: -24,
+		center_z: -10,
+		radius: 1,
+		note: "a mountain peak (jagged_peaks for the seed 12345)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: 8,
+		center_z: 24,
+		radius: 1,
+		note: "an ocean with deep ocean (deep_ocean for the seed 12345)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: -2,
+		center_z: -14,
+		radius: 1,
+		note: "a river (river for the seed 12345)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: -168,
+		center_z: 114,
+		radius: 1,
+		note: "badlands (badlands for the seed 12345)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: -166,
+		center_z: 110,
+		radius: 1,
+		note: "eroded badlands pillars (eroded_badlands for the seed 12345)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: 20,
+		center_z: 98,
+		radius: 1,
+		note: "a frozen ocean with icebergs (deep_frozen_ocean for the seed 12345)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: 8,
+		center_z: -6,
+		radius: 1,
+		note: "deep dark (deep_dark for the seed 12345)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: 34,
+		center_z: -34,
+		radius: 1,
+		note: "dripstone caves (dripstone_caves for the seed 12345)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::OVERWORLD,
+		center_x: 70,
+		center_z: 52,
+		radius: 1,
+		note: "sulfur caves (sulfur_caves for the seed 12345)",
 	},
 	ReferenceArea {
 		dimension: DimensionKey::THE_NETHER,
@@ -427,19 +500,9 @@ impl DimensionReport {
 		let pos = r.pos();
 		let (base_x, base_z) = (pos.x * 16, pos.z * 16);
 
-		// Biomes: one check per 4 x 4 x 4 cell.
-		for y in (r.min_y()..r.max_y()).step_by(4) {
-			for z in (0..16u8).step_by(4) {
-				for x in (0..16u8).step_by(4) {
-					let (want, got) = (r.biome(x, y, z), candidate.biome(x, y, z));
-					self.stages[STAGE_BIOMES].check(want == got, || {
-						format!("cell at {}, {y}, {}: want {}, got {}", base_x + x as i32, base_z + z as i32, biome(want), biome(got))
-					});
-				}
-			}
-		}
+		compare_biomes(&mut self.stages[STAGE_BIOMES], r, candidate);
 
-		// Heightmaps.
+		// Heightmaps: the saved reference heightmaps against the heightmaps of the candidate blocks.
 		let candidate_heights = rules.heightmaps(candidate);
 		let reference_heights = rules.heightmaps(r);
 		for (i, name) in HEIGHTMAP_TYPES.iter().enumerate() {
@@ -453,18 +516,8 @@ impl DimensionReport {
 			}
 		}
 
-		// Blocks.
-		for y in r.min_y()..r.max_y() {
-			for z in 0..16u8 {
-				for x in 0..16u8 {
-					let want = r.block(x, y, z).unwrap_or(0);
-					let got = candidate.block(x, y, z).unwrap_or(0);
-					let at = || format!("{}, {y}, {}", base_x + x as i32, base_z + z as i32);
-					self.stages[STAGE_SHAPE].check(block_class(want) == block_class(got), || format!("{}: want {}, got {}", at(), block_class(want), block_class(got)));
-					self.stages[STAGE_BLOCKS].check(want == got, || format!("{}: want {}, got {}", at(), state_name(want), state_name(got)));
-				}
-			}
-		}
+		let (shape, blocks) = self.stages.split_at_mut(STAGE_BLOCKS);
+		compare_blocks(&mut shape[STAGE_SHAPE], &mut blocks[0], r, candidate);
 
 		// Structure starts: one check for each structure that either side starts here.
 		for name in reference.structure_starts.union(candidate_starts) {
@@ -480,8 +533,86 @@ impl DimensionReport {
 		}
 	}
 
+	/// Compare the biomes stage of `StageDump` with the biomes of the finished vanilla chunk, in the
+	/// row `stage reference check: biomes`. The biomes do not change after their stage, so this
+	/// checks the stage references themselves and must be 100%.
+	pub fn check_stage_reference(&mut self, finished: &ReferenceChunk, biomes: &Chunk) {
+		let row = self.row("stage reference check: biomes");
+		compare_biomes(&mut self.stages[row], &finished.chunk, biomes);
+	}
+
+	/// The row with this name. A new name adds a row at the end.
+	fn row(&mut self, name: &str) -> usize {
+		match self.stages.iter().position(|s| s.name == name) {
+			Some(i) => i,
+			None => {
+				self.stages.push(StageResult::new(name));
+				self.stages.len() - 1
+			}
+		}
+	}
+
+	/// Compare a candidate chunk with the reference chunk of one generation stage. The biomes
+	/// stage compares the biomes. The other stages compare the four heightmaps (both from the
+	/// blocks), the terrain shape, and the block states, in the rows `<stage> stage: <row>`.
+	pub fn compare_stage(&mut self, stage: Stage, reference: &Chunk, candidate: &Chunk, rules: &HeightmapRules) {
+		let prefix = format!("{} stage:", stage.name());
+		if stage == Stage::Biomes {
+			let row = self.row(&format!("{prefix} biomes"));
+			compare_biomes(&mut self.stages[row], reference, candidate);
+			return;
+		}
+		let pos = reference.pos();
+		let candidate_heights = rules.heightmaps(candidate);
+		let reference_heights = rules.heightmaps(reference);
+		for (i, name) in HEIGHTMAP_TYPES.iter().enumerate() {
+			let row = self.row(&format!("{prefix} heightmap {name}"));
+			for column in 0..256 {
+				let (want, got) = (reference_heights[i][column], candidate_heights[i][column]);
+				let (x, z) = (pos.x * 16 + (column % 16) as i32, pos.z * 16 + (column / 16) as i32);
+				self.stages[row].check(want == got, || format!("column {x}, {z}: want {want}, got {got}"));
+			}
+		}
+		let shape = self.row(&format!("{prefix} terrain shape"));
+		let blocks = self.row(&format!("{prefix} block states"));
+		let mut shape_row = std::mem::take(&mut self.stages[shape]);
+		compare_blocks(&mut shape_row, &mut self.stages[blocks], reference, candidate);
+		self.stages[shape] = shape_row;
+	}
+
 	pub fn skip(&mut self, pos: ChunkPos, reason: impl Into<String>) {
 		self.skipped.push((pos, reason.into()));
+	}
+}
+
+/// One check for each 4 x 4 x 4 biome cell.
+fn compare_biomes(row: &mut StageResult, reference: &Chunk, candidate: &Chunk) {
+	let pos = reference.pos();
+	for y in (reference.min_y()..reference.max_y()).step_by(4) {
+		for z in (0..16u8).step_by(4) {
+			for x in (0..16u8).step_by(4) {
+				let (want, got) = (reference.biome(x, y, z), candidate.biome(x, y, z));
+				row.check(want == got, || {
+					format!("cell at {}, {y}, {}: want {}, got {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32, biome(want), biome(got))
+				});
+			}
+		}
+	}
+}
+
+/// One check for each block: its class (air, fluid, or solid) in `shape`, and its state in `blocks`.
+fn compare_blocks(shape: &mut StageResult, blocks: &mut StageResult, reference: &Chunk, candidate: &Chunk) {
+	let pos = reference.pos();
+	for y in reference.min_y()..reference.max_y() {
+		for z in 0..16u8 {
+			for x in 0..16u8 {
+				let want = reference.block(x, y, z).unwrap_or(0);
+				let got = candidate.block(x, y, z).unwrap_or(0);
+				let at = || format!("{}, {y}, {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32);
+				shape.check(block_class(want) == block_class(got), || format!("{}: want {}, got {}", at(), block_class(want), block_class(got)));
+				blocks.check(want == got, || format!("{}: want {}, got {}", at(), state_name(want), state_name(got)));
+			}
+		}
 	}
 }
 
@@ -506,6 +637,245 @@ fn state_name(state: i32) -> String {
 	}
 	let properties: Vec<String> = block.properties.iter().map(|(k, v)| format!("{k}={v}")).collect();
 	format!("{}[{}]", block.name, properties.join(","))
+}
+
+/// The generation stages that `StageDump.java` writes, in the vanilla order. Vanilla runs the
+/// last three in `buildTerrain`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Stage {
+	/// `createBiomes`: the biome of each 4 x 4 x 4 cell.
+	Biomes,
+	/// `doFill`: the density, the aquifers, and the default block and fluid.
+	Noise,
+	/// `buildSurface`: the surface rules (with the ore veins and the deepslate).
+	Surface,
+	/// `generateCarvers`: the cave and canyon carvers.
+	Carvers,
+}
+
+impl Stage {
+	pub const ALL: [Stage; 4] = [Stage::Biomes, Stage::Noise, Stage::Surface, Stage::Carvers];
+
+	pub fn name(self) -> &'static str {
+		match self {
+			Stage::Biomes => "biomes",
+			Stage::Noise => "noise",
+			Stage::Surface => "surface",
+			Stage::Carvers => "carvers",
+		}
+	}
+
+	pub fn from_name(name: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|s| s.name() == name)
+	}
+}
+
+/// The source of `StageDump.java`, which the `worldgen_reference` testbed compiles and runs with
+/// the classes of the vanilla server jar.
+pub const STAGE_DUMP_JAVA: &str = include_str!("testdata/StageDump.java");
+
+/// The name of the stage file that `StageDump.java` writes in its output folder.
+pub const STAGES_FILE: &str = "stages.txt";
+/// The name of the probe file that `StageDump.java` writes in its output folder.
+pub const PROBES_FILE: &str = "probes.txt";
+
+/// The vanilla chunks of one seed after each generation stage (`stages.txt` of `StageDump.java`).
+/// It keeps the text of each record and makes a chunk only when `chunk` asks for it.
+#[derive(Debug, Clone)]
+pub struct StageReference {
+	dimension: DimensionType,
+	/// The palette line and the data line of each chunk and stage.
+	records: HashMap<(ChunkPos, Stage), (String, String)>,
+}
+
+impl StageReference {
+	pub fn load(path: &Path, dimension: &DimensionType) -> anyhow::Result<Self> {
+		let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+		Self::parse(&text, dimension)
+	}
+
+	/// Read the records of a stage file: `chunk <x> <z> <stage>`, `palette ...`, and
+	/// `data <index>[*<count>] ...`.
+	pub fn parse(text: &str, dimension: &DimensionType) -> anyhow::Result<Self> {
+		let mut records = HashMap::new();
+		let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+		while let Some(head) = lines.next() {
+			let parts: Vec<&str> = head.split(' ').collect();
+			let ["chunk", x, z, stage] = parts[..] else {
+				anyhow::bail!("expected `chunk <x> <z> <stage>`, got `{head}`")
+			};
+			let pos = ChunkPos::new(x.parse()?, z.parse()?);
+			let stage = Stage::from_name(stage).ok_or_else(|| anyhow::anyhow!("unknown stage `{stage}`"))?;
+			let palette = lines.next().and_then(|l| l.strip_prefix("palette ")).ok_or_else(|| anyhow::anyhow!("no palette for `{head}`"))?;
+			let data = lines.next().and_then(|l| l.strip_prefix("data ")).ok_or_else(|| anyhow::anyhow!("no data for `{head}`"))?;
+			records.insert((pos, stage), (palette.to_string(), data.to_string()));
+		}
+		Ok(Self {
+			dimension: *dimension,
+			records,
+		})
+	}
+
+	/// The number of records (chunks and stages).
+	pub fn len(&self) -> usize {
+		self.records.len()
+	}
+
+	pub fn is_empty(&self) -> bool {
+		self.records.is_empty()
+	}
+
+	pub fn has(&self, pos: ChunkPos, stage: Stage) -> bool {
+		self.records.contains_key(&(pos, stage))
+	}
+
+	/// The chunk after `stage`, or `None` if the file does not have it. The chunk of a block
+	/// stage also has the biomes of the biomes stage. The biome cells and the blocks are in the
+	/// order Y, Z, X from the bottom of the world.
+	pub fn chunk(&self, pos: ChunkPos, stage: Stage) -> anyhow::Result<Option<Chunk>> {
+		let Some((palette, data)) = self.records.get(&(pos, stage)) else { return Ok(None) };
+		let dimension = &self.dimension;
+		let mut chunk = match stage {
+			Stage::Biomes => Chunk::new(pos, dimension),
+			_ => self.chunk(pos, Stage::Biomes)?.unwrap_or_else(|| Chunk::new(pos, dimension)),
+		};
+		let what = format!("chunk {}, {} {}", pos.x, pos.z, stage.name());
+		let indices = run_length_decode(data)?;
+		let height = dimension.height as usize;
+		if stage == Stage::Biomes {
+			let ids = palette.split(' ').map(biome_index).collect::<anyhow::Result<Vec<i32>>>()?;
+			anyhow::ensure!(indices.len() == height / 4 * 16, "{what}: {} biome cells", indices.len());
+			for (i, index) in indices.iter().enumerate() {
+				let (x, z, y) = ((i % 4) * 4, (i / 4 % 4) * 4, (i / 16) * 4);
+				let id = *ids.get(*index).ok_or_else(|| anyhow::anyhow!("{what}: palette index {index}"))?;
+				chunk.set_biome(x as u8, dimension.min_y + y as i32, z as u8, id);
+			}
+		} else {
+			let states = palette.split(' ').map(parse_block_state).collect::<anyhow::Result<Vec<i32>>>()?;
+			anyhow::ensure!(indices.len() == height * 256, "{what}: {} blocks", indices.len());
+			for (i, index) in indices.iter().enumerate() {
+				let (x, z, y) = (i % 16, i / 16 % 16, i / 256);
+				let state = *states.get(*index).ok_or_else(|| anyhow::anyhow!("{what}: palette index {index}"))?;
+				if state != 0 {
+					chunk.set_block(x as u8, dimension.min_y + y as i32, z as u8, state);
+				}
+			}
+		}
+		Ok(Some(chunk))
+	}
+}
+
+/// `<index>[*<count>] ...` to the list of indices.
+fn run_length_decode(data: &str) -> anyhow::Result<Vec<usize>> {
+	let mut out = Vec::new();
+	for token in data.split(' ') {
+		let (index, count) = match token.split_once('*') {
+			Some((index, count)) => (index.parse::<usize>()?, count.parse::<usize>()?),
+			None => (token.parse::<usize>()?, 1),
+		};
+		out.extend(std::iter::repeat_n(index, count));
+	}
+	Ok(out)
+}
+
+/// The registry index of a vanilla biome name. An unknown name is an error, not plains.
+fn biome_index(name: &str) -> anyhow::Result<i32> {
+	let id = endstone::instance::generator::biome_id(name);
+	anyhow::ensure!(endstone::instance::generator::biome_name(id) == Some(name), "unknown biome `{name}`");
+	Ok(id)
+}
+
+/// The state ID of a block state as `/setblock` writes it, for example `minecraft:water[level=0]`.
+pub fn parse_block_state(text: &str) -> anyhow::Result<i32> {
+	let (name, properties) = match text.split_once('[') {
+		Some((name, rest)) => (name, rest.strip_suffix(']').ok_or_else(|| anyhow::anyhow!("no `]` in `{text}`"))?),
+		None => (text, ""),
+	};
+	let mut state = BlockState::new(name);
+	for pair in properties.split(',').filter(|p| !p.is_empty()) {
+		let (key, value) = pair.split_once('=').ok_or_else(|| anyhow::anyhow!("bad property `{pair}` in `{text}`"))?;
+		state.properties.insert(key.to_string(), value.to_string());
+	}
+	state.to_id().map_err(|e| anyhow::anyhow!("{text}: {e:?}"))
+}
+
+/// One value of the probe file: a density function at one block, with the point path
+/// (`sampleValue`) and the chunk fill path (`sampleVolume`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Probe<'a> {
+	/// A registry name (`minecraft:overworld/continents`), `router/<field>`, or
+	/// `aquifer/<field>`.
+	pub function: &'a str,
+	pub x: i32,
+	pub y: i32,
+	pub z: i32,
+	pub point: f32,
+	pub volume: f32,
+}
+
+/// The lines of a probe file: `probe <function> <x> <y> <z> <point bits> <volume bits>`.
+pub fn parse_probes(text: &str) -> anyhow::Result<Vec<Probe<'_>>> {
+	let mut probes = Vec::new();
+	for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+		let parts: Vec<&str> = line.split(' ').collect();
+		let ["probe", function, x, y, z, point, volume] = parts[..] else {
+			anyhow::bail!("bad probe line `{line}`")
+		};
+		probes.push(Probe {
+			function,
+			x: x.parse()?,
+			y: y.parse()?,
+			z: z.parse()?,
+			point: f32::from_bits(point.parse::<i32>()? as u32),
+			volume: f32::from_bits(volume.parse::<i32>()? as u32),
+		});
+	}
+	Ok(probes)
+}
+
+/// The result of one `check-data` group: the entries that are the same as in the data pack, and
+/// a description of each difference.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DataCheck {
+	pub name: String,
+	pub same: usize,
+	pub differences: Vec<String>,
+}
+
+/// Compare the Rust noises (`noises::ALL`) with `worldgen/noise` of an extracted data pack (the
+/// folder that has `data/`). Each noise must be in both, with the same JSON.
+pub fn check_noise_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	let dir = data_root.join("data").join("minecraft").join("worldgen").join("noise");
+	let mut pack = BTreeMap::new();
+	let mut stack = vec![dir.clone()];
+	while let Some(folder) = stack.pop() {
+		for entry in std::fs::read_dir(&folder).map_err(|e| anyhow::anyhow!("{}: {e}", folder.display()))? {
+			let path = entry?.path();
+			if path.is_dir() {
+				stack.push(path);
+			} else if path.extension().is_some_and(|e| e == "json") {
+				let key = format!("minecraft:{}", path.strip_prefix(&dir)?.with_extension("").to_string_lossy().replace('\\', "/"));
+				let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+				pack.insert(key, value);
+			}
+		}
+	}
+	let mut check = DataCheck {
+		name: "worldgen/noise".into(),
+		..DataCheck::default()
+	};
+	for noise in super::noises::ALL {
+		let ours = noise.parameters().to_json();
+		match pack.remove(noise.key) {
+			None => check.differences.push(format!("{}: not in the data pack", noise.key)),
+			Some(theirs) if theirs == ours => check.same += 1,
+			Some(theirs) => check.differences.push(format!("{}: data pack {theirs}, Rust {ours}", noise.key)),
+		}
+	}
+	for key in pack.keys() {
+		check.differences.push(format!("{key}: not in the Rust noises"));
+	}
+	Ok(check)
 }
 
 /// The comparison of one reference world.
@@ -664,6 +1034,90 @@ mod tests {
 		.to_markdown();
 		assert!(text.contains("| block states | 98048 | 98304 | 99.74% |"), "{text}");
 		assert!(text.contains("Seed text to seed: match (1)"));
+	}
+
+	/// A stage file for one chunk: the biomes, then the noise stage with stone below Y 0 and
+	/// water from Y 0 to 62.
+	fn stage_text() -> String {
+		let cells = 384 / 4 * 16;
+		let below = 64 * 256;
+		let water = 63 * 256;
+		let air = 384 * 256 - below - water;
+		[
+			"# StageDump 26.3 seed 1".to_string(),
+			"chunk -1 2 biomes".into(),
+			"palette minecraft:lush_caves minecraft:ocean".into(),
+			format!("data 0*16 1*{}", cells - 16),
+			"chunk -1 2 noise".into(),
+			"palette minecraft:stone minecraft:water[level=0] minecraft:air".into(),
+			format!("data 0*{below} 1*{water} 2*{air}"),
+		]
+		.join("\n")
+	}
+
+	#[test]
+	fn stage_files_parse_like_stage_dump_writes_them() {
+		let dimension = DimensionType::OVERWORLD;
+		let reference = StageReference::parse(&stage_text(), &dimension).unwrap();
+		assert_eq!(reference.len(), 2);
+		let pos = ChunkPos::new(-1, 2);
+		let biomes = reference.chunk(pos, Stage::Biomes).unwrap().unwrap();
+		assert_eq!(biomes.biome(15, -64, 15), Some(biome_id("minecraft:lush_caves")));
+		assert_eq!(biomes.biome(0, -60, 0), Some(biome_id("minecraft:ocean")));
+		let noise = reference.chunk(pos, Stage::Noise).unwrap().unwrap();
+		assert_eq!(noise.block(3, -1, 4), Some(STONE));
+		assert_eq!(noise.block(3, 0, 4), Some(WATER));
+		assert_eq!(noise.block(3, 63, 4), Some(AIR));
+		assert_eq!(noise.biome(0, -60, 0), Some(biome_id("minecraft:ocean")), "a block stage keeps the biomes");
+		assert!(reference.chunk(pos, Stage::Surface).unwrap().is_none());
+		assert!(!reference.has(pos, Stage::Carvers));
+
+		let short = StageReference::parse("chunk 0 0 noise\npalette minecraft:stone\ndata 0*5\n", &dimension).unwrap();
+		assert!(short.chunk(ChunkPos::new(0, 0), Stage::Noise).is_err(), "too few blocks");
+		let unknown = StageReference::parse("chunk 0 0 biomes\npalette minecraft:nowhere\ndata 0*1536\n", &dimension).unwrap();
+		assert!(unknown.chunk(ChunkPos::new(0, 0), Stage::Biomes).is_err(), "unknown biome");
+		assert!(StageReference::parse("chunk 0 0 noise\n", &dimension).is_err(), "no palette");
+		assert_eq!(parse_block_state("minecraft:water[level=0]").unwrap(), WATER);
+		assert_eq!(parse_block_state("minecraft:stone").unwrap(), STONE);
+		assert!(parse_block_state("minecraft:stone[level=0]").is_err());
+	}
+
+	#[test]
+	fn stage_rows_compare_each_stage() {
+		let dimension = DimensionType::OVERWORLD;
+		let reference = StageReference::parse(&stage_text(), &dimension).unwrap();
+		let pos = ChunkPos::new(-1, 2);
+		let rules = HeightmapRules::new(&tags());
+		let mut report = DimensionReport::new(DimensionKey::OVERWORLD);
+		let noise = reference.chunk(pos, Stage::Noise).unwrap().unwrap();
+		let mut candidate = noise.clone();
+		candidate.set_block(0, 10, 0, STONE);
+		report.compare_stage(Stage::Biomes, &reference.chunk(pos, Stage::Biomes).unwrap().unwrap(), &noise, &rules);
+		report.compare_stage(Stage::Noise, &noise, &candidate, &rules);
+		let row = |name: &str| report.stages.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no row {name}")).clone();
+		assert!(row("biomes stage: biomes").is_exact());
+		assert_eq!(row("noise stage: block states").total - row("noise stage: block states").matched, 1);
+		assert_eq!(row("noise stage: terrain shape").total - row("noise stage: terrain shape").matched, 1);
+		assert_eq!(row("noise stage: heightmap WORLD_SURFACE").total, 256);
+		assert!(row("noise stage: heightmap WORLD_SURFACE").is_exact(), "water is above the change");
+		assert_eq!(report.stages.iter().filter(|s| s.name.starts_with("noise stage:")).count(), 6);
+	}
+
+	#[test]
+	fn probes_parse_float_bits() {
+		let probes = parse_probes("# header\nprobe router/depth -1 63 -1 1065353216 -1082130432\n").unwrap();
+		assert_eq!(
+			probes,
+			[Probe {
+				function: "router/depth",
+				x: -1,
+				y: 63,
+				z: -1,
+				point: 1.0,
+				volume: -1.0,
+			}]
+		);
+		assert!(parse_probes("probe x 1 2\n").is_err());
 	}
 
 	#[test]

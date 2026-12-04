@@ -6,11 +6,10 @@
   - set_lighting after players joined changes only the chunks that they get after the change
 - npcs
   - interaction events
-- communication
-  - title, subtitle, bossbar, etc.
-  - scoreboard
-  - holograms
 - ui
   - menu inventories
-  - inside inventory menu? hotbar menu?
+  - inside player inventory menu? hotbar menu?
 - anti-cheat
+- world generation
+  - force generator / pre-generator
+  - custom biomes

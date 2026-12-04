@@ -1,5 +1,6 @@
-//! Checks the ported random sources and seed functions against values from the vanilla 26.3
-//! classes. `testdata/Vectors.java` prints `testdata/vectors_26.3.txt`.
+//! Checks the ported random sources, seed functions, noises, noise density functions, and splines
+//! against values from the vanilla 26.3 classes. `testdata/Vectors.java` prints
+//! `testdata/vectors_26.3.txt`. The float values are compared by bits.
 
 use super::random::*;
 use super::seed::*;
@@ -155,4 +156,285 @@ fn seed_text_matches_vanilla() {
 		};
 		assert_eq!(parse_seed(&text), want, "parse {text:?}");
 	}
+}
+
+// The noise lines (milestone 16.2, overworld stage O1).
+
+use super::noise::{DensityVolume, NoiseSampler, NoiseStack, PerlinNoise, ShiftKind, ShiftSampler};
+use super::noises;
+use super::spline::{CubicSpline, SplineBuilder};
+
+/// `Vectors.POINTS`.
+const POINTS: [[f64; 3]; 8] = [
+	[0.0, 0.0, 0.0],
+	[0.5, -0.25, 1.75],
+	[-0.001, 2.5, -7.5],
+	[123.456, -64.0, -9876.5],
+	[-7500000.0, 80.0, 7500000.0],
+	[16777215.9, 3.0, -16777216.5],
+	[1.0e8, -1.0e8, 5.0e7],
+	[-33554432.25, 0.125, 33554431.75],
+];
+const VOLUME_XZ_SCALE: f64 = 0.7;
+const VOLUME_Y_SCALE: f64 = 0.3;
+/// `Vectors.BLOCKS`.
+const BLOCKS: [[i32; 3]; 7] = [
+	[0, 0, 0],
+	[-1, -64, -1],
+	[15, 319, 15],
+	[-593, 100, 830],
+	[2885, -40, -3678],
+	[-16000, 70, -16000],
+	[123456, 200, -654321],
+];
+
+fn volume() -> DensityVolume {
+	DensityVolume::with_steps(3, 5, 2, -17, -64, 30000, 4, 8, 4)
+}
+
+fn block_volume() -> DensityVolume {
+	DensityVolume::with_steps(4, 6, 3, -37, -64, 101, 1, 8, 4)
+}
+
+fn bits(values: impl IntoIterator<Item = f32>) -> Vec<i32> {
+	values.into_iter().map(|v| v.to_bits() as i32).collect()
+}
+
+/// The `name=a,b,c` fields of a line, as float bits.
+fn fields(line: &str) -> HashMap<&str, Vec<i32>> {
+	let (_, values) = line.split_once(": ").expect("key: values");
+	values
+		.split(' ')
+		.map(|field| {
+			let (name, list) = field.split_once('=').unwrap();
+			(name, list.split(',').map(|v| v.parse().unwrap()).collect())
+		})
+		.collect()
+}
+
+/// The values that `Vectors.noiseValues` prints.
+trait TestNoise {
+	fn get(&self, x: f64, y: f64, z: f64) -> f32;
+	fn get_2d(&self, x: f64, y: f64) -> f32;
+	fn add_to_volume(&self, buffer: &mut [f32], volume: &DensityVolume, xz: f64, y: f64, amplitude: f32);
+}
+
+impl TestNoise for PerlinNoise {
+	fn get(&self, x: f64, y: f64, z: f64) -> f32 {
+		PerlinNoise::get(self, x, y, z)
+	}
+
+	fn get_2d(&self, x: f64, y: f64) -> f32 {
+		PerlinNoise::get_2d(self, x, y)
+	}
+
+	fn add_to_volume(&self, buffer: &mut [f32], volume: &DensityVolume, xz: f64, y: f64, amplitude: f32) {
+		PerlinNoise::add_to_volume(self, buffer, volume, xz, y, amplitude)
+	}
+}
+
+impl TestNoise for NoiseStack {
+	fn get(&self, x: f64, y: f64, z: f64) -> f32 {
+		NoiseStack::get(self, x, y, z)
+	}
+
+	fn get_2d(&self, x: f64, y: f64) -> f32 {
+		NoiseStack::get_2d(self, x, y)
+	}
+
+	fn add_to_volume(&self, buffer: &mut [f32], volume: &DensityVolume, xz: f64, y: f64, amplitude: f32) {
+		NoiseStack::add_to_volume(self, buffer, volume, xz, y, amplitude)
+	}
+}
+
+fn check_noise(label: &str, noise: &impl TestNoise, line: &str) {
+	let want = fields(line);
+	assert_eq!(bits(POINTS.iter().map(|p| noise.get(p[0], p[1], p[2]))), want["point"], "{label}: point");
+	assert_eq!(bits(POINTS.iter().map(|p| noise.get_2d(p[0], p[2]))), want["flat"], "{label}: flat");
+	let v = volume();
+	let mut buffer = vec![0.0f32; v.size()];
+	noise.add_to_volume(&mut buffer, &v, VOLUME_XZ_SCALE, VOLUME_Y_SCALE, 1.5);
+	assert_eq!(bits(buffer), want["volume"], "{label}: volume");
+}
+
+#[test]
+fn perlin_noise_matches_vanilla() {
+	for (kind, legacy) in [("perlin", false), ("perlinlegacy", true)] {
+		let all = lines(kind);
+		assert_eq!(all.len(), 3, "{kind} lines");
+		for line in all {
+			let seed: i64 = line.split_once(':').unwrap().0.parse().unwrap();
+			let noise = if legacy {
+				PerlinNoise::new(&mut LegacyRandom::new(seed))
+			} else {
+				PerlinNoise::new(&mut XoroshiroRandom::new(seed))
+			};
+			check_noise(&format!("{kind} {seed}"), &noise, line);
+		}
+	}
+}
+
+#[test]
+fn normal_noises_match_vanilla() {
+	let all = lines("normal");
+	assert_eq!(all.len(), 2 * noises::ALL.len(), "a line for each vanilla noise and seed");
+	for line in all {
+		let (head, _) = line.split_once(": ").unwrap();
+		let (seed, key) = head.split_once(' ').unwrap();
+		let seed: i64 = seed.parse().unwrap();
+		let definition = noises::by_key(key).unwrap_or_else(|| panic!("no Rust noise {key}"));
+		// `Noises.instantiate`: `NormalNoise.create` with the source from the hash of the key.
+		let noise = definition.normal_noise().create(&mut GenerationSeeds::new(seed, false).root().from_hash_of(key));
+		check_noise(&format!("normal {seed} {key}"), &noise, line);
+	}
+}
+
+#[test]
+fn legacy_nether_noises_match_vanilla() {
+	let all = lines("nether");
+	assert_eq!(all.len(), 4);
+	for line in all {
+		let (head, _) = line.split_once(": ").unwrap();
+		let (seed, key) = head.split_once(' ').unwrap();
+		let seed: i64 = seed.parse().unwrap();
+		let noise = noises::by_key(key).unwrap().instantiate(&GenerationSeeds::new(seed, false));
+		check_noise(&format!("nether {seed} {key}"), &noise, line);
+	}
+}
+
+/// The volume fill of a test density function.
+type VolumeFill = Box<dyn Fn(&mut [f32], &DensityVolume)>;
+
+/// A density function of the `dfnoise` lines: its point value and its volume fill.
+struct TestFunction {
+	point: Box<dyn Fn(i32, i32, i32) -> f32>,
+	volume: VolumeFill,
+}
+
+fn shift(kind: ShiftKind, seeds: &GenerationSeeds) -> std::rc::Rc<ShiftSampler> {
+	std::rc::Rc::new(ShiftSampler {
+		kind,
+		noise: noises::SHIFT.instantiate(seeds),
+	})
+}
+
+fn shift_function(s: std::rc::Rc<ShiftSampler>) -> TestFunction {
+	let v = s.clone();
+	TestFunction {
+		point: Box::new(move |x, y, z| s.sample(x, y, z)),
+		volume: Box::new(move |buffer, volume| v.sample_volume(buffer, volume)),
+	}
+}
+
+/// A noise function with shifts. `shift_y` is `None` for `ShiftedXzSampler`.
+fn shifted_function(noise: NoiseSampler, sx: std::rc::Rc<ShiftSampler>, sy: Option<std::rc::Rc<ShiftSampler>>, sz: std::rc::Rc<ShiftSampler>) -> TestFunction {
+	let noise = std::rc::Rc::new(noise);
+	let (n, sx2, sy2, sz2) = (noise.clone(), sx.clone(), sy.clone(), sz.clone());
+	TestFunction {
+		point: Box::new(move |x, y, z| noise.sample_shifted(x, y, z, sx.sample(x, y, z), sy.as_ref().map(|s| s.sample(x, y, z)), sz.sample(x, y, z))),
+		volume: Box::new(move |buffer, volume| {
+			let fill = |s: &ShiftSampler| {
+				let mut b = vec![0.0f32; volume.size()];
+				s.sample_volume(&mut b, volume);
+				b
+			};
+			let (bx, bz) = (fill(&sx2), fill(&sz2));
+			let by = sy2.as_ref().map(|s| fill(s));
+			n.sample_shifted_volume(buffer, volume, &bx, by.as_deref(), &bz);
+		}),
+	}
+}
+
+#[test]
+fn noise_density_functions_match_vanilla() {
+	let all = lines("dfnoise");
+	assert_eq!(all.len(), 12);
+	for line in all {
+		let (head, _) = line.split_once(": ").unwrap();
+		let (seed, name) = head.split_once(' ').unwrap();
+		let seeds = GenerationSeeds::new(seed.parse().unwrap(), false);
+		let function = match name {
+			"shift_a" => shift_function(shift(ShiftKind::ShiftA, &seeds)),
+			"shift_b" => shift_function(shift(ShiftKind::ShiftB, &seeds)),
+			"shift" => shift_function(shift(ShiftKind::Shift, &seeds)),
+			"plain" => {
+				let n = std::rc::Rc::new(NoiseSampler {
+					noise: noises::AQUIFER_BARRIER.instantiate(&seeds),
+					xz_scale: 1.0,
+					y_scale: 0.5,
+				});
+				let v = n.clone();
+				TestFunction {
+					point: Box::new(move |x, y, z| n.sample(x, y, z)),
+					volume: Box::new(move |buffer, volume| v.sample_volume(buffer, volume)),
+				}
+			}
+			"shifted_xz" => shifted_function(
+				NoiseSampler {
+					noise: noises::TEMPERATURE.instantiate(&seeds),
+					xz_scale: 0.25,
+					y_scale: 0.0,
+				},
+				shift(ShiftKind::ShiftA, &seeds),
+				None,
+				shift(ShiftKind::ShiftB, &seeds),
+			),
+			"shifted_xyz" => shifted_function(
+				NoiseSampler {
+					noise: noises::CAVE_CHEESE.instantiate(&seeds),
+					xz_scale: 0.6666666666666666,
+					y_scale: 1.5,
+				},
+				shift(ShiftKind::ShiftA, &seeds),
+				Some(shift(ShiftKind::Shift, &seeds)),
+				shift(ShiftKind::ShiftB, &seeds),
+			),
+			other => panic!("unknown dfnoise {other}"),
+		};
+		let want = fields(line);
+		assert_eq!(bits(BLOCKS.iter().map(|b| (function.point)(b[0], b[1], b[2]))), want["point"], "{head}: point");
+		let v = block_volume();
+		let mut buffer = vec![0.0f32; v.size()];
+		(function.volume)(&mut buffer, &v);
+		assert_eq!(bits(buffer), want["volume"], "{head}: volume");
+	}
+}
+
+/// `Vectors.testSpline`, with the coordinate as an index into the input point.
+fn test_spline() -> CubicSpline<usize> {
+	let inner = SplineBuilder::new(1)
+		.point_with_derivative(-0.85, 0.38, 0.5)
+		.point(-0.2, -0.1)
+		.point_with_derivative(0.45, 0.12, -1.25)
+		.build();
+	let inner_transformed = SplineBuilder::with_transform(1, |v| v * 1.5 - 0.03)
+		.point(-1.0, 0.1)
+		.point_with_derivative(0.0, 0.6, 2.0)
+		.point_with_derivative(0.7, 0.25, 0.0)
+		.build();
+	SplineBuilder::new(0)
+		.point(-1.1, 0.044)
+		.point(-1.02, -0.2222)
+		.point_with_derivative(-0.51, -0.2222, 0.3)
+		.spline(-0.44, inner)
+		.point_with_derivative(-0.18, -0.12, -0.7)
+		.spline(0.03, inner_transformed)
+		.point_with_derivative(0.55, 0.9, 0.25)
+		.build()
+}
+
+#[test]
+fn cubic_spline_matches_vanilla() {
+	let want: Vec<i32> = lines("spline:")[0].split(' ').map(|v| v.parse().unwrap()).collect();
+	let spline = test_spline();
+	let c0s = [-2.0f32, -1.1, -1.05, -1.02, -0.7, -0.51, -0.47, -0.44, -0.3, -0.18, -0.05, 0.03, 0.2, 0.55, 0.8];
+	let c1s = [-1.5f32, -0.85, -0.5, -0.2, 0.0, 0.3, 0.45, 0.7, 1.2];
+	let mut got = Vec::new();
+	for c0 in c0s {
+		for c1 in c1s {
+			let point = [c0, c1];
+			got.push(spline.sample(&mut |c: &usize| point[*c]));
+		}
+	}
+	assert_eq!(bits(got), want);
 }
