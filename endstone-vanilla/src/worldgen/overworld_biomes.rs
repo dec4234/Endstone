@@ -662,10 +662,20 @@ impl OverworldBiomeSource {
 
 	/// `Climate.Sampler.sample`: the climate at a quart position, with the point path.
 	pub fn sample(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> TargetPoint {
+		self.sample_with_context(&mut SamplerContext::uncached(), quart_x, quart_y, quart_z)
+	}
+
+	fn sample_with_context(&self, context: &mut SamplerContext, quart_x: i32, quart_y: i32, quart_z: i32) -> TargetPoint {
 		let (x, y, z) = (quart_x << 2, quart_y << 2, quart_z << 2);
-		let mut context = SamplerContext::uncached();
-		let [t, h, c, e, d, w] = self.samplers.all().map(|s| s.sample(&mut context, x, y, z));
+		let [t, h, c, e, d, w] = self.samplers.all().map(|s| s.sample(context, x, y, z));
 		TargetPoint::new(t, h, c, e, d, w)
+	}
+
+	/// Keep the density caches and climate tree's last result for a single biome search.
+	pub(super) fn locate_sampler(&self) -> impl FnMut(i32, i32, i32) -> &'static str + '_ {
+		let mut context = SamplerContext::cached();
+		let mut last = None;
+		move |x, y, z| self.list.find_value(&self.sample_with_context(&mut context, x, y, z), &mut last)
 	}
 
 	/// `MultiNoiseBiomeSource.getNoiseBiome(TargetPoint)`.

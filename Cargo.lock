@@ -494,6 +494,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "endstone",
+ "endstone-vanilla",
  "log",
  "serde",
  "serde_json",

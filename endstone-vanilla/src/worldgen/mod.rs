@@ -39,6 +39,7 @@
 //! `vanilla_generator` still uses flat layers for the nether.
 
 pub mod aquifer;
+mod biome_search;
 pub mod carver;
 pub mod climate;
 pub mod density;

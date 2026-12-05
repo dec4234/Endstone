@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 endstone.workspace = true
+endstone-vanilla.workspace = true
 log.workspace = true
 anyhow.workspace = true
 serde.workspace = true

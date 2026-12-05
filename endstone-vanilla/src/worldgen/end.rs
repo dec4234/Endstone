@@ -420,6 +420,14 @@ impl TerrainSource for EndGenerator {
 }
 
 impl ChunkGenerator for EndGenerator {
+	fn locate_biome(&self, names: &[&str], origin: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
+		super::biome_search::locate(names, self.possible_biomes(), origin, self.level_min_y(), self.level_max_y() + 1, |x, y, z| self.noise_biome(x, y, z))
+	}
+
+	fn locate_structure(&self, names: &[&str], origin: [i32; 3], loader: Option<&dyn endstone::ChunkLoader>) -> anyhow::Result<Option<endstone::instance::generator::LocatedStructure>> {
+		self.structures.locate(self, names, origin, loader)
+	}
+
 	/// The terrain and the features of the chunk and of its 8 neighbors.
 	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
 		self.features.generate(self, pos, chunk);

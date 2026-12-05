@@ -3,8 +3,16 @@
 use crate::instance::SpawnPoint;
 use crate::instance::chunk::{Chunk, ChunkPos};
 use crate::instance::dimension::DimensionType;
+use crate::instance::loader::ChunkLoader;
 use sandstone::protocol::game::world::anvil::vanilla_biomes;
 use sandstone::protocol::game::world::block_states::AIR;
+
+/// A structure's registry ID and its locate coordinates in blocks.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocatedStructure {
+	pub name: String,
+	pub position: [i32; 3],
+}
 
 /// Makes new chunk columns for one instance. Streaming can call `generate` concurrently on
 /// worker threads. A generator should produce the same chunk regardless of request order.
@@ -15,6 +23,17 @@ pub trait ChunkGenerator: Send + Sync {
 	/// The Y of the first free block above the ground at a block column. The instance uses it
 	/// to find a spawn point.
 	fn surface_y(&self, x: i32, z: i32) -> i32;
+
+	/// Search for one of the structure IDs around a block position, using saved starts from
+	/// the loader when available. The default generator has no structure placements.
+	fn locate_structure(&self, _names: &[&str], _origin: [i32; 3], _loader: Option<&dyn ChunkLoader>) -> anyhow::Result<Option<LocatedStructure>> {
+		Ok(None)
+	}
+
+	/// Find a matching biome in the generator's biome source without generating chunks.
+	fn locate_biome(&self, _names: &[&str], _origin: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
+		None
+	}
 
 	/// The spawn point of a new instance with this generator. The default is the surface at 0, 0
 	/// (`surface_y(0, 0)`). A generator can search for a better point, as the vanilla overworld
@@ -41,6 +60,14 @@ impl<G: ChunkGenerator + ?Sized> ChunkGenerator for Box<G> {
 
 	fn spawn_point(&self) -> SpawnPoint {
 		(**self).spawn_point()
+	}
+
+	fn locate_structure(&self, names: &[&str], origin: [i32; 3], loader: Option<&dyn ChunkLoader>) -> anyhow::Result<Option<LocatedStructure>> {
+		(**self).locate_structure(names, origin, loader)
+	}
+
+	fn locate_biome(&self, names: &[&str], origin: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
+		(**self).locate_biome(names, origin)
 	}
 }
 
@@ -100,6 +127,11 @@ impl ChunkGenerator for FlatGenerator {
 
 	fn surface_y(&self, _x: i32, _z: i32) -> i32 {
 		self.surface_y
+	}
+
+	fn locate_biome(&self, names: &[&str], [x, y, z]: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
+		let name = biome_name(self.template.biome(0, self.template.min_y(), 0)?)?;
+		names.contains(&name).then(|| (name, [x, y.clamp(self.template.min_y() + 1, self.template.max_y()), z]))
 	}
 }
 

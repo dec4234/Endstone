@@ -32,6 +32,10 @@ pub enum ArgumentType {
 	Entity { single: bool },
 	/// A pair of yaw and pitch angles, each of which may start with `~`.
 	Rotation,
+	/// A namespaced resource ID or a tag (`#id`) in the given registry.
+	ResourceOrTagKey(Identifier),
+	/// A resource ID or tag in a registry available to the client.
+	ResourceOrTag(Identifier),
 	/// Three coordinates. `~` is relative to the position of the sender and `^` to the direction
 	/// that the sender looks, for example `~ ~1 ~` or `^ ^ ^5`.
 	Position,
@@ -94,6 +98,8 @@ impl ArgumentType {
 				single,
 			} => Parser::MinecraftEntity(u8::from(*single)),
 			ArgumentType::Rotation => Parser::MinecraftRotation,
+			ArgumentType::ResourceOrTagKey(registry) => Parser::MinecraftResourceOrTagKey(registry.clone()),
+			ArgumentType::ResourceOrTag(registry) => Parser::MinecraftResourceOrTag(registry.clone()),
 			ArgumentType::Position | ArgumentType::Coordinates => Parser::MinecraftVec3,
 		}
 	}
@@ -135,6 +141,26 @@ impl ArgumentValue {
 			}
 			_ => return None,
 		})
+	}
+}
+
+pub(crate) struct ResourceOrTagArgument(pub Parser);
+
+impl sc::ArgumentType<SourceType> for ResourceOrTagArgument {
+	fn parser(&self) -> Parser {
+		self.0.clone()
+	}
+
+	fn read(&self, _source: &Source, rest: &str) -> Result<(usize, sc::ArgumentValue), ArgumentError> {
+		let (prefix, id) = rest.strip_prefix('#').map_or(("", rest), |id| ("#", id));
+		let end = id.find(|c: char| !matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/' | ':')).unwrap_or(id.len());
+		let id = &id[..end];
+		let value = id
+			.strip_prefix(':')
+			.unwrap_or(id)
+			.parse::<Identifier>()
+			.map_err(|_| ArgumentError::translatable("argument.id.invalid", vec![], "Invalid resource location"))?;
+		Ok((prefix.len() + end, sc::ArgumentValue::String(format!("{prefix}{value}"))))
 	}
 }
 

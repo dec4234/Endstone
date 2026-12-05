@@ -1434,16 +1434,16 @@ pub fn check_biome_feature_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	Ok(check)
 }
 
-/// The biomes of a biome tag of an extracted data pack, in the order of the tag, with the nested
+/// The members of a worldgen tag of an extracted data pack, in the order of the tag, with the nested
 /// tags in place and no repeats.
-fn resolve_biome_tag(data_root: &Path, name: &str, out: &mut Vec<String>) -> anyhow::Result<()> {
+fn resolve_worldgen_tag(data_root: &Path, registry: &str, name: &str, out: &mut Vec<String>) -> anyhow::Result<()> {
 	let path = name.strip_prefix("minecraft:").unwrap_or(name);
-	let file = data_root.join("data").join("minecraft").join("tags").join("worldgen").join("biome").join(format!("{path}.json"));
+	let file = data_root.join("data").join("minecraft").join("tags").join("worldgen").join(registry).join(format!("{path}.json"));
 	let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?)?;
 	for entry in value.get("values").and_then(|v| v.as_array()).into_iter().flatten() {
 		let entry = entry.as_str().or_else(|| entry.get("id").and_then(|i| i.as_str())).unwrap_or_default();
 		if let Some(tag) = entry.strip_prefix('#') {
-			resolve_biome_tag(data_root, tag, out)?;
+			resolve_worldgen_tag(data_root, registry, tag, out)?;
 		} else {
 			let full = if entry.contains(':') {
 				entry.to_string()
@@ -1462,7 +1462,7 @@ fn resolve_biome_tag(data_root: &Path, name: &str, out: &mut Vec<String>) -> any
 fn resolve_biomes(data_root: &Path, value: &serde_json::Value) -> anyhow::Result<Vec<String>> {
 	let mut out = Vec::new();
 	match value {
-		serde_json::Value::String(text) if text.starts_with('#') => resolve_biome_tag(data_root, &text[1..], &mut out)?,
+		serde_json::Value::String(text) if text.starts_with('#') => resolve_worldgen_tag(data_root, "biome", &text[1..], &mut out)?,
 		serde_json::Value::String(text) => out.push(text.clone()),
 		serde_json::Value::Array(items) => out.extend(items.iter().filter_map(|i| i.as_str().map(str::to_string))),
 		_ => {}
@@ -1471,14 +1471,14 @@ fn resolve_biomes(data_root: &Path, value: &serde_json::Value) -> anyhow::Result
 }
 
 /// Compare the Rust structure tables (`structure::data`) with `worldgen/structure_set`,
-/// `worldgen/structure`, and the start pools in `worldgen/template_pool` of an extracted data
-/// pack. The biome lists are compared after the tags are resolved.
+/// `worldgen/structure`, structure tags and the start pools in `worldgen/template_pool` of an
+/// extracted data pack. The biome and structure lists are compared after resolving tags.
 pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
-	use super::structure::data::{REQUIRED_OCEAN_MONUMENT_SURROUNDING, START_POOLS, STRUCTURE_SETS, STRUCTURES};
+	use super::structure::data::{REQUIRED_OCEAN_MONUMENT_SURROUNDING, START_POOLS, STRUCTURE_SETS, STRUCTURE_TAGS, STRUCTURES};
 	use super::structure::{FrequencyReduction, PlacementKind, PoolElement, SpreadType, StartHeight, StructureKind, TerrainAdaptation};
 	use serde_json::{Value, json};
 	let mut check = DataCheck {
-		name: "worldgen/structure_set, worldgen/structure, and the start pools".into(),
+		name: "Structure sets, structures, structure tags, and start pools".into(),
 		..DataCheck::default()
 	};
 	let compare = |check: &mut DataCheck, key: &str, ours: Value, theirs: Value| {
@@ -1490,6 +1490,18 @@ pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	};
 	let float = |v: f32| json!((v as f64 * 1e6).round() / 1e6);
 	let pack_float = |v: Option<&Value>, default: f64| json!((v.and_then(Value::as_f64).unwrap_or(default) * 1e6).round() / 1e6);
+
+	let tag_dir = data_root.join("data/minecraft/tags/worldgen/structure");
+	for (name, members) in STRUCTURE_TAGS {
+		let mut pack = Vec::new();
+		resolve_worldgen_tag(data_root, "structure", name, &mut pack)?;
+		compare(&mut check, name, json!(members), json!(pack));
+	}
+	for name in read_json_folder(&tag_dir)?.keys() {
+		if !STRUCTURE_TAGS.iter().any(|(tag, _)| tag == name) {
+			check.differences.push(format!("{name}: no Rust structure tag"));
+		}
+	}
 
 	let sets = read_json_folder(&worldgen_dir(data_root, "structure_set"))?;
 	for set in STRUCTURE_SETS {
@@ -1700,7 +1712,7 @@ pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	}
 
 	let mut surrounding = Vec::new();
-	resolve_biome_tag(data_root, "required_ocean_monument_surrounding", &mut surrounding)?;
+	resolve_worldgen_tag(data_root, "biome", "required_ocean_monument_surrounding", &mut surrounding)?;
 	compare(
 		&mut check,
 		"#minecraft:required_ocean_monument_surrounding",

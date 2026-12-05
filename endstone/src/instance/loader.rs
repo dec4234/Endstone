@@ -21,6 +21,12 @@ pub trait ChunkLoader: Send + Sync {
 	/// chunk, so the saved data stays.
 	fn load(&self, pos: ChunkPos, dimension: &DimensionType) -> anyhow::Result<Option<Chunk>>;
 
+	/// The registry IDs of valid structure starts in a saved chunk.
+	/// `None` means no saved metadata is available. An empty list means there are no starts.
+	fn structure_starts(&self, _pos: ChunkPos) -> anyhow::Result<Option<Vec<String>>> {
+		Ok(None)
+	}
+
 	/// Write a chunk. After an error, the chunk keeps its save flag, so the next save tries again.
 	fn save(&self, chunk: &Chunk) -> anyhow::Result<()>;
 

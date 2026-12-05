@@ -25,6 +25,7 @@ pub mod blockstate;
 pub mod data;
 pub mod end_city;
 pub mod jigsaw;
+mod locate;
 pub mod mineshaft;
 pub mod monument;
 pub mod piece;
@@ -864,55 +865,59 @@ impl StructureState {
 	fn tries_with_pieces(&self, source: &dyn StructureSource, pos: ChunkPos) -> Vec<(StructureTry, Option<Vec<Piece>>)> {
 		let mut tries = Vec::new();
 		for set in &self.sets {
-			if !self.is_structure_chunk(source, set, pos.x, pos.z) {
-				continue;
-			}
-			if let [(name, _)] = set.structures {
-				if let Some(def) = structure(name) {
-					let (result, pieces) = start::try_structure(self, source, def, pos);
-					tries.push((
-						StructureTry {
-							structure: def.name,
-							result,
-						},
-						pieces,
-					));
-				}
-				continue;
-			}
-			let mut options: Vec<(&'static str, i32)> = set.structures.to_vec();
-			let mut random = WorldgenRandom::new(Random::Legacy(LegacyRandom::new(0)));
-			random.set_large_feature_seed(self.seed, pos.x, pos.z);
-			let mut total: i32 = options.iter().map(|(_, w)| *w).sum();
-			while !options.is_empty() && total > 0 {
-				let mut choice = random.next_int_bounded(total);
-				let mut index = 0;
-				for (_, weight) in &options {
-					choice -= weight;
-					if choice < 0 {
-						break;
-					}
-					index += 1;
-				}
-				let index = index.min(options.len() - 1);
-				let (name, weight) = options[index];
-				let (result, pieces) = structure(name).map_or((TryResult::Unsupported, None), |def| start::try_structure(self, source, def, pos));
-				let valid = matches!(result, TryResult::Valid(..));
+			self.try_set(source, set, pos, &mut tries);
+		}
+		tries
+	}
+
+	fn try_set(&self, source: &dyn StructureSource, set: &StructureSetDef, pos: ChunkPos, tries: &mut Vec<(StructureTry, Option<Vec<Piece>>)>) {
+		if !self.is_structure_chunk(source, set, pos.x, pos.z) {
+			return;
+		}
+		if let [(name, _)] = set.structures {
+			if let Some(def) = structure(name) {
+				let (result, pieces) = start::try_structure(self, source, def, pos);
 				tries.push((
 					StructureTry {
-						structure: name,
+						structure: def.name,
 						result,
 					},
 					pieces,
 				));
-				if valid {
+			}
+			return;
+		}
+		let mut options: Vec<(&'static str, i32)> = set.structures.to_vec();
+		let mut random = WorldgenRandom::new(Random::Legacy(LegacyRandom::new(0)));
+		random.set_large_feature_seed(self.seed, pos.x, pos.z);
+		let mut total: i32 = options.iter().map(|(_, w)| *w).sum();
+		while !options.is_empty() && total > 0 {
+			let mut choice = random.next_int_bounded(total);
+			let mut index = 0;
+			for (_, weight) in &options {
+				choice -= weight;
+				if choice < 0 {
 					break;
 				}
-				options.remove(index);
-				total -= weight;
+				index += 1;
 			}
+			let index = index.min(options.len() - 1);
+			let (name, weight) = options[index];
+			let (result, pieces) = structure(name).map_or((TryResult::Unsupported, None), |def| start::try_structure(self, source, def, pos));
+			let valid = matches!(result, TryResult::Valid(..));
+			tries.push((
+				StructureTry {
+					structure: name,
+					result,
+				},
+				pieces,
+			));
+			if valid {
+				break;
+			}
+			options.remove(index);
+			total -= weight;
 		}
-		tries
 	}
 
 	/// The structure starts of a chunk (`createStructures`). The state keeps the chunks with

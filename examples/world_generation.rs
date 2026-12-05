@@ -1,10 +1,8 @@
 //! Generate the Overworld, Nether, and End from one world seed.
 //!
 //! Players start at the vanilla world spawn of the Overworld. The Overworld has the vanilla
-//! biomes, terrain, aquifers, surface blocks, ore veins, caves, ores, and snow and ice. It has no
-//! other features (trees, grass) and no structures yet. The Nether uses flat layers. The End has
-//! its main island, outer islands, five biomes, and its features (the obsidian spikes, chorus
-//! plants, small islands, and return gateways), but no end cities.
+//! biomes, terrain, features, and supported structures. The Nether uses flat layers. The End
+//! has its islands, biomes, features, and end cities when structure templates are available.
 //!
 //! Chunk streaming uses the configured workers for generation. Use `--release`.
 //!
@@ -12,11 +10,14 @@
 //! use the `vanilla` example with its Anvil world storage.
 //! Players join in Creative mode and can double-tap jump to fly.
 //!
-//! Run: `cargo run --release --example world_generation -- [seed]`. The seed is a number or a text, as the
-//! vanilla `level-seed` (the default is `Endstone`). Then in the game:
+//! Run with `cargo run --release --example world_generation -- [seed] [server.jar]`.
+//! The seed is a number or text (default `Endstone`). Pass a Minecraft 26.3 server jar to
+//! enable template-backed structures such as villages. Then in the game:
 //! - `/dimension <overworld|the_nether|the_end>`: go to the spawn point of a dimension.
 //! - In the End, try `/tp 1100 100 0` to fly over the outer islands.
 //! - `/worldgen`: show the seed, your biome, and the generator of each dimension.
+//! - `/locate structure stronghold` or `/locate biome cherry_grove`: find a destination.
+//! - Place a bell and run `/locate poi meeting` to find it.
 
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::event::PlayerPreJoin;
@@ -26,8 +27,12 @@ use endstone::player::gamemode::GameMode;
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
 use endstone_examples::ExampleTools;
+use endstone_vanilla::commands::locate_command;
 use endstone_vanilla::worldgen::seed::parse_seed;
-use endstone_vanilla::{has_vanilla_terrain, vanilla_generator};
+use endstone_vanilla::worldgen::structure::template::StructureTemplates;
+use endstone_vanilla::{has_vanilla_terrain, vanilla_generator_with_templates};
+use std::path::Path;
+use std::sync::Arc;
 
 /// The default seed text, the same as one of the reference worlds of milestone 16.
 const DEFAULT_SEED: &str = "Endstone";
@@ -54,6 +59,7 @@ impl Worlds {
 struct WorldGeneration {
 	seed_text: String,
 	seed: i64,
+	templates: Option<Arc<StructureTemplates>>,
 }
 
 impl Plugin for WorldGeneration {
@@ -66,14 +72,12 @@ impl Plugin for WorldGeneration {
 		for (name, dimension) in [("overworld", DimensionType::OVERWORLD), ("the_nether", DimensionType::THE_NETHER), ("the_end", DimensionType::THE_END)] {
 			// The instance takes its spawn point from the generator: the vanilla world spawn in the
 			// Overworld.
-			let mut instance = Instance::new(dimension, vanilla_generator(&dimension, self.seed));
+			let mut instance = Instance::new(dimension, vanilla_generator_with_templates(&dimension, self.seed, self.templates.clone()));
 			instance.flat = !has_vanilla_terrain(&dimension);
 			let terrain = if instance.flat {
 				"flat layers"
-			} else if dimension.name == DimensionType::OVERWORLD.name {
-				"vanilla terrain with ores and snow, without trees and structures"
 			} else {
-				"vanilla terrain"
+				"vanilla terrain and features"
 			};
 			dimensions.push(Dimension {
 				name,
@@ -98,6 +102,7 @@ impl Plugin for WorldGeneration {
 			go_to_dimension(ctx, cmd.player()?, name)
 		})));
 		ctx.commands.register(literal("worldgen").executes(|ctx, cmd| show_info(ctx, cmd.player()?)));
+		ctx.commands.register(locate_command());
 	}
 }
 
@@ -128,7 +133,9 @@ async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("endstone.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 
-	let seed_text = std::env::args().nth(1).unwrap_or_else(|| DEFAULT_SEED.to_string());
+	let mut args = std::env::args_os().skip(1);
+	let seed_text = args.next().map_or_else(|| DEFAULT_SEED.to_owned(), |seed| seed.to_string_lossy().into_owned());
+	let templates = args.next().map(|jar| StructureTemplates::from_jar(Path::new(&jar)).map(Arc::new)).transpose()?;
 	// An empty seed text gives a random seed in vanilla. Here it gives seed 0.
 	let seed = parse_seed(&seed_text).unwrap_or(0);
 	log::info!("World seed: {seed_text} ({seed})");
@@ -137,6 +144,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(WorldGeneration {
 			seed_text,
 			seed,
+			templates,
 		})
 		.plugin(LoggingPlugin)
 		.plugin(ExampleTools)

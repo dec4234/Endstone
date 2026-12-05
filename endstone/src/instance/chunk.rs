@@ -118,6 +118,11 @@ impl Section {
 		self.non_air == 0
 	}
 
+	/// Iterate through this section's states in YZX order, with X changing fastest.
+	pub fn block_states(&self) -> impl Iterator<Item = u16> + '_ {
+		(0..SECTION_BLOCKS).map(|index| self.get(index) as u16)
+	}
+
 	/// A section from its block states (YZX order) and its biomes. The states must be valid
 	/// state IDs.
 	pub(crate) fn from_states(states: Box<[u16; SECTION_BLOCKS]>, biomes: [u16; SECTION_BIOMES]) -> Self {

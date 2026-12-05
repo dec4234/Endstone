@@ -28,6 +28,18 @@ fn random_spread_gives_the_vanilla_placement_chunks() {
 }
 
 #[test]
+fn locate_uses_vanilla_start_chunks_and_offsets() {
+	use endstone::instance::generator::ChunkGenerator;
+
+	let generator = OverworldGenerator::new(12345, DimensionType::OVERWORLD);
+	let buried_treasure = generator.locate_structure(&["minecraft:buried_treasure"], [-3080, 67, 2696], None).unwrap().unwrap();
+	assert_eq!(buried_treasure.position, [-3079, 0, 2697]);
+	let stronghold = generator.locate_structure(&["minecraft:stronghold"], [0, 64, 0], None).unwrap().unwrap();
+	assert_eq!(stronghold.position, [-560, 0, -1648]);
+	assert!(generator.locate_structure(&["minecraft:end_city"], [0, 64, 0], None).unwrap().is_none());
+}
+
+#[test]
 fn the_overworld_starts_match_vanilla() {
 	let generator = OverworldGenerator::new(12345, DimensionType::OVERWORLD);
 	let rings = &generator.structures().ring_positions(&generator)["minecraft:strongholds"];

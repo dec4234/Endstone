@@ -507,6 +507,14 @@ impl TerrainSource for OverworldGenerator {
 }
 
 impl ChunkGenerator for OverworldGenerator {
+	fn locate_biome(&self, names: &[&str], origin: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
+		super::biome_search::locate(names, self.possible_biomes(), origin, self.level_min_y(), self.level_max_y() + 1, self.biomes.locate_sampler())
+	}
+
+	fn locate_structure(&self, names: &[&str], origin: [i32; 3], loader: Option<&dyn endstone::ChunkLoader>) -> anyhow::Result<Option<endstone::instance::generator::LocatedStructure>> {
+		self.structures.locate(self, names, origin, loader)
+	}
+
 	/// The terrain (`TerrainSource::terrain`), then the features of the chunk and of its 8
 	/// neighbors (`FeatureStage`). The postprocessing list is not kept yet.
 	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {

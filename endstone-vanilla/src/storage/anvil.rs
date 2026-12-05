@@ -171,6 +171,27 @@ fn keep_old_data(old: anvil::Chunk, new: &mut anvil::Chunk, chunk: &Chunk) {
 }
 
 impl ChunkLoader for AnvilChunkLoader {
+	fn structure_starts(&self, pos: ChunkPos) -> anyhow::Result<Option<Vec<String>>> {
+		let Some(Some(chunk)) = self.with_region(pos, false, |region| Ok(region.read_chunk(pos.x, pos.z)?))? else {
+			return Ok(None);
+		};
+		let Some(NbtTag::Compound(structures)) = chunk.other.get("structures") else {
+			return Ok(None);
+		};
+		let starts = match structures.get("starts") {
+			Some(NbtTag::Compound(starts)) => starts
+				.iter()
+				.filter_map(|(name, value)| {
+					let NbtTag::Compound(start) = value else { return None };
+					let id = start.get_string("id")?;
+					(id != "INVALID").then(|| name.clone())
+				})
+				.collect(),
+			_ => Vec::new(),
+		};
+		Ok(Some(starts))
+	}
+
 	fn load(&self, pos: ChunkPos, dimension: &DimensionType) -> anyhow::Result<Option<Chunk>> {
 		let Some(Some(anvil_chunk)) = self.with_region(pos, false, |region| Ok(region.read_chunk(pos.x, pos.z)?))? else {
 			return Ok(None);
@@ -290,6 +311,15 @@ mod tests {
 		let packet = ChunkDataUpdateLightPacket::new(0, 0, chunk.to_packet_data(), no_light(&DimensionType::OVERWORLD));
 		let mut vanilla = anvil::Chunk::from_packet(&packet, &dimension).unwrap();
 		vanilla.other.add("InhabitedTime", 77i64);
+		let mut starts = NbtCompound::new_no_name();
+		for (name, id) in [("minecraft:village_plains", "minecraft:village_plains"), ("minecraft:mineshaft", "INVALID")] {
+			let mut start = NbtCompound::new_no_name();
+			start.add("id", id);
+			starts.add(name, start);
+		}
+		let mut structures = NbtCompound::new_no_name();
+		structures.add("starts", starts);
+		vanilla.other.add("structures", structures);
 		for x in [1, 2] {
 			let mut chest = NbtCompound::new_no_name();
 			chest.add("id", "minecraft:chest");
@@ -304,6 +334,7 @@ mod tests {
 		let mut loaded = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
 		loaded.set_block(2, -60, 1, AIR);
 		loader.save(&loaded).unwrap();
+		assert_eq!(loader.structure_starts(pos).unwrap(), Some(vec!["minecraft:village_plains".to_owned()]));
 
 		let saved = RegionFile::open(dir.join("r.0.0.mca")).unwrap().read_chunk(0, 0).unwrap().unwrap();
 		assert_eq!(saved.other.get("InhabitedTime"), Some(&NbtTag::Long(77)));

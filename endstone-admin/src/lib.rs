@@ -28,11 +28,10 @@
 //! ```
 
 mod commands;
-mod teleport;
 pub mod lists;
 
 pub use commands::game_mode_command;
-pub use teleport::teleport_command;
+pub use endstone_vanilla::commands::teleport_command;
 
 use endstone::event::PlayerPreJoin;
 use endstone::network::login::GameProfile;

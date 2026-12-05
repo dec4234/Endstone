@@ -33,11 +33,12 @@ use crate::event::{Event, PlayerCommand};
 use crate::game::GameContext;
 use crate::player::{PlayerId, Vec3};
 use crate::text::{TextColor, TextComponent};
-use argument::{PlayerArgument, PositionArgument};
+use argument::{PlayerArgument, PositionArgument, ResourceOrTagArgument};
 use log::info;
-use sandstone::game::command::{CommandGraph, CommandSource, EnumArgument, NodeId, Suggestion};
+use sandstone::game::command::{CommandGraph, CommandSource, EnumArgument, NodeId, Suggestion, ask_server};
 use sandstone::protocol::packets::{CommandsGraphPacket, Packet, SystemChatMessagePacket};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
+use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 
@@ -48,7 +49,16 @@ pub const CONSOLE_PERMISSION_LEVEL: u8 = 4;
 pub type CommandResult = Result<(), CommandError>;
 
 type Requirement = Arc<dyn Fn(&GameContext, CommandSender) -> bool + Send + Sync>;
-type SuggestionProvider = Arc<dyn Fn(&GameContext, CommandSender, &str) -> Vec<String> + Send + Sync>;
+type Suggest = dyn Fn(&GameContext, CommandSender, &str) -> Vec<String> + Send + Sync;
+
+#[derive(Clone)]
+struct SuggestionProvider(Arc<Suggest>);
+
+impl Debug for SuggestionProvider {
+	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+		f.write_str("SuggestionProvider")
+	}
+}
 
 type Handler = dyn Fn(&mut GameContext, &CommandContext) -> CommandResult + Send + Sync;
 
@@ -168,7 +178,7 @@ impl Arguments {
 		}
 	}
 
-	/// The value of a `Word`, `Quoted`, `Greedy` or `Enum` argument.
+	/// The value of a string, enum or resource key argument.
 	pub fn string(&self, name: &str) -> Option<&str> {
 		match self.get(name)? {
 			ArgumentValue::String(v) => Some(v),
@@ -305,12 +315,14 @@ impl CommandNode {
 
 	/// Suggestions for an argument node. `f` gets the text that the player typed for the
 	/// argument, and the server keeps only the values that start with it (case is ignored).
+	/// Resource-or-tag arguments use the results of `f` directly so providers can match
+	/// a short input such as `strong` to a full ID such as `minecraft:stronghold`.
 	///
 	/// # Panics
 	/// If this is a literal node.
 	pub fn suggests(mut self, f: impl Fn(&GameContext, CommandSender, &str) -> Vec<String> + Send + Sync + 'static) -> Self {
 		assert!(matches!(self.kind, NodeKind::Argument { .. }), "only an argument node can have suggestions");
-		self.suggestions = Some(Arc::new(f));
+		self.suggestions = Some(SuggestionProvider(Arc::new(f)));
 		self
 	}
 
@@ -340,6 +352,7 @@ impl Debug for CommandNode {
 #[derive(Debug, Default)]
 pub struct Commands {
 	graph: CommandGraph<SourceType, Executor>,
+	resource_suggestions: HashMap<NodeId, SuggestionProvider>,
 	/// The tree changed, so the players must get a new Commands packet.
 	dirty: bool,
 }
@@ -364,6 +377,7 @@ impl Commands {
 	}
 
 	fn insert(&mut self, parent: NodeId, node: CommandNode) {
+		let mut suggestions = node.suggestions;
 		let g = &mut self.graph;
 		let id = match node.kind {
 			NodeKind::Literal(name) => g.add_literal(parent, name),
@@ -373,6 +387,16 @@ impl Commands {
 			} => match ty {
 				ArgumentType::Player => g.add_typed_argument(parent, name, PlayerArgument),
 				ArgumentType::Position => g.add_typed_argument(parent, name, PositionArgument),
+				ty @ (ArgumentType::ResourceOrTagKey(_) | ArgumentType::ResourceOrTag(_)) => {
+					let id = g.add_typed_argument(parent, name, ResourceOrTagArgument(ty.parser()));
+					if let Some(provider) = suggestions.take() {
+						self.resource_suggestions.insert(id, provider);
+					}
+					if self.resource_suggestions.contains_key(&id) {
+						g.set_suggestions(id, Some(ask_server()));
+					}
+					id
+				}
 				ArgumentType::Enum(values) => g.add_typed_argument(parent, name, EnumArgument::new(values)),
 				// Sandstone reads the other types with the Brigadier rules of the parser.
 				other => g.add_argument(parent, name, other.parser()),
@@ -381,8 +405,8 @@ impl Commands {
 		if let Some(requirement) = node.requirement {
 			g.set_requirement(id, move |s: &Source| requirement(s.ctx, s.sender));
 		}
-		if let Some(provider) = node.suggestions {
-			g.set_suggestion_provider(id, move |s: &Source, partial| provider(s.ctx, s.sender, partial).into_iter().map(Suggestion::new).collect());
+		if let Some(provider) = suggestions {
+			g.set_suggestion_provider(id, move |s: &Source, partial| (provider.0)(s.ctx, s.sender, partial).into_iter().map(Suggestion::new).collect());
 		}
 		if let Some(executor) = node.executor {
 			g.set_handler(id, executor);
@@ -396,6 +420,9 @@ impl Commands {
 	pub fn unregister(&mut self, name: &str) -> bool {
 		let root = self.graph.root();
 		let removed = self.graph.remove(root, name).is_some();
+		if removed {
+			self.resource_suggestions.retain(|&id, _| self.graph.node(id).argument_type().is_some());
+		}
 		self.dirty |= removed;
 		removed
 	}
@@ -441,7 +468,14 @@ impl Commands {
 			ctx,
 			sender,
 		};
-		self.graph.suggest(&source, text)
+		let mut suggestions = self.graph.suggest(&source, text);
+		let partial = &text[suggestions.start..suggestions.start + suggestions.length];
+		for provider in suggestions.nodes.iter().filter_map(|id| self.resource_suggestions.get(id)) {
+			suggestions.matches.extend((provider.0)(ctx, sender, partial).into_iter().map(Suggestion::new));
+		}
+		suggestions.matches.sort_by(|a, b| a.text.cmp(&b.text));
+		suggestions.matches.dedup_by(|a, b| a.text == b.text);
+		suggestions
 	}
 
 	/// The Commands packet with only the nodes that `sender` can use.

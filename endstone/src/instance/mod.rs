@@ -394,6 +394,16 @@ impl Instance {
 		self
 	}
 
+	/// Share this instance's generator with a worker.
+	pub fn generator(&self) -> Arc<dyn ChunkGenerator> {
+		self.generator.clone()
+	}
+
+	/// Share this instance's chunk loader with a worker, if it has one.
+	pub fn loader(&self) -> Option<Arc<dyn ChunkLoader>> {
+		self.loader.clone()
+	}
+
 	pub fn with_save_policy(mut self, policy: SavePolicy) -> Self {
 		self.save_policy = policy;
 		self
@@ -486,6 +496,12 @@ impl Instance {
 	/// A loaded chunk.
 	pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
 		self.chunks.get(&pos)
+	}
+
+	/// Snapshot a chunk in memory, including an unloaded chunk whose save is still pending.
+	/// The snapshot shares block arrays with the live chunk until they change.
+	pub fn chunk_snapshot(&self, pos: ChunkPos) -> Option<Chunk> {
+		self.chunk(pos).or_else(|| self.pending_saves.get(&pos).map(|(_, chunk)| chunk.as_ref())).map(Chunk::save_copy)
 	}
 
 	pub fn is_chunk_loaded(&self, pos: ChunkPos) -> bool {

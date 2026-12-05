@@ -28,19 +28,23 @@ def full(key):
     return key if ':' in key else 'minecraft:' + key
 
 
-def biome_tag(name):
-    """The biomes of a biome tag, in the order of the tag (nested tags in place, no repeats)."""
+def tag(registry, name):
+    """The entries of a tag in order, with nested tags resolved and duplicates removed."""
     out = []
     parts = short(name).split('/')
     parts[-1] += '.json'
-    for value in load('tags', 'worldgen', 'biome', *parts)['values']:
+    for value in load('tags', 'worldgen', registry, *parts)['values']:
         if isinstance(value, dict):
             value = value['id']
-        items = biome_tag(value[1:]) if value.startswith('#') else [full(value)]
+        items = tag(registry, value[1:]) if value.startswith('#') else [full(value)]
         for item in items:
             if item not in out:
                 out.append(item)
     return out
+
+
+def biome_tag(name):
+    return tag('biome', name)
 
 
 def biomes(value):
@@ -209,6 +213,14 @@ w('')
 
 w('/// The biome tag `minecraft:required_ocean_monument_surrounding`, resolved.')
 w(f'pub static REQUIRED_OCEAN_MONUMENT_SURROUNDING: &[&str] = {str_list(biome_tag("required_ocean_monument_surrounding"))};')
+w('')
+
+w('/// The structure tags (`tags/worldgen/structure`), with nested tags resolved.')
+w('pub static STRUCTURE_TAGS: &[(&str, &[&str])] = &[')
+for filename in sorted(os.listdir(os.path.join(D, 'tags', 'worldgen', 'structure'))):
+    name = filename.removesuffix('.json')
+    w(f'\t({rs(full(name))}, {str_list(tag("structure", name))}),')
+w('];')
 w('')
 
 w('/// The start pools of the jigsaw structures (`worldgen/template_pool`): the elements and their')

@@ -1,28 +1,40 @@
-use endstone::command::{ArgumentType, CommandNode, argument, literal};
+use endstone::command::{ArgumentType, CommandNode, Commands, argument, literal};
 use endstone::entity::ai::{Random, eye_height, yaw_of};
 use endstone::instance::dimension::DimensionType;
 use endstone::sandstone::game::command::{Coordinates, EntitySelector};
 use endstone::{CommandContext, CommandError, CommandResult, CommandSender, EntityRef, GameContext, InstanceId, Location, Vec3};
 
+pub(super) fn register(commands: &mut Commands) {
+	for name in ["tp", "teleport"] {
+		commands.register(command(name, true).permission(2));
+	}
+}
+
 /// Build the Java Edition teleport command tree for either `tp` or `teleport`.
 /// Apply the root permission before registering the command on an operator-only server.
 pub fn teleport_command(name: &str) -> CommandNode {
+	command(name, false)
+}
+
+fn command(name: &str, respect_combat: bool) -> CommandNode {
+	let to_pos = move |ctx: &mut GameContext, cmd: &CommandContext| teleport_to_position(ctx, cmd, false, respect_combat);
+	let to_ent = move |ctx: &mut GameContext, cmd: &CommandContext| to_entity(ctx, cmd, respect_combat);
 	let facing_entity = entity_argument("facing_entity", true)
-		.executes(to_position)
-		.then(literal("feet").executes(to_position))
-		.then(literal("eyes").executes(|ctx, cmd| teleport_to_position(ctx, cmd, true)));
+		.executes(to_pos)
+		.then(literal("feet").executes(to_pos))
+		.then(literal("eyes").executes(move |ctx, cmd| teleport_to_position(ctx, cmd, true, respect_combat)));
 	let location = argument("location", ArgumentType::Coordinates)
-		.executes(to_position)
-		.then(argument("rotation", ArgumentType::Rotation).executes(to_position))
+		.executes(to_pos)
+		.then(argument("rotation", ArgumentType::Rotation).executes(to_pos))
 		.then(
 			literal("facing")
-				.then(argument("facing_location", ArgumentType::Coordinates).executes(to_position))
+				.then(argument("facing_location", ArgumentType::Coordinates).executes(to_pos))
 				.then(literal("entity").then(facing_entity)),
 		);
-	literal(name).then(argument("location", ArgumentType::Coordinates).executes(to_position)).then(
+	literal(name).then(argument("location", ArgumentType::Coordinates).executes(to_pos)).then(
 		entity_argument("targets", false)
-			.executes(to_entity)
-			.then(entity_argument("destination", true).executes(to_entity))
+			.executes(to_ent)
+			.then(entity_argument("destination", true).executes(to_ent))
 			.then(location),
 	)
 }
@@ -37,11 +49,12 @@ fn entity_argument(name: &str, single: bool) -> CommandNode {
 	.suggests(|ctx, _, _| ctx.players.values().map(|p| p.name.clone()).collect())
 }
 
-fn to_entity(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
+fn to_entity(ctx: &mut GameContext, cmd: &CommandContext, respect_combat: bool) -> CommandResult {
 	let (targets, destination) = match cmd.args.entity("destination") {
 		Some(destination) => (targets(ctx, cmd)?, destination),
 		None => (vec![cmd.player()?.into()], cmd.args.entity("targets").ok_or("Specify a destination")?),
 	};
+	check_combat(ctx, &targets, respect_combat)?;
 	let destination = one_entity(ctx, cmd.sender, destination)?;
 	let (instance, location) = entity_location(ctx, destination).ok_or("The destination entity is gone")?;
 	for target in targets {
@@ -50,14 +63,11 @@ fn to_entity(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
 	reply(ctx, cmd, instance, location.position)
 }
 
-fn to_position(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
-	teleport_to_position(ctx, cmd, false)
-}
-
-fn teleport_to_position(ctx: &mut GameContext, cmd: &CommandContext, face_eyes: bool) -> CommandResult {
+fn teleport_to_position(ctx: &mut GameContext, cmd: &CommandContext, face_eyes: bool, respect_combat: bool) -> CommandResult {
 	let (instance, origin) = command_origin(ctx, cmd.sender).ok_or("There is no instance for this command")?;
 	let position = resolve_position(cmd.args.coordinates("location").ok_or("Specify a position")?, origin);
 	let targets = targets(ctx, cmd)?;
+	check_combat(ctx, &targets, respect_combat)?;
 	let facing = if let Some(selector) = cmd.args.entity("facing_entity") {
 		let target = one_entity(ctx, cmd.sender, selector)?;
 		let (_, location) = entity_location(ctx, target).ok_or("The entity to face is gone")?;
@@ -95,6 +105,13 @@ fn teleport_to_position(ctx: &mut GameContext, cmd: &CommandContext, face_eyes: 
 		teleport(ctx, target, instance, location)?;
 	}
 	reply(ctx, cmd, instance, position)
+}
+
+fn check_combat(ctx: &GameContext, targets: &[EntityRef], respect_combat: bool) -> CommandResult {
+	if respect_combat && targets.iter().any(|target| matches!(target, EntityRef::Player(id) if crate::pvp::combat_tagged(ctx, *id))) {
+		return Err("That player is in combat".into());
+	}
+	Ok(())
 }
 
 fn resolve_position(coordinates: &Coordinates, origin: Location) -> Vec3 {

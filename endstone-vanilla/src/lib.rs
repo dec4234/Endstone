@@ -3,7 +3,7 @@
 //! `VanillaPlugin` opens a level folder in the vanilla 26.x layout: it makes the three vanilla
 //! dimensions as instances that load and save Anvil region files, reads and writes `level.dat`,
 //! holds `session.lock`, and saves player data, so each player comes back where the player left.
-//! It also adds the vanilla commands `/tp` and `/gamemode` (see `commands`), and a player respawns
+//! It also adds `/tp`, `/gamemode` and `/locate` (see `commands`), and a player respawns
 //! in the overworld. `DeathPlugin` (see `death`) adds the death messages and the item drops.
 //! `SurvivalPlugin` (see `survival`) adds fall damage, hunger, eating, the damage of the world
 //! and the status effects (see `effects`). `BlocksPlugin` (see `blocks`) adds the vanilla
@@ -38,6 +38,7 @@ pub use survival::SurvivalPlugin;
 use crate::storage::LevelStorage;
 use crate::storage::anvil::AnvilChunkLoader;
 use crate::storage::level_dat::{LevelData, SessionLock, WorldSpawn};
+use crate::worldgen::structure::template::StructureTemplates;
 use endstone::event::{InstanceSave, PlayerPreJoin, PlayerRespawn};
 use endstone::instance::SpawnPoint;
 use endstone::instance::dimension::{DimensionKey, DimensionType};
@@ -46,6 +47,7 @@ use endstone::{GameContext, Instance, InstanceId, Plugin, Priority, SavePolicy};
 use log::{error, info, warn};
 use sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, END_STONE, GRASS_BLOCK, NETHERRACK};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Vanilla saves every 6000 ticks (5 minutes at 20 TPS).
 pub const AUTOSAVE_INTERVAL_TICKS: u64 = 6000;
@@ -58,10 +60,14 @@ pub fn vanilla_instances() -> Vec<Instance> {
 /// The vanilla dimensions with the vanilla terrain of the world seed `seed`, where Endstone has
 /// it (see `vanilla_generator`).
 pub fn vanilla_instances_with_seed(seed: i64) -> Vec<Instance> {
+	seeded_instances(seed, None)
+}
+
+fn seeded_instances(seed: i64, templates: Option<Arc<StructureTemplates>>) -> Vec<Instance> {
 	VANILLA_DIMENSIONS
 		.into_iter()
 		.map(|dimension| {
-			let mut instance = Instance::new(dimension, vanilla_generator(&dimension, seed));
+			let mut instance = Instance::new(dimension, vanilla_generator_with_templates(&dimension, seed, templates.clone()));
 			instance.flat = !has_vanilla_terrain(&dimension);
 			instance
 		})
@@ -86,9 +92,26 @@ pub fn has_vanilla_terrain(dimension: &DimensionType) -> bool {
 /// `FEATURES.md`). The generators run on the game loop (milestone 16.4 moves them to worker
 /// threads).
 pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkGenerator> {
+	vanilla_generator_with_templates(dimension, seed, None)
+}
+
+/// The vanilla generator with an optional template source for structures such as villages.
+pub fn vanilla_generator_with_templates(dimension: &DimensionType, seed: i64, templates: Option<Arc<StructureTemplates>>) -> Box<dyn ChunkGenerator> {
 	match dimension.name {
-		n if n == DimensionType::OVERWORLD.name => Box::new(worldgen::overworld::OverworldGenerator::new(seed, *dimension)),
-		n if n == DimensionType::THE_END.name => Box::new(worldgen::end::EndGenerator::new(seed, *dimension)),
+		n if n == DimensionType::OVERWORLD.name => {
+			let mut generator = worldgen::overworld::OverworldGenerator::new(seed, *dimension);
+			if templates.is_some() {
+				generator.set_structure_templates(templates);
+			}
+			Box::new(generator)
+		}
+		n if n == DimensionType::THE_END.name => {
+			let mut generator = worldgen::end::EndGenerator::new(seed, *dimension);
+			if templates.is_some() {
+				generator.set_structure_templates(templates);
+			}
+			Box::new(generator)
+		}
 		_ => Box::new(flat_vanilla_generator(dimension)),
 	}
 }
@@ -122,6 +145,13 @@ impl VanillaPlugin {
 	/// `vanilla_instances_with_seed`).
 	pub fn open(level_name: impl Into<std::path::PathBuf>) -> anyhow::Result<Self> {
 		Self::open_with(level_name, vanilla_instances_with_seed)
+	}
+
+	/// Open a world with a template source for generating and locating structures such as villages.
+	/// Use `StructureTemplates::from_jar` or `StructureTemplates::from_folder` to supply the vanilla data.
+	pub fn open_with_structure_templates(level_name: impl Into<std::path::PathBuf>, templates: StructureTemplates) -> anyhow::Result<Self> {
+		let templates = Arc::new(templates);
+		Self::open_with(level_name, |seed| seeded_instances(seed, Some(templates)))
 	}
 
 	/// Use other instances. Each instance must have a different dimension key. New players go to

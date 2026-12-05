@@ -218,23 +218,28 @@ pub fn spawn_pos_in_chunk(chunk: &Chunk, rules: &HeightmapRules) -> Option<(i32,
 /// finished chunk at a position.
 pub fn initial_spawn(origin: (i32, i32), rules: &HeightmapRules, mut chunk_at: impl FnMut(ChunkPos) -> Chunk) -> (i32, i32, i32) {
 	let center = ChunkPos::of_block(origin.0, origin.1);
-	let mut spawn = (center.x * 16 + 8, SPAWN_HEIGHT, center.z * 16 + 8);
-	let (mut x, mut z, mut dx, mut dz) = (0i32, 0i32, 0i32, -1i32);
-	for _ in 0..11 * 11 {
-		if (-5..=5).contains(&x) && (-5..=5).contains(&z) {
-			let chunk = chunk_at(ChunkPos::new(center.x + x, center.z + z));
-			if let Some(found) = spawn_pos_in_chunk(&chunk, rules) {
-				spawn = found;
-				break;
-			}
+	for (x, z) in horizontal_spiral(5) {
+		let chunk = chunk_at(ChunkPos::new(center.x + x, center.z + z));
+		if let Some(found) = spawn_pos_in_chunk(&chunk, rules) {
+			return found;
 		}
+	}
+	(center.x * 16 + 8, SPAWN_HEIGHT, center.z * 16 + 8)
+}
+
+/// Visit a square from its center, starting east and turning south.
+pub(crate) fn horizontal_spiral(radius: i32) -> impl Iterator<Item = (i32, i32)> {
+	let (mut x, mut z, mut dx, mut dz) = (0i32, 0i32, 0i32, -1i32);
+	let diameter = 2 * radius + 1;
+	(0..diameter * diameter).map(move |_| {
+		let position = (x, z);
 		if x == z || (x < 0 && x == -z) || (x > 0 && x == 1 - z) {
 			(dx, dz) = (-dz, dx);
 		}
 		x += dx;
 		z += dz;
-	}
-	spawn
+		position
+	})
 }
 
 #[cfg(test)]
