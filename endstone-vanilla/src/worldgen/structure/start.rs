@@ -5,11 +5,14 @@
 use super::data::REQUIRED_OCEAN_MONUMENT_SURROUNDING;
 use super::scattered::{BuriedTreasure, DesertPyramid, JungleTemple, SwampHut};
 use super::templates::{self, TemplatePiece};
-use super::{BoundingBox, JigsawStructure, Mirror, Piece, PortalPlacement, Rotation, RuinedPortalSetup, StructureDef, StructureKind, StructureSource, StructureState, TryResult, template_box};
+use super::{BoundingBox, JigsawStructure, Mirror, Piece, PortalPlacement, Rotation, RuinedPortalSetup, StartHeight, StructureDef, StructureKind, StructureSource, StructureState, TryResult, template_box};
 use super::{end_city, jigsaw, mansion, mineshaft, monument, stronghold};
 use crate::worldgen::feature::HeightmapType;
 use crate::worldgen::random::{LegacyRandom, Random, RandomSource, WorldgenRandom};
 use endstone::ChunkPos;
+use endstone::instance::block::{block_name, is_air};
+use endstone::instance::placement::is_face_sturdy;
+use sandstone::protocol::packets::packet_parts::block::BlockFace;
 
 /// The templates of the normal ruined portals (`STRUCTURE_LOCATION_PORTALS`).
 const PORTALS: [&str; 10] = [
@@ -70,6 +73,8 @@ enum ScatteredKind {
 	Mansion((i32, i32, i32), Rotation),
 	RuinedPortal(Box<PortalStub>),
 	Jigsaw(Box<JigsawStub>),
+	NetherFossil,
+	Fortress,
 }
 
 /// The ruined portal of a stub, for its piece.
@@ -281,6 +286,8 @@ fn build_pieces(ctx: &mut Context, templates: Option<&super::template::Structure
 			large_probability,
 			cluster_probability,
 		} => template_pieces(templates::ocean_ruin_pieces(templates, &mut ctx.random, x, z, warm, large_probability, cluster_probability)?),
+		ScatteredKind::Fortress => super::fortress::generate(&mut ctx.random, ctx.pos.x, ctx.pos.z).into_iter().map(Piece::Fortress).collect(),
+		ScatteredKind::NetherFossil => vec![Piece::Template(templates::nether_fossil_piece(templates, &mut ctx.random, position)?)],
 		ScatteredKind::EndCity(origin, rotation) => template_pieces(end_city::generate(templates, origin, rotation, &mut ctx.random)?),
 		ScatteredKind::Mansion(origin, rotation) => template_pieces(mansion::generate(templates, origin, rotation, &mut ctx.random)?),
 		ScatteredKind::Jigsaw(stub) => {
@@ -386,7 +393,36 @@ fn find_generation_point(ctx: &mut Context) -> Result<Option<Stub>, Missing> {
 		} => Some(mineshaft_start(ctx, mesa)),
 		StructureKind::RuinedPortal(setups) => ruined_portal(ctx, setups)?,
 		StructureKind::Jigsaw(jigsaw) => jigsaw_start(ctx, &jigsaw)?,
-		StructureKind::NetherFortress | StructureKind::NetherFossil => return Err(Missing::Unsupported),
+		StructureKind::NetherFossil {
+			height,
+		} => nether_fossil(ctx, height),
+		StructureKind::NetherFortress => Some(Stub {
+			position: (ctx.min_x(), 64, ctx.min_z()),
+			pieces: Pieces::Scattered(ScatteredKind::Fortress),
+		}),
+	})
+}
+
+/// `NetherFossilStructure.findGenerationPoint`: a random column of the chunk and a random height,
+/// then down the structure-free noise column to the first air block above soul sand or a block
+/// with a sturdy top face. A fossil must stay above the sea level.
+fn nether_fossil(ctx: &mut Context, height: StartHeight) -> Option<Stub> {
+	let x = ctx.min_x() + ctx.random.next_int_bounded(16);
+	let z = ctx.min_z() + ctx.random.next_int_bounded(16);
+	let sea_level = ctx.source.sea_level();
+	let mut y = height.sample(&mut ctx.random, &ctx.source.generation_context());
+	let column = ctx.source.base_column(x, z);
+	while y > sea_level {
+		let current = column.block(y);
+		y -= 1;
+		let below = column.block(y);
+		if is_air(current) && (block_name(below) == Some("minecraft:soul_sand") || is_face_sturdy(below, BlockFace::Top)) {
+			break;
+		}
+	}
+	(y > sea_level).then_some(Stub {
+		position: (x, y, z),
+		pieces: Pieces::Scattered(ScatteredKind::NetherFossil),
 	})
 }
 

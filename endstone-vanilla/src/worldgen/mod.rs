@@ -25,7 +25,7 @@
 //!   fill with the aquifers, the surface, and the carvers.
 //! - `nether_biomes`: the Nether biome parameter list and the Nether biome source.
 //! - `nether`: the Nether generator (`NetherGenerator`): the Nether biomes, the noise fill, the
-//!   base columns, the surface, and the carvers.
+//!   base columns, the surface, the carvers, and the structures.
 //! - `spawn`: the world spawn of a new world (`NoiseSpawnFinder` and `setInitialSpawn`).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //! - `structure`: the structure sets, the structure placements, and the structure starts and

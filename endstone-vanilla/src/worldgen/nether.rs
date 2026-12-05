@@ -5,11 +5,16 @@
 //! the global fluid picker: lava below Y 32 and air above it. The disabled aquifer schedules no
 //! fluid updates, so only the lava of the surface rule is marked for postprocessing.
 //!
-//! `NetherGenerator` is the `ChunkGenerator` of the Nether in `vanilla_generator`. It has no
-//! features or structures yet, and it does not apply the postprocessing of the surface lava.
+//! The structure starts come from the shared `StructureState` with the Nether biomes and the
+//! structure-free noise columns (`StructureSource`). The fossils change the noise fill through
+//! the beardifier. The pieces of the structures go in the chunks in the decoration steps of
+//! the `FeatureStage`. The Nether has no placed features yet, so the stage places only the
+//! structures and then applies the generation postprocessing.
 
 use super::aquifer::{FluidPicker, disabled_substance};
 use super::carver::{self, GenerationContext};
+use super::feature::sorter::FeatureSteps;
+use super::feature::{FeatureStage, TerrainChunk, TerrainSource};
 use super::nether_biomes::NetherBiomeSource;
 use super::noise::DensityVolume;
 use super::overworld::{PostProcessPos, Terrain};
@@ -18,15 +23,17 @@ use super::router::{NoiseRouter, nether_compiler};
 use super::sampler::{Sampler, SamplerContext};
 use super::seed::{GenerationSeeds, obfuscate_seed};
 use super::structure::beardifier::Beardifier;
-use super::structure::{BoundingBox, NoiseColumn};
+use super::structure::template::StructureTemplates;
+use super::structure::{BoundingBox, NoiseColumn, StructureSource, StructureStart, StructureState, StructureTry};
 use super::surface::{BiomeZoom, MaterialSystem, SurfaceSettings};
 use endstone::instance::SpawnPoint;
 use endstone::instance::block::{block_name, is_air, is_fluid};
 use endstone::instance::dimension::DimensionType;
-use endstone::instance::generator::ChunkGenerator;
+use endstone::instance::generator::{ChunkGenerator, biome_id};
 use endstone::{Chunk, ChunkPos};
 use sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, LAVA, NETHERRACK};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 pub const NOISE_MIN_Y: i32 = 0;
 pub const NOISE_HEIGHT: i32 = 128;
@@ -42,6 +49,16 @@ pub struct NetherGenerator {
 	seeds: GenerationSeeds,
 	zoom_seed: i64,
 	dimension: DimensionType,
+	/// The structure sets of the Nether and the starts of the last chunks.
+	structures: StructureState,
+	features: FeatureStage,
+}
+
+/// The placed features of the Nether biomes in each decoration step. The lists are empty until
+/// the Nether features are ported, so the feature stage places only the structures.
+pub fn nether_feature_steps() -> &'static FeatureSteps {
+	static STEPS: OnceLock<FeatureSteps> = OnceLock::new();
+	STEPS.get_or_init(|| FeatureSteps::build(&[], |_| None))
 }
 
 impl NetherGenerator {
@@ -49,14 +66,60 @@ impl NetherGenerator {
 		let router = NoiseRouter::nether();
 		let mut compiler = nether_compiler(seed);
 		let context = generation_context(&dimension);
+		let biomes = NetherBiomeSource::new(&mut compiler, &router);
+		let structures = StructureState::new(seed, biomes.possible_biomes(), StructureTemplates::vanilla());
 		Self {
-			biomes: NetherBiomeSource::new(&mut compiler, &router),
+			biomes,
 			final_density: compiler.sampler(&router.final_density),
 			surface: MaterialSystem::nether(SurfaceSettings::nether(context.min_y, context.height), &mut compiler, &router),
 			seeds: compiler.seeds(),
 			zoom_seed: obfuscate_seed(seed),
 			dimension,
+			structures,
+			features: FeatureStage::new(seed, dimension, context, nether_feature_steps()),
 		}
+	}
+
+	/// Use other structure templates for the fossils, the bastions, and the ruined portals. The
+	/// generator uses the built-in vanilla templates (`StructureTemplates::vanilla`) by default.
+	pub fn set_structure_templates(&mut self, templates: Option<Arc<StructureTemplates>>) {
+		self.structures = StructureState::new(self.structures.seed(), self.biomes.possible_biomes(), templates);
+	}
+
+	/// The structure state of the Nether (`ChunkGeneratorStructureState`).
+	pub fn structures(&self) -> &StructureState {
+		&self.structures
+	}
+
+	/// The structure starts of a chunk (`createStructures`).
+	pub fn structure_starts(&self, pos: ChunkPos) -> Arc<[StructureStart]> {
+		self.structures.starts(self, pos)
+	}
+
+	/// Each structure try of `createStructures` in a chunk, also the tries that give no start.
+	pub fn structure_tries(&self, pos: ChunkPos) -> Vec<StructureTry> {
+		self.structures.tries(self, pos)
+	}
+
+	/// The structure references of a chunk (`createReferences`).
+	pub fn structure_references(&self, pos: ChunkPos) -> BTreeMap<&'static str, Vec<ChunkPos>> {
+		self.structures.references(self, pos)
+	}
+
+	/// The feature stage, for example to set its cache capacity.
+	pub fn features_mut(&mut self) -> &mut FeatureStage {
+		&mut self.features
+	}
+
+	/// The beardifier of the structure starts that reference a chunk (the fossils).
+	pub fn beardifier(&self, pos: ChunkPos) -> Beardifier {
+		Beardifier::for_chunk(&self.structures.starts_for_chunk(self, pos), pos.x, pos.z)
+	}
+
+	/// The chunk after the carvers, with the structure terrain adjustment of the fossils.
+	pub fn terrain_chunk(&self, pos: ChunkPos, chunk: &mut Chunk) -> Terrain {
+		self.fill_biomes(pos, chunk);
+		self.build_terrain(pos, chunk, Stage::Carvers, &self.beardifier(pos))
 	}
 
 	/// The `WorldGenerationContext` of the Nether noise settings in this dimension: the vertical
@@ -222,6 +285,61 @@ fn substance(x: i32, y: i32, z: i32, density: f32) -> i32 {
 	disabled_substance(&FLUID_PICKER, x, y, z, density as f64).unwrap_or(DEFAULT_BLOCK)
 }
 
+impl StructureSource for NetherGenerator {
+	fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> &'static str {
+		self.biomes.biome_at(quart_x, quart_y, quart_z)
+	}
+
+	fn possible_biomes(&self) -> &[&'static str] {
+		self.biomes.possible_biomes()
+	}
+
+	fn base_column(&self, x: i32, z: i32) -> NoiseColumn {
+		NetherGenerator::base_column(self, x, z)
+	}
+
+	fn sea_level(&self) -> i32 {
+		SEA_LEVEL
+	}
+
+	fn generation_context(&self) -> GenerationContext {
+		generation_context(&self.dimension)
+	}
+
+	fn level_min_y(&self) -> i32 {
+		self.dimension.min_y
+	}
+
+	fn level_height(&self) -> i32 {
+		self.dimension.height
+	}
+}
+
+impl TerrainSource for NetherGenerator {
+	/// The biomes, the noise fill with the beardifier of the fossils, the surface, and the
+	/// carvers.
+	fn terrain(&self, pos: ChunkPos) -> TerrainChunk {
+		let mut chunk = Chunk::new(pos, &self.dimension);
+		let terrain = self.terrain_chunk(pos, &mut chunk);
+		TerrainChunk {
+			chunk,
+			post_processing: terrain.post_processing,
+		}
+	}
+
+	fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> i32 {
+		biome_id(self.biomes.biome_at(quart_x, quart_y, quart_z))
+	}
+
+	fn structure_starts(&self, pos: ChunkPos) -> Vec<StructureStart> {
+		self.structures.starts_for_chunk(self, pos)
+	}
+
+	fn structure_templates(&self) -> Option<&StructureTemplates> {
+		self.structures.templates()
+	}
+}
+
 /// The lowest Y above the lava sea where a player can stand in a column of a generated chunk: a
 /// solid block below and two air blocks.
 fn standing_y(chunk: &Chunk, x: u8, z: u8) -> Option<i32> {
@@ -239,17 +357,23 @@ impl ChunkGenerator for NetherGenerator {
 		super::biome_search::locate(names, self.biomes.possible_biomes(), origin, min_y, max_y, self.biomes.locate_sampler())
 	}
 
-	/// The biomes, the noise fill, the surface, and the carvers.
+	fn locate_structure(&self, names: &[&str], origin: [i32; 3], loader: Option<&dyn endstone::ChunkLoader>) -> anyhow::Result<Option<endstone::instance::generator::LocatedStructure>> {
+		self.structures.locate(self, names, origin, loader)
+	}
+
+	/// The terrain (`TerrainSource::terrain`), then the structures of the chunk and of its 8
+	/// neighbors (`FeatureStage`), then the postprocessing of the chunk.
 	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
-		self.generate_stage(pos, Stage::Carvers, chunk);
+		self.features.generate(self, pos, chunk);
 	}
 
 	/// The lowest Y above the lava sea where a player can stand, or the top of the bedrock roof
-	/// if the column has no such space. This builds the whole chunk.
+	/// if the column has no such space. This builds the terrain of the whole chunk, with no
+	/// structures.
 	fn surface_y(&self, x: i32, z: i32) -> i32 {
 		let pos = ChunkPos::of_block(x, z);
 		let mut chunk = Chunk::new(pos, &self.dimension);
-		self.generate(pos, &mut chunk);
+		self.terrain_chunk(pos, &mut chunk);
 		standing_y(&chunk, x.rem_euclid(16) as u8, z.rem_euclid(16) as u8).unwrap_or_else(|| (NOISE_MIN_Y + NOISE_HEIGHT).min(self.dimension.min_y + self.dimension.height))
 	}
 
@@ -259,7 +383,7 @@ impl ChunkGenerator for NetherGenerator {
 		for (dx, dz) in super::spawn::horizontal_spiral(SPAWN_SEARCH_CHUNKS) {
 			let pos = ChunkPos::new(dx, dz);
 			let mut chunk = Chunk::new(pos, &self.dimension);
-			self.generate(pos, &mut chunk);
+			self.terrain_chunk(pos, &mut chunk);
 			let columns = (0..16u8).flat_map(|z| (0..16u8).map(move |x| (x, z)));
 			if let Some((x, y, z)) = columns.filter_map(|(x, z)| standing_y(&chunk, x, z).map(|y| (x, y, z))).next() {
 				return SpawnPoint {

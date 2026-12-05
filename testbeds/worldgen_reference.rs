@@ -57,6 +57,7 @@ use endstone_vanilla::worldgen::reference::{
 	compare_nether_probes, compare_probes, dimension_type, parse_probes, parse_structure_dump, read_reference_entities, try_line,
 };
 use endstone_vanilla::worldgen::seed::parse_seed;
+use endstone_vanilla::worldgen::feature::TerrainSource;
 use endstone_vanilla::worldgen::structure::beardifier::Beardifier;
 use endstone_vanilla::worldgen::structure::template::StructureTemplates;
 use endstone_vanilla::worldgen::structure::{BoundingBox, StructureSource, StructureState, TerrainAdaptation, structure};
@@ -659,8 +660,9 @@ impl Candidate {
 	fn structures(&self) -> Option<(&StructureState, &dyn StructureSource)> {
 		match self {
 			Candidate::Overworld(overworld) => Some((overworld.structures(), &**overworld as &dyn StructureSource)),
+			Candidate::Nether(nether) => Some((nether.structures(), &**nether as &dyn StructureSource)),
 			Candidate::End(end) => Some((end.structures(), &**end as &dyn StructureSource)),
-			Candidate::Nether(_) | Candidate::Other(_) => None,
+			Candidate::Other(_) => None,
 		}
 	}
 }
@@ -677,7 +679,11 @@ fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionTyp
 			overworld.set_structure_templates(templates);
 			Ok(Candidate::Overworld(Box::new(overworld)))
 		}
-		"vanilla" if dimension.name == DimensionType::THE_NETHER.name => Ok(Candidate::Nether(Box::new(NetherGenerator::new(seed, *dimension)))),
+		"vanilla" if dimension.name == DimensionType::THE_NETHER.name => {
+			let mut nether = NetherGenerator::new(seed, *dimension);
+			nether.set_structure_templates(templates);
+			Ok(Candidate::Nether(Box::new(nether)))
+		}
 		"vanilla" if dimension.name == DimensionType::THE_END.name => {
 			let mut end = EndGenerator::new(seed, *dimension);
 			end.set_structure_templates(templates);
@@ -725,8 +731,8 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 			let dimension = dimension_type(key).expect("a vanilla dimension");
 			let seed = report.level_seed.or(report.parsed_seed).context("the reference world has no seed")?;
 			if key == DimensionKey::THE_NETHER && options.generator == "vanilla" {
-				let (dimension_report, probes) = compare_nether_stages(&dir, &dimension, seed, &rules)?;
-				nether_failed |= !probes.differences.is_empty() || dimension_report.stages.iter().any(|row| !row.is_exact());
+				let (dimension_report, probes) = compare_nether_stages(&dir, &storage, &dimension, seed, &rules, templates.clone())?;
+				nether_failed |= !probes.differences.is_empty() || dimension_report.stages.iter().any(|row| !row.is_exact() && !NETHER_INFORMATIONAL_ROWS.contains(&row.name.as_str()));
 				report.dimensions.push(dimension_report);
 				report.probes.insert(key.to_string(), probes);
 				continue;
@@ -808,7 +814,7 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 				let mut chunk = Chunk::new(FOSSIL_CHUNK, &dimension);
 				candidate_stage(&generator, FOSSIL_CHUNK, Stage::Noise, &mut chunk);
 				// The Nether candidates have no structure influence in their noise stage yet.
-				dimension_report.compare_fossil_noise(&plain, &adapted, &chunk, &chunk)?;
+				dimension_report.compare_fossil_noise("fixture", &plain, &adapted, &chunk, &chunk)?;
 			}
 			let structures = generator.structures();
 			if structures.is_some() || key == DimensionKey::THE_NETHER {
@@ -827,9 +833,26 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 	Ok(())
 }
 
-fn compare_nether_stages(dir: &Path, dimension: &endstone::instance::dimension::DimensionType, seed: i64, rules: &HeightmapRules) -> anyhow::Result<(DimensionReport, ProbeCheck)> {
+/// The Nether rows that can differ from vanilla for a correct candidate, so they do not fail the
+/// comparison. The finished vanilla chunks have the features (the candidate has none yet), and
+/// the reference server ticked them, so the mobs moved and some died. The row
+/// `structure pieces: unexplained differences` checks each block difference.
+const NETHER_INFORMATIONAL_ROWS: [&str; 4] = ["structure pieces: block states", "entities: count by type", "entities: block position", "entities: total count by type"];
+
+/// Compare the Nether stages, lookups, and structures with vanilla. The stage chunks have no
+/// structures, as in `StageDump.java`. The structure checks use the tries of `StructureDump.java`
+/// and the references of the finished vanilla chunks.
+fn compare_nether_stages(
+	dir: &Path,
+	storage: &LevelStorage,
+	dimension: &endstone::instance::dimension::DimensionType,
+	seed: i64,
+	rules: &HeightmapRules,
+	templates: Option<Arc<StructureTemplates>>,
+) -> anyhow::Result<(DimensionReport, ProbeCheck)> {
 	let (stages, probes) = load_stages(dir, dimension, seed)?.context("Nether stage references are required (run `stages`)")?;
-	let generator = NetherGenerator::new(seed, *dimension);
+	let mut generator = NetherGenerator::new(seed, *dimension);
+	generator.set_structure_templates(templates);
 	let no_adaptation = Beardifier::default();
 	let mut report = DimensionReport::new(dimension.name);
 	for pos in stage_chunks(dimension.name) {
@@ -858,11 +881,48 @@ fn compare_nether_stages(dir: &Path, dimension: &endstone::instance::dimension::
 		let mut candidate_plain = Chunk::new(FOSSIL_CHUNK, dimension);
 		let mut candidate_adapted = Chunk::new(FOSSIL_CHUNK, dimension);
 		let [x0, y0, z0, x1, y1, z1] = FOSSIL_BOX;
-		let beardifier = Beardifier::for_rigid_piece(BoundingBox::new(x0, y0, z0, x1, y1, z1), TerrainAdaptation::BeardThin, 0);
+		let fixture = Beardifier::for_rigid_piece(BoundingBox::new(x0, y0, z0, x1, y1, z1), TerrainAdaptation::BeardThin, 0);
 		generator.fill_noise(FOSSIL_CHUNK, &mut candidate_plain, &no_adaptation);
-		generator.fill_noise(FOSSIL_CHUNK, &mut candidate_adapted, &beardifier);
-		report.compare_fossil_noise(&plain, &adapted, &candidate_plain, &candidate_adapted)?;
+		generator.fill_noise(FOSSIL_CHUNK, &mut candidate_adapted, &fixture);
+		report.compare_fossil_noise("fixture", &plain, &adapted, &candidate_plain, &candidate_adapted)?;
+		// The same chunk with the beardifier of the candidate's own structure starts.
+		let mut from_starts = Chunk::new(FOSSIL_CHUNK, dimension);
+		generator.fill_noise(FOSSIL_CHUNK, &mut from_starts, &generator.beardifier(FOSSIL_CHUNK));
+		report.compare_fossil_noise("structure starts", &plain, &adapted, &candidate_plain, &from_starts)?;
 	}
+	// The references of each finished vanilla chunk.
+	let region_dir = storage.region_dir(&DimensionKey::new(dimension.name));
+	let mut entity_totals = BTreeMap::new();
+	for pos in stage_chunks(dimension.name) {
+		match ReferenceChunk::read(&region_dir, pos, dimension)? {
+			ReferenceRead::Finished(reference) => {
+				// The finished candidate chunk has the structures and no features yet.
+				let mut chunk = Chunk::new(pos, dimension);
+				generator.generate(pos, &mut chunk);
+				let boxes: Vec<BoundingBox> = TerrainSource::structure_starts(&generator, pos)
+					.iter()
+					.filter_map(|start| start.pieces.as_ref())
+					.flat_map(|pieces| pieces.lock().map(|p| p.iter().map(|piece| piece.bounding_box()).collect::<Vec<_>>()).unwrap_or_default())
+					.collect();
+				report.compare_structure_blocks(&reference, &chunk, &boxes);
+				report.compare_block_entities(&reference, &chunk);
+				let entities_dir = region_dir.parent().map(|d| d.join("entities")).unwrap_or_default();
+				let entities = read_reference_entities(&entities_dir, pos)?;
+				report.compare_entities(pos, &entities, chunk.generated_entities());
+				DimensionReport::add_entity_totals(&mut entity_totals, &entities, chunk.generated_entities());
+				let references = generator
+					.structure_references(pos)
+					.into_iter()
+					.map(|(name, chunks)| (name.to_string(), chunks.into_iter().collect::<BTreeSet<_>>()))
+					.collect::<BTreeMap<_, _>>();
+				report.compare_references(&reference, &references, |name| structure(name).is_some_and(|s| s.pieces_box_known()));
+			}
+			ReferenceRead::Unfinished(status) => report.skip(pos, format!("status {status}")),
+			ReferenceRead::Missing => report.skip(pos, "not in the region files"),
+		}
+	}
+	report.compare_entity_totals(&entity_totals);
+	compare_structure_dump(dir, dimension.name, Some((generator.structures(), &generator as &dyn StructureSource)), &mut report)?;
 	Ok((report, probes))
 }
 

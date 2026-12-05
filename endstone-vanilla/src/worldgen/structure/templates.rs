@@ -7,7 +7,8 @@ use super::processor::{IGNORE_STRUCTURE_AND_AIR, IGNORE_STRUCTURE_BLOCK, PlaceSe
 use super::template::{StructureTemplate, StructureTemplates};
 use super::{BoundingBox, Direction, Mirror, PortalPlacement, Rotation, template_box, transform};
 use crate::worldgen::feature::{HeightmapType, Region};
-use crate::worldgen::random::RandomSource;
+use super::blockstate::rotate_state;
+use crate::worldgen::random::{LegacyRandom, RandomSource};
 use endstone::instance::block::{block_name, is_air, parse_state};
 use endstone::instance::placement::is_face_sturdy;
 use sandstone::protocol::game::world::block_states::{AIR, WATER};
@@ -31,6 +32,8 @@ pub enum Kind {
 	EndCity,
 	/// A woodland mansion piece.
 	Mansion,
+	/// A Nether fossil (`NetherFossilPiece`).
+	NetherFossil,
 }
 
 /// `RuinedPortalPiece.Properties` and the vertical placement.
@@ -184,7 +187,7 @@ impl TemplatePiece {
 				let chunk_box = self.settings.bounding_box.unwrap_or(BoundingBox::of_block(x, y, z));
 				super::mansion::handle_data_marker(marker, pos, self.settings.rotation, region, random, &chunk_box);
 			}
-			Kind::RuinedPortal(_) => {}
+			Kind::RuinedPortal(_) | Kind::NetherFossil => {}
 		}
 	}
 
@@ -240,6 +243,28 @@ impl TemplatePiece {
 			}
 			Kind::RuinedPortal(properties) => self.ruined_portal(region, random, chunk_box, reference, properties),
 			Kind::EndCity | Kind::Mansion => self.place_template(region, random, chunk_box, reference),
+			Kind::NetherFossil => self.nether_fossil(region, random, chunk_box, reference),
+		}
+	}
+
+	/// `NetherFossilPiece.postProcess`: the chunk box grows to the whole fossil, so the first chunk
+	/// that places the start places all of it in the region. Then a dried ghast may go on the
+	/// bottom layer, with a random from the world seed and the center of the fossil.
+	fn nether_fossil(&mut self, region: &mut Region, random: &mut impl RandomSource, chunk_box: &BoundingBox, reference: (i32, i32, i32)) {
+		let fossil = self.template_box();
+		let mut area = *chunk_box;
+		area.encapsulate(&fossil);
+		self.place_template(region, random, &area, reference);
+		let center = fossil.center();
+		let mut positional = LegacyRandom::new(region.seed()).fork_positional().at(center.0, center.1, center.2);
+		if positional.next_float() < 0.5 {
+			let x = fossil.min_x + positional.next_int_bounded(fossil.x_span());
+			let y = fossil.min_y;
+			let z = fossil.min_z + positional.next_int_bounded(fossil.z_span());
+			if is_air(region.block(x, y, z)) && area.is_inside(x, y, z) {
+				let rotation = Rotation::random(&mut positional);
+				region.set_block(x, y, z, rotate_state(st("minecraft:dried_ghast"), rotation));
+			}
 		}
 	}
 
@@ -374,6 +399,36 @@ fn igloo_part(location: &str) -> ((i32, i32, i32), (i32, i32, i32)) {
 /// The template of a location, or the location as an error if it is missing.
 pub fn template(templates: Option<&StructureTemplates>, location: &'static str) -> Result<Arc<StructureTemplate>, &'static str> {
 	templates.and_then(|t| t.get(location)).ok_or(location)
+}
+
+/// The fossil templates of `NetherFossilPieces`.
+const NETHER_FOSSILS: [&str; 14] = [
+	"minecraft:nether_fossils/fossil_1",
+	"minecraft:nether_fossils/fossil_2",
+	"minecraft:nether_fossils/fossil_3",
+	"minecraft:nether_fossils/fossil_4",
+	"minecraft:nether_fossils/fossil_5",
+	"minecraft:nether_fossils/fossil_6",
+	"minecraft:nether_fossils/fossil_7",
+	"minecraft:nether_fossils/fossil_8",
+	"minecraft:nether_fossils/fossil_9",
+	"minecraft:nether_fossils/fossil_10",
+	"minecraft:nether_fossils/fossil_11",
+	"minecraft:nether_fossils/fossil_12",
+	"minecraft:nether_fossils/fossil_13",
+	"minecraft:nether_fossils/fossil_14",
+];
+
+/// `NetherFossilPieces.addPieces`: a random rotation, then a random fossil at the stub position.
+pub fn nether_fossil_piece(templates: Option<&StructureTemplates>, random: &mut impl RandomSource, position: (i32, i32, i32)) -> Result<TemplatePiece, &'static str> {
+	let rotation = Rotation::random(random);
+	let location = NETHER_FOSSILS[random.next_int_bounded(NETHER_FOSSILS.len() as i32) as usize];
+	let settings = PlaceSettings {
+		rotation,
+		processors: vec![IGNORE_STRUCTURE_AND_AIR],
+		..PlaceSettings::default()
+	};
+	Ok(TemplatePiece::new(location, template(templates, location)?, settings, position, Kind::NetherFossil, 0))
 }
 
 /// `IglooPieces.addPieces` at the chunk corner and Y 90.

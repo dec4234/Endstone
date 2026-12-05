@@ -9,6 +9,8 @@
 //!   start (`Structure.generate`).
 //! - `mineshaft`: the piece layout of the mineshafts. The start Y of a mineshaft comes from its
 //!   pieces.
+//! - `fortress`: the piece graph and the blocks of the Nether fortresses
+//!   (`NetherFortressPieces`).
 //! - `template`: the structure templates of the vanilla server jar (the size and the jigsaw
 //!   blocks). The jigsaw structures and the ruined portals need them for their start.
 //!
@@ -18,12 +20,14 @@
 //!
 //! Not done yet (milestone F7): the pieces of most structures and their blocks. A start knows the
 //! box of its pieces only for the structures that `start` builds in code here: the mineshafts,
-//! the desert and jungle temples, the swamp huts, the ocean monuments, and the buried treasures.
+//! the desert and jungle temples, the swamp huts, the ocean monuments, the buried treasures, the
+//! Nether fossils, and the Nether fortresses.
 
 pub mod beardifier;
 pub mod blockstate;
 pub mod data;
 pub mod end_city;
+pub mod fortress;
 pub mod mansion;
 pub mod jigsaw;
 mod locate;
@@ -376,7 +380,7 @@ pub enum StructureKind {
 	RuinedPortal(&'static [RuinedPortalSetup]),
 	Jigsaw(JigsawStructure),
 	NetherFortress,
-	NetherFossil,
+	NetherFossil { height: StartHeight },
 }
 
 /// A `Structure` of the data pack. `step` is the index of its `GenerationStep.Decoration`. Two
@@ -417,6 +421,8 @@ impl StructureDef {
 				| StructureKind::EndCity
 				| StructureKind::Mansion
 				| StructureKind::Jigsaw(_)
+				| StructureKind::NetherFossil { .. }
+				| StructureKind::NetherFortress
 		)
 	}
 
@@ -582,7 +588,7 @@ pub enum TryResult {
 	Valid((i32, i32, i32), Option<BoundingBox>),
 	/// The start needs a structure template that is not available.
 	NoTemplate(&'static str),
-	/// The structure type is not ported (the nether structures).
+	/// The structure type is not ported.
 	Unsupported,
 }
 
@@ -606,6 +612,7 @@ pub enum Piece {
 	Monument(monument::Piece),
 	Template(templates::TemplatePiece),
 	Jigsaw(jigsaw::JigsawPiece),
+	Fortress(fortress::Piece),
 }
 
 impl Piece {
@@ -621,6 +628,7 @@ impl Piece {
 			Self::Monument(p) => p.base.bounding_box,
 			Self::Template(p) => p.base.bounding_box,
 			Self::Jigsaw(p) => p.base.bounding_box,
+			Self::Fortress(p) => p.base.bounding_box,
 		}
 	}
 
@@ -636,6 +644,7 @@ impl Piece {
 			Self::Monument(p) => p.post_process(region, random, chunk_box),
 			Self::Template(p) => p.post_process(region, random, chunk_box, reference),
 			Self::Jigsaw(p) => p.post_process(region, random, chunk_box, reference),
+			Self::Fortress(p) => p.post_process(region, random, chunk_box),
 		}
 	}
 }

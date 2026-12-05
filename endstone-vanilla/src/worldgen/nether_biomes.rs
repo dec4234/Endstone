@@ -63,8 +63,21 @@ impl NetherBiomeSource {
 	}
 
 	/// The noise biome at a quart position. The Nether climate is constant along Y.
+	///
+	/// Vanilla's `RTree` keeps the last result of each thread, and that result decides an exact
+	/// tie of two biomes. This lookup also keeps the last result of the thread, so a sequence of
+	/// lookups on one thread (such as the structure biome checks) gives the vanilla biomes.
 	pub fn biome_at(&self, quart_x: i32, _quart_y: i32, quart_z: i32) -> &'static str {
-		nether_parameter_list().find_value(&self.sample(&mut SamplerContext::uncached(), quart_x, quart_z), &mut None)
+		thread_local! {
+			static LAST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+		}
+		let target = self.sample(&mut SamplerContext::uncached(), quart_x, quart_z);
+		LAST.with(|cell| {
+			let mut last = cell.get();
+			let biome = nether_parameter_list().find_value(&target, &mut last);
+			cell.set(last);
+			biome
+		})
 	}
 
 	/// The biome of each 4 x 4 x 4 cell of a chunk, in the order of `fill_biomes`.

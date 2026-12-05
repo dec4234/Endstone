@@ -120,6 +120,8 @@ def structure_kind(s):
                 f'max_distance_from_center: ({horizontal}, {vertical}), '
                 f'use_expansion_hack: {str(s["use_expansion_hack"]).lower()}, '
                 f'dimension_padding: ({bottom}, {top}) }})')
+    if t == 'nether_fossil':
+        return f'StructureKind::NetherFossil {{ height: {height(s["height"])} }}'
     if t == 'mineshaft':
         return f'StructureKind::Mineshaft {{ mesa: {str(s["mineshaft_type"] == "mesa").lower()} }}'
     if t == 'ocean_ruin':
@@ -143,7 +145,7 @@ def structure_kind(s):
     simple = {'buried_treasure': 'BuriedTreasure', 'desert_pyramid': 'DesertPyramid', 'end_city': 'EndCity',
               'igloo': 'Igloo', 'jungle_temple': 'JungleTemple', 'woodland_mansion': 'Mansion',
               'ocean_monument': 'OceanMonument', 'stronghold': 'Stronghold', 'swamp_hut': 'SwampHut',
-              'fortress': 'NetherFortress', 'nether_fossil': 'NetherFossil'}
+              'fortress': 'NetherFortress'}
     return 'StructureKind::' + simple[t]
 
 

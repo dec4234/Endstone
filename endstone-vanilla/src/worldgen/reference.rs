@@ -261,6 +261,20 @@ pub const REFERENCE_AREAS: &[ReferenceArea] = &[
 		note: "Nether fortress start",
 	},
 	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: 11,
+		center_z: 18,
+		radius: 1,
+		note: "bastion treasure room (start at chunk 12, 20)",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: 27,
+		center_z: -1,
+		radius: 1,
+		note: "bastion hoglin stable (start at chunk 28, 1)",
+	},
+	ReferenceArea {
 		dimension: DimensionKey::THE_END,
 		center_x: 0,
 		center_z: 0,
@@ -458,6 +472,79 @@ pub struct ReferenceChunk {
 	/// The structure references of this chunk: for each structure, the chunks of its starts whose
 	/// box covers this chunk.
 	pub structure_references: BTreeMap<String, BTreeSet<ChunkPos>>,
+}
+
+/// The blocks that the placed features of the five Nether biomes can place: the ores, the blobs
+/// and columns, the deltas, the springs, the fungi and their vegetation, the vines, glowstone,
+/// fire, and mushrooms. A difference in a structure piece box where vanilla has one of these
+/// blocks can come from a feature after the structures.
+pub const NETHER_FEATURE_BLOCKS: [&str; 28] = [
+	"minecraft:ancient_debris",
+	"minecraft:basalt",
+	"minecraft:blackstone",
+	"minecraft:brown_mushroom",
+	"minecraft:crimson_fungus",
+	"minecraft:crimson_roots",
+	"minecraft:crimson_stem",
+	"minecraft:fire",
+	"minecraft:glowstone",
+	"minecraft:gravel",
+	"minecraft:lava",
+	"minecraft:magma_block",
+	"minecraft:nether_gold_ore",
+	"minecraft:nether_quartz_ore",
+	"minecraft:nether_sprouts",
+	"minecraft:nether_wart_block",
+	"minecraft:red_mushroom",
+	"minecraft:shroomlight",
+	"minecraft:soul_fire",
+	"minecraft:soul_sand",
+	"minecraft:twisting_vines",
+	"minecraft:twisting_vines_plant",
+	"minecraft:warped_fungus",
+	"minecraft:warped_roots",
+	"minecraft:warped_stem",
+	"minecraft:warped_wart_block",
+	"minecraft:weeping_vines",
+	"minecraft:weeping_vines_plant",
+];
+
+/// Why a block of a finished Nether candidate chunk with the structures but no features can differ
+/// from the finished vanilla chunk, if a known later step explains it:
+///
+/// - `feature`: vanilla has a block that a Nether feature places (`NETHER_FEATURE_BLOCKS`).
+/// - `nylium tick`: vanilla has netherrack where the candidate has nylium, and vanilla has a block
+///   that is not air above it. The reference server ticked the chunks, and a random tick of
+///   `NyliumBlock` turns covered nylium into netherrack.
+/// - `connection`: the block has the same type but other properties (a fence or a pane), and a
+///   horizontal neighbor in the chunk is a different block in vanilla. The postprocessing
+///   connects the block to the neighbor that a feature placed.
+pub fn nether_difference_cause(reference: &Chunk, candidate: &Chunk, x: u8, y: i32, z: u8) -> Option<&'static str> {
+	let want = reference.block(x, y, z).unwrap_or(0);
+	let got = candidate.block(x, y, z).unwrap_or(0);
+	let (want_name, got_name) = (block_name(want)?, block_name(got)?);
+	if NETHER_FEATURE_BLOCKS.contains(&want_name) {
+		return Some("feature");
+	}
+	let covered = reference.block(x, y + 1, z).is_some_and(|b| !is_air(b));
+	if want_name == "minecraft:netherrack" && matches!(got_name, "minecraft:crimson_nylium" | "minecraft:warped_nylium") && covered {
+		return Some("nylium tick");
+	}
+	if want_name == got_name {
+		let neighbors = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+		let changed = neighbors.iter().any(|&(dx, dz)| {
+			let (nx, nz) = (x as i32 + dx, z as i32 + dz);
+			if !(0..16).contains(&nx) || !(0..16).contains(&nz) {
+				return false;
+			}
+			let (nx, nz) = (nx as u8, nz as u8);
+			reference.block(nx, y, nz) != candidate.block(nx, y, nz) && reference.block(nx, y, nz).and_then(block_name).is_some_and(|n| NETHER_FEATURE_BLOCKS.contains(&n))
+		});
+		if changed {
+			return Some("connection");
+		}
+	}
+	None
 }
 
 /// The entity types that the Endstone generation makes: the end crystals of the spikes, the
@@ -749,9 +836,11 @@ impl DimensionReport {
 	}
 
 	/// Compare adapted noise blocks and the changes relative to the structure-free noise.
-	pub fn compare_fossil_noise(&mut self, plain: &Chunk, adapted: &Chunk, candidate_plain: &Chunk, candidate_adapted: &Chunk) -> anyhow::Result<()> {
-		let blocks = self.row("noise stage with fossil: block states");
-		let changes = self.row("noise stage with fossil: adaptation changes");
+	/// `source` names the candidate's terrain adjustment in the row names: the fixture box, or the
+	/// candidate's own structure starts.
+	pub fn compare_fossil_noise(&mut self, source: &str, plain: &Chunk, adapted: &Chunk, candidate_plain: &Chunk, candidate_adapted: &Chunk) -> anyhow::Result<()> {
+		let blocks = self.row(&format!("noise stage with fossil ({source}): block states"));
+		let changes = self.row(&format!("noise stage with fossil ({source}): adaptation changes"));
 		let pos = adapted.pos();
 		let mut changed = 0;
 		for y in adapted.min_y()..adapted.max_y() {
@@ -967,6 +1056,40 @@ impl DimensionReport {
 		}
 	}
 
+	/// Compare the blocks inside the piece boxes of the candidate's structures with the finished
+	/// vanilla chunk, for a candidate that places the structures but no features yet.
+	///
+	/// - `structure pieces: block states`: one check for each block in a piece box.
+	/// - `structure pieces: unexplained differences`: one check for each difference, and a check
+	///   fails if `nether_difference_cause` does not explain it. This row must be 100%.
+	pub fn compare_structure_blocks(&mut self, reference: &ReferenceChunk, candidate: &Chunk, boxes: &[super::structure::BoundingBox]) {
+		let blocks = self.row("structure pieces: block states");
+		let unexplained = self.row("structure pieces: unexplained differences");
+		let r = &reference.chunk;
+		let pos = r.pos();
+		for y in r.min_y()..r.max_y() {
+			for z in 0..16u8 {
+				for x in 0..16u8 {
+					let (bx, bz) = (pos.x * 16 + x as i32, pos.z * 16 + z as i32);
+					if !boxes.iter().any(|b| b.is_inside(bx, y, bz)) {
+						continue;
+					}
+					let want = r.block(x, y, z).unwrap_or(0);
+					let got = candidate.block(x, y, z).unwrap_or(0);
+					let at = || format!("{bx}, {y}, {bz}: want {}, got {}", state_name(want), state_name(got));
+					self.stages[blocks].check(want == got, at);
+					if want == got {
+						continue;
+					}
+					let name = |state: i32| block_info(state).map_or("?", |b| b.name).to_string();
+					*self.difference_pairs.entry((name(want), name(got))).or_default() += 1;
+					let cause = nether_difference_cause(r, candidate, x, y, z);
+					self.stages[unexplained].check(cause.is_some(), at);
+				}
+			}
+		}
+	}
+
 	/// The row with this name. A new name adds a row at the end.
 	/// Compare the block entities of a finished candidate chunk with the reference chunk:
 	///
@@ -1033,6 +1156,27 @@ impl DimensionReport {
 			let block = (e.pos.0.floor() as i32, e.pos.1.floor() as i32, e.pos.2.floor() as i32);
 			let found = candidate.iter().any(|(id, at)| *id == e.id && *at == block);
 			self.stages[row].check(found, || format!("{} at {:.2}, {:.2}, {:.2}: no candidate in the block", e.id, e.pos.0, e.pos.1, e.pos.2));
+		}
+	}
+
+	/// Compare the generated entities of all compared chunks by type, in the row `entities: total
+	/// count by type`: one check for each type. The mobs of the reference world moved between
+	/// the chunks of the area, so this row counts the mobs that `compare_entities` cannot place.
+	/// `totals` has the reference and the candidate counts of each type.
+	pub fn compare_entity_totals(&mut self, totals: &BTreeMap<String, (usize, usize)>) {
+		let row = self.row("entities: total count by type");
+		for (id, (w, g)) in totals {
+			self.stages[row].check(w == g, || format!("{id}: want {w}, got {g}"));
+		}
+	}
+
+	/// Add the generated entities of one chunk to the totals of `compare_entity_totals`.
+	pub fn add_entity_totals(totals: &mut BTreeMap<String, (usize, usize)>, reference: &[ReferenceEntity], candidate: &[endstone::instance::chunk::GeneratedEntity]) {
+		for e in reference.iter().filter(|e| GENERATED_ENTITY_TYPES.contains(&e.id.as_str())) {
+			totals.entry(e.id.clone()).or_default().0 += 1;
+		}
+		for e in candidate {
+			totals.entry(e.kind.name().to_string()).or_default().1 += 1;
 		}
 	}
 
@@ -1971,6 +2115,10 @@ pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 			super::material::VerticalAnchor::AboveBottom(y) => json!({ "above_bottom": y }),
 			super::material::VerticalAnchor::BelowTop(y) => json!({ "below_top": y }),
 		};
+		let start_height = |h: StartHeight| match h {
+			StartHeight::Constant(a) => anchor(a),
+			StartHeight::Uniform(u) => json!({ "type": "minecraft:uniform", "min_inclusive": anchor(u.min), "max_inclusive": anchor(u.max) }),
+		};
 		let (kind, details) = match def.kind {
 			StructureKind::BuriedTreasure => ("buried_treasure", json!(null)),
 			StructureKind::DesertPyramid => ("desert_pyramid", json!(null)),
@@ -2017,10 +2165,7 @@ pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 					j.start_pool,
 					j.start_jigsaw_name,
 					j.size,
-					match j.start_height {
-						StartHeight::Constant(a) => anchor(a),
-						StartHeight::Uniform(u) => json!({ "type": "minecraft:uniform", "min_inclusive": anchor(u.min), "max_inclusive": anchor(u.max) }),
-					},
+					start_height(j.start_height),
 					j.project_start_to_heightmap.map(|h| if h == super::feature::HeightmapType::OceanFloorWg {
 						"OCEAN_FLOOR_WG"
 					} else {
@@ -2032,7 +2177,9 @@ pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 				]),
 			),
 			StructureKind::NetherFortress => ("fortress", json!(null)),
-			StructureKind::NetherFossil => ("nether_fossil", json!(null)),
+			StructureKind::NetherFossil {
+				height,
+			} => ("nether_fossil", start_height(height)),
 		};
 		let ours = json!({
 			"type": format!("minecraft:{kind}"),
@@ -2047,6 +2194,7 @@ pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 			"ocean_ruin" => json!([t["biome_temp"], pack_float(t.get("large_probability"), 0.0), pack_float(t.get("cluster_probability"), 0.0)]),
 			"shipwreck" => t["is_beached"].clone(),
 			"ruined_portal" => json!(t["setups"].as_array().map_or(0, Vec::len)),
+			"nether_fossil" => t["height"].clone(),
 			"jigsaw" => {
 				let distance = &t["max_distance_from_center"];
 				let horizontal = distance.get("horizontal").cloned().unwrap_or_else(|| distance.clone());

@@ -883,7 +883,12 @@ pub static STRUCTURES: &[StructureDef] = &[
 		biomes: &["minecraft:soul_sand_valley"],
 		step: 7,
 		terrain_adaptation: TerrainAdaptation::BeardThin,
-		kind: StructureKind::NetherFossil,
+		kind: StructureKind::NetherFossil {
+			height: StartHeight::Uniform(UniformHeight {
+				min: VerticalAnchor::Absolute(32),
+				max: VerticalAnchor::BelowTop(2),
+			}),
+		},
 	},
 	StructureDef {
 		name: "minecraft:ocean_ruin_cold",
