@@ -407,7 +407,7 @@ pub fn place_with_biome_check(feature: &'static PlacedFeature, steps: &FeatureSt
 }
 
 /// A child placed feature runs its own modifiers without a top-level biome check.
-pub(super) fn place_nested(feature: &PlacedFeature, region: &mut Region, random: &mut WorldgenRandom, origin: Pos) -> bool {
+pub(crate) fn place_nested(feature: &PlacedFeature, region: &mut Region, random: &mut WorldgenRandom, origin: Pos) -> bool {
 	static EMPTY_STEPS: std::sync::OnceLock<FeatureSteps> = std::sync::OnceLock::new();
 	let mut context = PlacementContext {
 		region,

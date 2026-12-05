@@ -20,16 +20,27 @@
 //! box of its pieces only for the structures that `start` builds in code here: the mineshafts,
 //! the desert and jungle temples, the swamp huts, the ocean monuments, and the buried treasures.
 
+pub mod beardifier;
+pub mod blockstate;
 pub mod data;
+pub mod end_city;
+pub mod jigsaw;
 pub mod mineshaft;
+pub mod monument;
+pub mod piece;
 pub mod placement;
+pub mod pools;
+pub mod processor;
+pub mod scattered;
 pub mod start;
+pub mod stronghold;
 pub mod template;
+pub mod templates;
 
 use self::data::{START_POOLS, STRUCTURE_SETS, STRUCTURES};
 use self::template::StructureTemplates;
 use super::carver::{GenerationContext, UniformHeight};
-use super::feature::HeightmapType;
+use super::feature::{HeightmapType, Region};
 use super::material::VerticalAnchor;
 use super::random::{LegacyRandom, Random, RandomSource, WorldgenRandom};
 use endstone::ChunkPos;
@@ -361,6 +372,12 @@ pub struct StructureDef {
 }
 
 impl StructureDef {
+	/// The index of the structure in its decoration step: its place among the structures of the
+	/// registry (in the order of the names) with the same step.
+	pub fn step_index(&self) -> i32 {
+		STRUCTURES.iter().filter(|s| s.step == self.step).position(|s| s.name == self.name).map_or(0, |i| i as i32)
+	}
+
 	/// True if this module builds the pieces of the structure, so that a start knows its box: the
 	/// mineshafts, the temples, the swamp huts, the ocean monuments, the buried treasures, and the
 	/// ruined portals (with the templates).
@@ -373,7 +390,13 @@ impl StructureDef {
 				| StructureKind::SwampHut
 				| StructureKind::OceanMonument
 				| StructureKind::Mineshaft { .. }
+				| StructureKind::Stronghold
 				| StructureKind::RuinedPortal(_)
+				| StructureKind::Igloo
+				| StructureKind::Shipwreck { .. }
+				| StructureKind::OceanRuin { .. }
+				| StructureKind::EndCity
+				| StructureKind::Jigsaw(_)
 		)
 	}
 
@@ -550,15 +573,74 @@ pub struct StructureTry {
 	pub result: TryResult,
 }
 
+/// A structure piece of any structure type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+	BuriedTreasure(scattered::BuriedTreasure),
+	SwampHut(scattered::SwampHut),
+	DesertPyramid(scattered::DesertPyramid),
+	JungleTemple(scattered::JungleTemple),
+	/// A mineshaft piece, and true for the mesa type.
+	Mineshaft(mineshaft::Piece, bool),
+	Stronghold(stronghold::Piece),
+	Monument(monument::Piece),
+	Template(templates::TemplatePiece),
+	Jigsaw(jigsaw::JigsawPiece),
+}
+
+impl Piece {
+	/// `getBoundingBox`.
+	pub fn bounding_box(&self) -> BoundingBox {
+		match self {
+			Self::BuriedTreasure(p) => p.base.bounding_box,
+			Self::SwampHut(p) => p.piece.base.bounding_box,
+			Self::DesertPyramid(p) => p.piece.base.bounding_box,
+			Self::JungleTemple(p) => p.piece.base.bounding_box,
+			Self::Mineshaft(p, _) => p.bounding_box,
+			Self::Stronghold(p) => p.base.bounding_box,
+			Self::Monument(p) => p.base.bounding_box,
+			Self::Template(p) => p.base.bounding_box,
+			Self::Jigsaw(p) => p.base.bounding_box,
+		}
+	}
+
+	/// `postProcess`: place the blocks of the piece in the chunk box.
+	pub fn post_process(&mut self, region: &mut Region, random: &mut WorldgenRandom, chunk_box: &BoundingBox, reference: (i32, i32, i32)) {
+		match self {
+			Self::BuriedTreasure(p) => p.post_process(region, random, chunk_box),
+			Self::SwampHut(p) => p.post_process(region, chunk_box),
+			Self::DesertPyramid(p) => p.post_process(region, random, chunk_box),
+			Self::JungleTemple(p) => p.post_process(region, random, chunk_box),
+			Self::Mineshaft(p, mesa) => p.post_process(region, random, chunk_box, *mesa),
+			Self::Stronghold(p) => p.post_process(region, random, chunk_box),
+			Self::Monument(p) => p.post_process(region, random, chunk_box),
+			Self::Template(p) => p.post_process(region, random, chunk_box, reference),
+			Self::Jigsaw(p) => p.post_process(region, random, chunk_box, reference),
+		}
+	}
+}
+
+/// The pieces of a structure start. The pieces change when they are placed, so all chunks share
+/// them.
+pub type SharedPieces = Arc<Mutex<Vec<Piece>>>;
+
 /// A valid structure start in a chunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct StructureStart {
 	pub structure: &'static StructureDef,
 	pub chunk: ChunkPos,
 	/// The stub position.
 	pub position: (i32, i32, i32),
-	/// The box of the pieces (`calculateBoundingBox`), if it is known.
+	/// The box of the pieces (`calculateBoundingBox`) when the start was made, if it is known.
 	pub pieces_box: Option<BoundingBox>,
+	/// The pieces, if this module builds them.
+	pub pieces: Option<SharedPieces>,
+}
+
+impl PartialEq for StructureStart {
+	fn eq(&self, other: &Self) -> bool {
+		self.structure == other.structure && self.chunk == other.chunk && self.position == other.position && self.pieces_box == other.pieces_box
+	}
 }
 
 impl StructureStart {
@@ -566,6 +648,95 @@ impl StructureStart {
 	pub fn bounding_box(&self) -> Option<BoundingBox> {
 		self.pieces_box.map(|b| self.structure.adjust_box(b))
 	}
+
+	/// `placeInChunk`: the pieces that intersect the chunk box place their blocks, then the
+	/// structure runs `afterPlace`.
+	pub fn place_in_chunk(&self, region: &mut Region, random: &mut WorldgenRandom, chunk_box: &BoundingBox) {
+		let Some(pieces) = &self.pieces else { return };
+		let mut pieces = pieces.lock().unwrap_or_else(|e| e.into_inner());
+		let Some(first) = pieces.first() else { return };
+		let center_box = first.bounding_box();
+		let center = center_box.center();
+		let reference = (center.0, center_box.min_y, center.2);
+		for piece in pieces.iter_mut() {
+			if piece.bounding_box().intersects(chunk_box) {
+				piece.post_process(region, random, chunk_box, reference);
+			}
+		}
+		if self.structure.kind == StructureKind::DesertPyramid {
+			let mut all = pieces.iter().map(Piece::bounding_box);
+			let Some(mut pieces_box) = all.next() else { return };
+			for b in all {
+				pieces_box.encapsulate(&b);
+			}
+			let pyramids: Vec<&scattered::DesertPyramid> = pieces
+				.iter()
+				.filter_map(|p| match p {
+					Piece::DesertPyramid(p) => Some(p),
+					_ => None,
+				})
+				.collect();
+			scattered::desert_pyramid_after_place(region, chunk_box, &pyramids, pieces_box);
+		}
+	}
+}
+
+/// The iteration order of a fastutil `LongOpenHashSet` after these keys are added in order (the
+/// structure references of a chunk). Each key is added once.
+pub fn long_hash_set_order(keys: &[i64]) -> Vec<i64> {
+	fn mix(x: i64) -> i64 {
+		let h = x.wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64);
+		let h = h ^ ((h as u64) >> 32) as i64;
+		h ^ ((h as u64) >> 16) as i64
+	}
+	fn array_size(expected: usize) -> usize {
+		((expected as f64 / 0.75).ceil() as usize).next_power_of_two().max(2)
+	}
+	fn insert(table: &mut [i64], key: i64) {
+		let mask = table.len() - 1;
+		let mut pos = (mix(key) as i32 as usize) & mask;
+		while table[pos] != 0 {
+			pos = (pos + 1) & mask;
+		}
+		table[pos] = key;
+	}
+	let mut table = vec![0i64; array_size(16)];
+	let mut has_null = false;
+	let mut size = 0;
+	for &key in keys {
+		if key == 0 {
+			has_null = true;
+		} else {
+			insert(&mut table, key);
+		}
+		let max_fill = ((table.len() as f64 * 0.75).ceil() as usize).min(table.len() - 1);
+		let old_size = size;
+		size += 1;
+		if old_size >= max_fill {
+			// `rehash`: the keys move from the top of the old table down.
+			let mut new = vec![0i64; array_size(size + 1)];
+			for &k in table.iter().rev().filter(|k| **k != 0) {
+				insert(&mut new, k);
+			}
+			table = new;
+		}
+	}
+	let mut out = Vec::with_capacity(size);
+	if has_null {
+		out.push(0);
+	}
+	out.extend(table.iter().rev().filter(|k| **k != 0));
+	out
+}
+
+/// `ChunkPos.pack`.
+pub fn pack_chunk(pos: ChunkPos) -> i64 {
+	(pos.x as i64 & 0xFFFF_FFFF) | ((pos.z as i64 & 0xFFFF_FFFF) << 32)
+}
+
+/// `ChunkPos.unpack`.
+pub fn unpack_chunk(key: i64) -> ChunkPos {
+	ChunkPos::new(key as i32, (key >> 32) as i32)
 }
 
 impl PartialEq for StructureDef {
@@ -576,7 +747,7 @@ impl PartialEq for StructureDef {
 
 impl Eq for StructureDef {}
 
-/// The number of chunks with starts that a `StructureState` keeps.
+/// The number of chunks with no start that a `StructureState` keeps.
 pub const START_CACHE_CHUNKS: usize = 4096;
 
 /// `ChunkGeneratorStructureState` of one dimension: the world seed, the structure sets of the
@@ -601,7 +772,10 @@ pub struct RingPositions {
 
 #[derive(Default)]
 struct StartCache {
-	chunks: HashMap<ChunkPos, Arc<[StructureStart]>>,
+	/// The chunks with starts. They stay, because their pieces change when they are placed.
+	kept: HashMap<ChunkPos, Arc<[StructureStart]>>,
+	/// The last chunks with no start.
+	empty: HashMap<ChunkPos, Arc<[StructureStart]>>,
 	order: VecDeque<ChunkPos>,
 }
 
@@ -636,6 +810,11 @@ impl StructureState {
 
 	pub fn templates(&self) -> Option<&StructureTemplates> {
 		self.templates.as_deref()
+	}
+
+	/// The templates, shared with the pieces.
+	pub fn templates_arc(&self) -> Option<Arc<StructureTemplates>> {
+		self.templates.clone()
 	}
 
 	/// The ring positions of each concentric rings set of the dimension (`generatePositions`).
@@ -678,6 +857,11 @@ impl StructureState {
 	/// The tries of `createStructures` in a new chunk: for each set with a placement in the chunk,
 	/// its structures in the order of the weighted selection, until one gives a valid start.
 	pub fn tries(&self, source: &dyn StructureSource, pos: ChunkPos) -> Vec<StructureTry> {
+		self.tries_with_pieces(source, pos).into_iter().map(|(t, _)| t).collect()
+	}
+
+	/// The tries of `createStructures`, with the pieces of each valid start that this module builds.
+	fn tries_with_pieces(&self, source: &dyn StructureSource, pos: ChunkPos) -> Vec<(StructureTry, Option<Vec<Piece>>)> {
 		let mut tries = Vec::new();
 		for set in &self.sets {
 			if !self.is_structure_chunk(source, set, pos.x, pos.z) {
@@ -685,10 +869,14 @@ impl StructureState {
 			}
 			if let [(name, _)] = set.structures {
 				if let Some(def) = structure(name) {
-					tries.push(StructureTry {
-						structure: def.name,
-						result: start::try_structure(self, source, def, pos),
-					});
+					let (result, pieces) = start::try_structure(self, source, def, pos);
+					tries.push((
+						StructureTry {
+							structure: def.name,
+							result,
+						},
+						pieces,
+					));
 				}
 				continue;
 			}
@@ -708,12 +896,16 @@ impl StructureState {
 				}
 				let index = index.min(options.len() - 1);
 				let (name, weight) = options[index];
-				let result = structure(name).map_or(TryResult::Unsupported, |def| start::try_structure(self, source, def, pos));
-				tries.push(StructureTry {
-					structure: name,
-					result,
-				});
-				if matches!(result, TryResult::Valid(..)) {
+				let (result, pieces) = structure(name).map_or((TryResult::Unsupported, None), |def| start::try_structure(self, source, def, pos));
+				let valid = matches!(result, TryResult::Valid(..));
+				tries.push((
+					StructureTry {
+						structure: name,
+						result,
+					},
+					pieces,
+				));
+				if valid {
 					break;
 				}
 				options.remove(index);
@@ -723,54 +915,97 @@ impl StructureState {
 		tries
 	}
 
-	/// The structure starts of a chunk (`createStructures`). The state keeps the starts of the
-	/// last `START_CACHE_CHUNKS` chunks.
+	/// The structure starts of a chunk (`createStructures`). The state keeps the chunks with
+	/// starts, because their pieces change when they are placed, and the last
+	/// `START_CACHE_CHUNKS` chunks with no start.
 	pub fn starts(&self, source: &dyn StructureSource, pos: ChunkPos) -> Arc<[StructureStart]> {
-		if let Some(starts) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).chunks.get(&pos) {
-			return starts.clone();
+		if let Some(starts) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(pos) {
+			return starts;
 		}
 		let starts: Arc<[StructureStart]> = self
-			.tries(source, pos)
+			.tries_with_pieces(source, pos)
 			.into_iter()
-			.filter_map(|t| match t.result {
+			.filter_map(|(t, pieces)| match t.result {
 				TryResult::Valid(position, pieces_box) => structure(t.structure).map(|def| StructureStart {
 					structure: def,
 					chunk: pos,
 					position,
 					pieces_box,
+					pieces: pieces.map(|p| Arc::new(Mutex::new(p))),
 				}),
 				_ => None,
 			})
 			.collect();
 		let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-		if !cache.chunks.contains_key(&pos) {
-			if cache.order.len() >= START_CACHE_CHUNKS
-				&& let Some(old) = cache.order.pop_front()
-			{
-				cache.chunks.remove(&old);
-			}
-			cache.order.push_back(pos);
-			cache.chunks.insert(pos, starts.clone());
+		if let Some(existing) = cache.get(pos) {
+			return existing;
 		}
+		cache.insert(pos, starts.clone());
 		starts
 	}
 
 	/// `createReferences`: for each structure, the chunks within `REFERENCE_RADIUS` that have a
-	/// start of it whose box (after `adjustBoundingBox`) covers this chunk in X and Z. A start
-	/// without a known box gives no reference.
+	/// start of it whose box (after `adjustBoundingBox`) covers this chunk in X and Z, in the
+	/// order of the search (X, then Z). A start without a known box gives no reference.
 	pub fn references(&self, source: &dyn StructureSource, pos: ChunkPos) -> BTreeMap<&'static str, Vec<ChunkPos>> {
+		self.reference_starts(source, pos)
+			.into_iter()
+			.map(|(name, starts)| (name, starts.into_iter().map(|s| s.chunk).collect()))
+			.collect()
+	}
+
+	/// The starts of `createReferences` for each structure, in the order of the search.
+	fn reference_starts(&self, source: &dyn StructureSource, pos: ChunkPos) -> BTreeMap<&'static str, Vec<StructureStart>> {
 		let (min_x, min_z) = (pos.x * 16, pos.z * 16);
-		let mut out: BTreeMap<&'static str, Vec<ChunkPos>> = BTreeMap::new();
+		let mut out: BTreeMap<&'static str, Vec<StructureStart>> = BTreeMap::new();
 		for x in pos.x - REFERENCE_RADIUS..=pos.x + REFERENCE_RADIUS {
 			for z in pos.z - REFERENCE_RADIUS..=pos.z + REFERENCE_RADIUS {
 				for start in self.starts(source, ChunkPos::new(x, z)).iter() {
 					if start.bounding_box().is_some_and(|b| b.intersects_xz(min_x, min_z, min_x + 15, min_z + 15)) {
-						out.entry(start.structure.name).or_default().push(start.chunk);
+						out.entry(start.structure.name).or_default().push(start.clone());
 					}
 				}
 			}
 		}
 		out
+	}
+
+	/// `StructureManager.startsForStructure` for each structure that references the chunk: the
+	/// structures in the order of the registry, and the starts of each in the order of the
+	/// reference set (`LongOpenHashSet`).
+	pub fn starts_for_chunk(&self, source: &dyn StructureSource, pos: ChunkPos) -> Vec<StructureStart> {
+		let references = self.reference_starts(source, pos);
+		let mut out = Vec::new();
+		for def in STRUCTURES {
+			let Some(starts) = references.get(def.name) else { continue };
+			let keys: Vec<i64> = starts.iter().map(|s| pack_chunk(s.chunk)).collect();
+			for key in long_hash_set_order(&keys) {
+				if let Some(start) = starts.iter().find(|s| pack_chunk(s.chunk) == key) {
+					out.push(start.clone());
+				}
+			}
+		}
+		out
+	}
+}
+
+impl StartCache {
+	fn get(&self, pos: ChunkPos) -> Option<Arc<[StructureStart]>> {
+		self.kept.get(&pos).or_else(|| self.empty.get(&pos)).cloned()
+	}
+
+	fn insert(&mut self, pos: ChunkPos, starts: Arc<[StructureStart]>) {
+		if !starts.is_empty() {
+			self.kept.insert(pos, starts);
+			return;
+		}
+		if self.order.len() >= START_CACHE_CHUNKS
+			&& let Some(old) = self.order.pop_front()
+		{
+			self.empty.remove(&old);
+		}
+		self.order.push_back(pos);
+		self.empty.insert(pos, starts);
 	}
 }
 

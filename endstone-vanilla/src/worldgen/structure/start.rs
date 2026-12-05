@@ -3,11 +3,10 @@
 //! of the pieces where this module builds them.
 
 use super::data::REQUIRED_OCEAN_MONUMENT_SURROUNDING;
-use super::mineshaft;
-use super::{
-	BoundingBox, Direction, JigsawStructure, Mirror, PoolElement, PortalPlacement, Rotation, RuinedPortalSetup, StructureDef, StructureKind, StructureSource, StructureState, TryResult, start_pool,
-	template_box, transform,
-};
+use super::scattered::{BuriedTreasure, DesertPyramid, JungleTemple, SwampHut};
+use super::templates::{self, TemplatePiece};
+use super::{BoundingBox, JigsawStructure, Mirror, Piece, PortalPlacement, Rotation, RuinedPortalSetup, StructureDef, StructureKind, StructureSource, StructureState, TryResult, template_box};
+use super::{end_city, jigsaw, mineshaft, monument, stronghold};
 use crate::worldgen::feature::HeightmapType;
 use crate::worldgen::random::{LegacyRandom, Random, RandomSource, WorldgenRandom};
 use endstone::ChunkPos;
@@ -44,13 +43,70 @@ struct Context<'a> {
 
 /// The pieces of a stub, as far as this module knows them.
 enum Pieces {
-	/// The box of the pieces.
-	Box(BoundingBox),
+	/// The pieces.
+	List(Vec<Piece>),
 	/// One `ScatteredFeaturePiece` at the chunk corner and Y 64, with a random direction (made
-	/// after the biome check, with the random of the context): width, height, and depth.
-	Scattered(i32, i32, i32),
-	/// The pieces are milestone F7.
+	/// after the biome check, with the random of the context).
+	Scattered(ScatteredKind),
+	/// The pieces are not built here.
 	Unknown,
+}
+
+/// The single pieces that the start makes after the biome check.
+enum ScatteredKind {
+	SwampHut,
+	DesertPyramid,
+	JungleTemple,
+	/// The stronghold layout (it reseeds the random for each try).
+	Stronghold,
+	/// The ocean monument building, 29 blocks from the chunk corner.
+	Monument,
+	Igloo,
+	Shipwreck(bool),
+	OceanRuin {
+		warm: bool,
+		large_probability: f32,
+		cluster_probability: f32,
+	},
+	EndCity((i32, i32, i32), Rotation),
+	RuinedPortal(Box<PortalStub>),
+	Jigsaw(Box<JigsawStub>),
+}
+
+/// The ruined portal of a stub, for its piece.
+struct PortalStub {
+	location: &'static str,
+	template: std::sync::Arc<super::template::StructureTemplate>,
+	origin: (i32, i32, i32),
+	rotation: Rotation,
+	mirror: Mirror,
+	pivot: (i32, i32, i32),
+	setup: &'static RuinedPortalSetup,
+	air_pocket: bool,
+}
+
+/// A template name as a static string (the names are a small fixed set).
+fn intern(name: String) -> &'static str {
+	use std::collections::HashSet;
+	use std::sync::{Mutex, OnceLock};
+	static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+	let mut names = NAMES.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap_or_else(|e| e.into_inner());
+	if let Some(existing) = names.get(name.as_str()) {
+		return existing;
+	}
+	let leaked: &'static str = Box::leak(name.into_boxed_str());
+	names.insert(leaked);
+	leaked
+}
+
+/// The box of all pieces.
+fn pieces_box(pieces: &[Piece]) -> Option<BoundingBox> {
+	let mut iter = pieces.iter();
+	let mut out = iter.next()?.bounding_box();
+	for p in iter {
+		out.encapsulate(&p.bounding_box());
+	}
+	Some(out)
 }
 
 /// `Structure.GenerationStub`.
@@ -128,6 +184,17 @@ impl<'a> Context<'a> {
 			.unwrap_or(0)
 	}
 
+	/// `getMeanFirstOccupiedHeight`: the mean first occupied height (`WORLD_SURFACE_WG`) of the
+	/// four corners.
+	fn mean_first_occupied_height(&self, min_x: i32, min_z: i32, size_x: i32, size_z: i32) -> i32 {
+		let kind = HeightmapType::WorldSurfaceWg;
+		let sum: i32 = [(min_x, min_z), (min_x, min_z + size_z), (min_x + size_x, min_z), (min_x + size_x, min_z + size_z)]
+			.into_iter()
+			.map(|(x, z)| self.first_occupied_height(x, z, kind))
+			.sum();
+		sum / 4
+	}
+
 	/// `getLowestYIn5by5Box`.
 	fn lowest_y_in_5_by_5_box(&self, x: i32, z: i32, rotation: Rotation) -> (i32, i32, i32) {
 		let (dx, dz) = match rotation {
@@ -140,8 +207,9 @@ impl<'a> Context<'a> {
 	}
 }
 
-/// `Structure.generate` of one structure in a chunk, as a `TryResult`.
-pub fn try_structure(state: &StructureState, source: &dyn StructureSource, def: &'static StructureDef, pos: ChunkPos) -> TryResult {
+/// `Structure.generate` of one structure in a chunk, as a `TryResult`, and the pieces of a valid
+/// start if this module builds them.
+pub fn try_structure(state: &StructureState, source: &dyn StructureSource, def: &'static StructureDef, pos: ChunkPos) -> (TryResult, Option<Vec<Piece>>) {
 	let mut random = WorldgenRandom::new(Random::Legacy(LegacyRandom::new(0)));
 	random.set_large_feature_seed(state.seed(), pos.x, pos.z);
 	let mut ctx = Context {
@@ -153,27 +221,108 @@ pub fn try_structure(state: &StructureState, source: &dyn StructureSource, def: 
 	};
 	let stub = match find_generation_point(&mut ctx) {
 		Ok(Some(stub)) => stub,
-		Ok(None) => return TryResult::None,
-		Err(Missing::Template(id)) => return TryResult::NoTemplate(id),
-		Err(Missing::Unsupported) => return TryResult::Unsupported,
+		Ok(None) => return (TryResult::None, None),
+		Err(Missing::Template(id)) => return (TryResult::NoTemplate(id), None),
+		Err(Missing::Unsupported) => return (TryResult::Unsupported, None),
 	};
 	if !ctx.is_valid_biome_at(stub.position) {
-		return TryResult::Biome(stub.position);
+		return (TryResult::Biome(stub.position), None);
 	}
-	let pieces_box = match stub.pieces {
-		Pieces::Box(b) => Some(b),
-		Pieces::Scattered(width, height, depth) => {
-			let direction = Direction::random_horizontal(&mut ctx.random);
-			let (x, y, z) = (ctx.min_x(), 64, ctx.min_z());
-			Some(if direction.is_z_axis() {
-				BoundingBox::new(x, y, z, x + width - 1, y + height - 1, z + depth - 1)
-			} else {
-				BoundingBox::new(x, y, z, x + depth - 1, y + height - 1, z + width - 1)
-			})
-		}
-		Pieces::Unknown => None,
+	let (x, z) = (ctx.min_x(), ctx.min_z());
+	let templates = state.templates();
+	let pieces = match stub.pieces {
+		Pieces::Unknown => return (TryResult::Valid(stub.position, None), None),
+		Pieces::List(pieces) => pieces,
+		Pieces::Scattered(kind) => match build_pieces(&mut ctx, templates, kind, stub.position, x, z) {
+			Ok(pieces) => pieces,
+			Err(missing) => return (TryResult::NoTemplate(intern(missing)), None),
+		},
 	};
-	TryResult::Valid(stub.position, pieces_box)
+	match pieces_box(&pieces) {
+		Some(b) => (TryResult::Valid(stub.position, Some(b)), Some(pieces)),
+		None => (TryResult::Empty(stub.position), None),
+	}
+}
+
+/// The pieces of a stub that this module makes after the biome check, or the first missing
+/// template.
+fn build_pieces(ctx: &mut Context, templates: Option<&super::template::StructureTemplates>, kind: ScatteredKind, position: (i32, i32, i32), x: i32, z: i32) -> Result<Vec<Piece>, String> {
+	let template_pieces = |pieces: Vec<TemplatePiece>| pieces.into_iter().map(Piece::Template).collect::<Vec<_>>();
+	Ok(match kind {
+		ScatteredKind::SwampHut => vec![Piece::SwampHut(SwampHut::new(&mut ctx.random, x, z))],
+		ScatteredKind::DesertPyramid => vec![Piece::DesertPyramid(DesertPyramid::new(&mut ctx.random, x, z))],
+		ScatteredKind::JungleTemple => vec![Piece::JungleTemple(JungleTemple::new(&mut ctx.random, x, z))],
+		ScatteredKind::Monument => {
+			let direction = super::Direction::random_horizontal(&mut ctx.random);
+			vec![Piece::Monument(monument::generate(&mut ctx.random, x - 29, z - 29, direction))]
+		}
+		ScatteredKind::Stronghold => {
+			let min_y = ctx.source.generation_context().min_y;
+			stronghold::generate(&mut ctx.random, ctx.state.seed(), ctx.pos.x, ctx.pos.z, ctx.source.sea_level(), min_y)
+				.into_iter()
+				.map(Piece::Stronghold)
+				.collect()
+		}
+		ScatteredKind::Igloo => template_pieces(templates::igloo_pieces(templates, &mut ctx.random, x, z).map_err(str::to_string)?),
+		ScatteredKind::Shipwreck(beached) => {
+			let mut piece = templates::shipwreck_piece(templates, &mut ctx.random, x, z, beached).map_err(str::to_string)?;
+			if piece.too_big() {
+				let b = piece.base.bounding_box;
+				let height = if beached {
+					let min_y = ctx.lowest_y(b.min_x, b.min_z, b.x_span(), b.z_span());
+					piece.beached_position(min_y, &mut ctx.random)
+				} else {
+					ctx.mean_first_occupied_height(b.min_x, b.min_z, b.x_span(), b.z_span())
+				};
+				piece.adjust_height(height);
+			}
+			vec![Piece::Template(piece)]
+		}
+		ScatteredKind::OceanRuin {
+			warm,
+			large_probability,
+			cluster_probability,
+		} => template_pieces(templates::ocean_ruin_pieces(templates, &mut ctx.random, x, z, warm, large_probability, cluster_probability)?),
+		ScatteredKind::EndCity(origin, rotation) => template_pieces(end_city::generate(templates, origin, rotation, &mut ctx.random)?),
+		ScatteredKind::Jigsaw(stub) => {
+			let Some(templates) = ctx.state.templates_arc() else { return Ok(Vec::new()) };
+			let source = ctx.source;
+			let base_height = |x: i32, z: i32| source.base_height(x, z, HeightmapType::WorldSurfaceWg);
+			let jctx = jigsaw::JigsawContext {
+				templates: &templates,
+				aliases: stub.aliases,
+				max_depth: stub.max_depth,
+				expansion_hack: stub.expansion_hack,
+				waterlogging: jigsaw::structure_waterlogging(ctx.def.name),
+				base_height: &base_height,
+			};
+			jigsaw::add_pieces(&jctx, stub.center, stub.root, &mut ctx.random)?.into_iter().map(Piece::Jigsaw).collect()
+		}
+		ScatteredKind::RuinedPortal(portal) => {
+			let (ox, oy, oz) = portal.origin;
+			let biome = ctx.source.noise_biome(ox >> 2, oy >> 2, oz >> 2);
+			let cold = portal.setup.can_be_cold && crate::worldgen::surface::cold_enough_to_snow(biome, ox, oy, oz, ctx.source.sea_level());
+			let properties = templates::PortalProperties {
+				placement: portal.setup.placement,
+				cold,
+				overgrown: portal.setup.overgrown,
+				vines: portal.setup.vines,
+			};
+			let _ = position;
+			vec![Piece::Template(templates::ruined_portal_piece(
+				portal.location,
+				portal.template,
+				portal.origin,
+				portal.rotation,
+				portal.mirror,
+				portal.pivot,
+				properties,
+				portal.setup.mossiness,
+				portal.air_pocket,
+				portal.setup.replace_with_blackstone,
+			))]
+		}
+	})
 }
 
 /// `findGenerationPoint` of the structure type.
@@ -182,14 +331,23 @@ fn find_generation_point(ctx: &mut Context) -> Result<Option<Stub>, Missing> {
 	let surface = HeightmapType::WorldSurfaceWg;
 	Ok(match ctx.def.kind {
 		StructureKind::BuriedTreasure => {
-			let b = BoundingBox::of_block(ctx.min_x() + 9, 90, ctx.min_z() + 9);
-			ctx.on_top_of_chunk_center(ocean_floor, Pieces::Box(b))
+			let piece = BuriedTreasure::new(ctx.min_x() + 9, 90, ctx.min_z() + 9);
+			ctx.on_top_of_chunk_center(ocean_floor, Pieces::List(vec![Piece::BuriedTreasure(piece)]))
 		}
-		StructureKind::Igloo => ctx.on_top_of_chunk_center(surface, Pieces::Unknown),
-		StructureKind::SwampHut => ctx.on_top_of_chunk_center(surface, Pieces::Scattered(7, 7, 9)),
+		StructureKind::Igloo => ctx.on_top_of_chunk_center(surface, Pieces::Scattered(ScatteredKind::Igloo)),
+		StructureKind::SwampHut => ctx.on_top_of_chunk_center(surface, Pieces::Scattered(ScatteredKind::SwampHut)),
 		StructureKind::OceanRuin {
-			..
-		} => ctx.on_top_of_chunk_center(ocean_floor, Pieces::Unknown),
+			warm,
+			large_probability,
+			cluster_probability,
+		} => ctx.on_top_of_chunk_center(
+			ocean_floor,
+			Pieces::Scattered(ScatteredKind::OceanRuin {
+				warm,
+				large_probability,
+				cluster_probability,
+			}),
+		),
 		StructureKind::Shipwreck {
 			beached,
 		} => ctx.on_top_of_chunk_center(
@@ -198,10 +356,10 @@ fn find_generation_point(ctx: &mut Context) -> Result<Option<Stub>, Missing> {
 			} else {
 				ocean_floor
 			},
-			Pieces::Unknown,
+			Pieces::Scattered(ScatteredKind::Shipwreck(beached)),
 		),
-		StructureKind::DesertPyramid => single_piece(ctx, 21, 21, Pieces::Scattered(21, 15, 21)),
-		StructureKind::JungleTemple => single_piece(ctx, 12, 15, Pieces::Scattered(12, 10, 15)),
+		StructureKind::DesertPyramid => single_piece(ctx, 21, 21, Pieces::Scattered(ScatteredKind::DesertPyramid)),
+		StructureKind::JungleTemple => single_piece(ctx, 12, 15, Pieces::Scattered(ScatteredKind::JungleTemple)),
 		StructureKind::OceanMonument => ocean_monument(ctx),
 		StructureKind::EndCity | StructureKind::Mansion => {
 			let (x, z) = (ctx.min_x() + 7, ctx.min_z() + 7);
@@ -210,14 +368,19 @@ fn find_generation_point(ctx: &mut Context) -> Result<Option<Stub>, Missing> {
 			}
 			let rotation = Rotation::random(&mut ctx.random);
 			let position = ctx.lowest_y_in_5_by_5_box(x, z, rotation);
+			let pieces = if ctx.def.kind == StructureKind::EndCity {
+				Pieces::Scattered(ScatteredKind::EndCity(position, rotation))
+			} else {
+				Pieces::Unknown
+			};
 			(position.1 >= 60).then_some(Stub {
 				position,
-				pieces: Pieces::Unknown,
+				pieces,
 			})
 		}
 		StructureKind::Stronghold => Some(Stub {
 			position: (ctx.min_x(), 0, ctx.min_z()),
-			pieces: Pieces::Unknown,
+			pieces: Pieces::Scattered(ScatteredKind::Stronghold),
 		}),
 		StructureKind::Mineshaft {
 			mesa,
@@ -241,7 +404,8 @@ fn single_piece(ctx: &Context, width: i32, depth: i32, pieces: Pieces) -> Option
 }
 
 /// `OceanMonumentStructure.findGenerationPoint`: each biome within 29 blocks of the center must
-/// be an ocean or a river. The box is the `MonumentBuilding` (58 x 23 x 58 from Y 39).
+/// be an ocean or a river. The piece is the `MonumentBuilding` (58 x 23 x 58 from Y 39), with a
+/// random direction after the biome check.
 fn ocean_monument(ctx: &Context) -> Option<Stub> {
 	let (x, y, z) = (ctx.min_x() + 9, ctx.source.sea_level(), ctx.min_z() + 9);
 	let radius = 29;
@@ -254,9 +418,7 @@ fn ocean_monument(ctx: &Context) -> Option<Stub> {
 			}
 		}
 	}
-	let (west, north) = (ctx.min_x() - 29, ctx.min_z() - 29);
-	let b = BoundingBox::new(west, 39, north, west + 57, 39 + 22, north + 57);
-	ctx.on_top_of_chunk_center(HeightmapType::OceanFloorWg, Pieces::Box(b))
+	ctx.on_top_of_chunk_center(HeightmapType::OceanFloorWg, Pieces::Scattered(ScatteredKind::Monument))
 }
 
 /// `MineshaftStructure.findGenerationPoint`: the pieces, then the move below the sea level (or,
@@ -282,7 +444,7 @@ fn mineshaft_start(ctx: &mut Context, mesa: bool) -> Stub {
 	};
 	Stub {
 		position: (min_x + 8, 50 + dy, min_z),
-		pieces: layout.bounding_box().map_or(Pieces::Unknown, Pieces::Box),
+		pieces: Pieces::List(layout.pieces.into_iter().map(|p| Piece::Mineshaft(p, mesa)).collect()),
 	}
 }
 
@@ -344,7 +506,16 @@ fn ruined_portal(ctx: &mut Context, setups: &'static [RuinedPortalSetup]) -> Res
 	let origin = (base.0, projected_y, base.2);
 	Ok(Some(Stub {
 		position: origin,
-		pieces: Pieces::Box(template_box(origin, rotation, pivot, mirror, template.size)),
+		pieces: Pieces::Scattered(ScatteredKind::RuinedPortal(Box::new(PortalStub {
+			location,
+			template,
+			origin,
+			rotation,
+			mirror,
+			pivot,
+			setup,
+			air_pocket,
+		}))),
 	}))
 }
 
@@ -387,38 +558,48 @@ fn portal_suitable_y(ctx: &mut Context, placement: PortalPlacement, air_pocket: 
 	y
 }
 
+/// The jigsaw start of a stub, for its children.
+struct JigsawStub {
+	center: jigsaw::JigsawPiece,
+	aliases: std::collections::HashMap<&'static str, &'static str>,
+	root: BoundingBox,
+	max_depth: i32,
+	expansion_hack: bool,
+}
+
 /// `JigsawStructure.findGenerationPoint` and the start of `JigsawPlacement.addPieces`: the start
-/// piece, its position on the heightmap, and the stub at its center. The other pieces are
-/// milestone F7.
+/// piece, its position on the heightmap, and the stub at its center. The children come after
+/// the biome check.
 fn jigsaw_start(ctx: &mut Context, jigsaw: &JigsawStructure) -> Result<Option<Stub>, Missing> {
 	let generation = ctx.source.generation_context();
 	let height = jigsaw.start_height.sample(&mut ctx.random, &generation);
 	let position = (ctx.min_x(), height, ctx.min_z());
-	let rotation = Rotation::random(&mut ctx.random);
-	let Some(pool) = start_pool(jigsaw.start_pool) else { return Err(Missing::Unsupported) };
-	let PoolElement::Single {
-		location,
-		..
-	} = pool.random_template(&mut ctx.random)
-	else {
-		return Ok(None);
+	let Some(templates) = ctx.state.templates_arc() else {
+		return Err(Missing::Template(jigsaw.start_pool));
 	};
-	let template = ctx.state.templates().and_then(|t| t.get(location)).ok_or(Missing::Template(location))?;
+	let aliases = jigsaw::alias_lookup(ctx.def.name, position, ctx.state.seed());
+	let rotation = Rotation::random(&mut ctx.random);
+	let pool_name = aliases.get(jigsaw.start_pool).copied().unwrap_or(jigsaw.start_pool);
+	let Some(pool) = jigsaw::pool(pool_name) else { return Err(Missing::Unsupported) };
+	let element = pool.random_template(&mut ctx.random);
+	if element == jigsaw::Element::Empty {
+		return Ok(None);
+	}
+	let missing = |name: String| Missing::Template(intern(name));
 	let anchored = match jigsaw.start_jigsaw_name {
-		Some(name) => {
-			// `getRandomNamedJigsaw`: the shuffle uses the random, but the vanilla start pools have
-			// one jigsaw of each start name, so the order does not change the result.
-			let Some(jigsaw_block) = template.jigsaws.iter().find(|j| j.name == name) else {
-				return Ok(None);
-			};
-			let p = transform(jigsaw_block.pos, Mirror::None, rotation, (0, 0, 0));
-			(p.0 + position.0, p.1 + position.1, p.2 + position.2)
-		}
+		Some(name) => match jigsaw::random_named_jigsaw(element, &templates, name, position, rotation, &mut ctx.random).map_err(missing)? {
+			Some(p) => p,
+			None => return Ok(None),
+		},
 		None => position,
 	};
 	let local_anchor = (anchored.0 - position.0, anchored.1 - position.1, anchored.2 - position.2);
 	let adjusted = (position.0 - local_anchor.0, position.1 - local_anchor.1, position.2 - local_anchor.2);
-	let b = template_box(adjusted, rotation, (0, 0, 0), Mirror::None, template.size);
+	let waterlogging = jigsaw::structure_waterlogging(ctx.def.name);
+	let Some(mut center) = jigsaw::center_piece(element, &templates, adjusted, rotation, waterlogging).map_err(missing)? else {
+		return Ok(None);
+	};
+	let b = center.base.bounding_box;
 	let center_x = (b.max_x + b.min_x) / 2;
 	let center_z = (b.max_z + b.min_z) / 2;
 	let bottom_y = match jigsaw.project_start_to_heightmap {
@@ -430,20 +611,32 @@ fn jigsaw_start(ctx: &mut Context, jigsaw: &JigsawStructure) -> Result<Option<St
 			position.1 + ctx.source.base_height(center_x, center_z, kind)
 		}
 	};
-	// `getGroundLevelDelta` of a single pool element is 1.
-	let ground_delta = 1;
-	let b = b.moved(0, bottom_y - (b.min_y + ground_delta), 0);
+	let ground = center.ground_level_delta;
+	jigsaw::move_piece(&mut center, bottom_y - (b.min_y + ground));
+	let b = center.base.bounding_box;
 	let (bottom, top) = jigsaw.dimension_padding;
-	if (bottom, top) != (0, 0) {
-		let min = ctx.source.level_min_y() + bottom;
-		let max = ctx.source.level_max_y() - top;
-		if b.min_y < min || b.max_y > max {
-			return Ok(None);
-		}
+	let (min_y, max_y) = (ctx.source.level_min_y(), ctx.source.level_max_y());
+	if (bottom, top) != (0, 0) && (b.min_y < min_y + bottom || b.max_y > max_y - top) {
+		return Ok(None);
 	}
 	let center_y = bottom_y + local_anchor.1;
+	let (h, v) = jigsaw.max_distance_from_center;
+	let root = BoundingBox::new(
+		center_x - h,
+		(center_y - v).max(min_y + bottom),
+		center_z - h,
+		center_x + h,
+		(center_y + v).min(max_y - top),
+		center_z + h,
+	);
 	Ok(Some(Stub {
 		position: (center_x, center_y, center_z),
-		pieces: Pieces::Unknown,
+		pieces: Pieces::Scattered(ScatteredKind::Jigsaw(Box::new(JigsawStub {
+			center,
+			aliases,
+			root,
+			max_depth: jigsaw.size,
+			expansion_hack: jigsaw.use_expansion_hack,
+		}))),
 	}))
 }

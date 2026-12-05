@@ -537,6 +537,9 @@ pub struct DimensionReport {
 	/// The different blocks of the finished chunks by block (the block names of the reference and
 	/// of the candidate, without properties), from `explain_finished`.
 	pub difference_pairs: HashMap<(String, String), usize>,
+	/// The different blocks of the finished chunks by the structures that reference the chunk
+	/// (empty for a chunk with no reference).
+	pub differences_by_starts: BTreeMap<String, usize>,
 }
 
 const STAGE_BIOMES: usize = 0;
@@ -560,6 +563,7 @@ impl DimensionReport {
 			skipped: Vec::new(),
 			stages,
 			difference_pairs: HashMap::new(),
+			differences_by_starts: BTreeMap::new(),
 		}
 	}
 
@@ -702,6 +706,7 @@ impl DimensionReport {
 		let r = &finished.chunk;
 		let pos = r.pos();
 		let starts = finished.structure_starts.iter().cloned().collect::<Vec<_>>().join(", ");
+		let referenced = finished.structure_references.keys().cloned().collect::<Vec<_>>().join(", ");
 		for y in r.min_y()..r.max_y() {
 			for z in 0..16u8 {
 				for x in 0..16u8 {
@@ -713,6 +718,7 @@ impl DimensionReport {
 					let stage = carvers.block(x, y, z).unwrap_or(0);
 					let name = |state: i32| block_info(state).map_or("?", |b| b.name).to_string();
 					*self.difference_pairs.entry((name(want), name(got))).or_default() += 1;
+					*self.differences_by_starts.entry(referenced.clone()).or_default() += 1;
 					let at = || format!("{}, {y}, {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32);
 					self.stages[row].check(stage == got, || {
 						format!("{}: finished {}, carvers stage {}, candidate {}", at(), state_name(want), state_name(stage), state_name(got))
@@ -1964,6 +1970,14 @@ impl SeedReport {
 				let _ = writeln!(out, "\n| Vanilla block | Different blocks |\n|---|---:|");
 				for (want, count) in blocks {
 					let _ = writeln!(out, "| `{want}` | {count} |");
+				}
+
+				let _ = writeln!(out, "
+| Structure references of the chunk | Different blocks |
+|---|---:|");
+				for (starts, count) in &d.differences_by_starts {
+					let starts = if starts.is_empty() { "(none)" } else { starts };
+					let _ = writeln!(out, "| {starts} | {count} |");
 				}
 
 				let mut pairs: Vec<_> = d.difference_pairs.iter().collect();

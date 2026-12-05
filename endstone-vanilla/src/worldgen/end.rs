@@ -409,6 +409,10 @@ impl TerrainSource for EndGenerator {
 	fn uncached_noise_biome(&self, quart_x: i32, _quart_y: i32, quart_z: i32) -> i32 {
 		biome_id(self.noise.biome(quart_x >> 2, quart_z >> 2))
 	}
+
+	fn structure_starts(&self, pos: ChunkPos) -> Vec<super::structure::StructureStart> {
+		self.structures.starts_for_chunk(self, pos)
+	}
 }
 
 impl ChunkGenerator for EndGenerator {

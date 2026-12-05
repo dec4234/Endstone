@@ -280,7 +280,7 @@ pub fn biome_temperature(biome: &str, x: i32, y: i32, z: i32, sea_level: i32) ->
 }
 
 /// `Biome.coldEnoughToSnow`.
-fn cold_enough_to_snow(biome: &str, x: i32, y: i32, z: i32, sea_level: i32) -> bool {
+pub(crate) fn cold_enough_to_snow(biome: &str, x: i32, y: i32, z: i32, sea_level: i32) -> bool {
 	!biome_temperature(biome, x, y, z, sea_level).is_some_and(|t| t >= 0.15)
 }
 

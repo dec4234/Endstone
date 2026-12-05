@@ -34,6 +34,7 @@ use super::router::{OverworldNoise, OverworldPreset};
 use super::sampler::{Sampler, SamplerContext};
 use super::seed::{GenerationSeeds, obfuscate_seed};
 use super::spawn::{self, OVERWORLD_SPAWN_TARGET, SpawnSamplers};
+use super::structure::beardifier::Beardifier;
 use super::structure::template::StructureTemplates;
 use super::structure::{NoiseColumn, StructureSource, StructureStart, StructureState, StructureTry};
 use super::surface::{BiomeZoom, MaterialSystem};
@@ -286,6 +287,12 @@ impl OverworldGenerator {
 	/// and the carvers then sample their functions in the same context, and the carvers use the
 	/// same aquifer.
 	pub fn build_terrain(&self, pos: ChunkPos, chunk: &mut Chunk, last: Stage) -> Terrain {
+		self.build_terrain_with(pos, chunk, last, &Beardifier::default())
+	}
+
+	/// `buildTerrain` with the beardifier of the structures near the chunk (the noise fill adds it
+	/// to `final_density`).
+	pub fn build_terrain_with(&self, pos: ChunkPos, chunk: &mut Chunk, last: Stage, beardifier: &Beardifier) -> Terrain {
 		let mut terrain = Terrain::default();
 		if last == Stage::Biomes {
 			return terrain;
@@ -296,13 +303,18 @@ impl OverworldGenerator {
 		let mut aquifer = NoiseBasedAquifer::new(&self.aquifer, FLUID_PICKER, &mut ctx, &volume);
 		let mut densities = vec![0.0f32; volume.size()];
 		self.final_density.sample_volume(&mut ctx, &mut densities, &volume);
+		let chunk_box = super::structure::BoundingBox::new(pos.x * 16, volume.block_y(0), pos.z * 16, pos.x * 16 + 15, volume.block_y(volume.size_y - 1), pos.z * 16 + 15);
+		let beard = !beardifier.is_empty_in(&chunk_box);
 		for z in 0..volume.size_z {
 			let block_z = volume.block_z(z);
 			for x in 0..volume.size_x {
 				let block_x = volume.block_x(x);
 				for y in (0..volume.size_y).rev() {
 					let block_y = volume.block_y(y);
-					let density = densities[volume.index(x, y, z)];
+					let mut density = densities[volume.index(x, y, z)];
+					if beard {
+						density += beardifier.value(block_x, block_y, block_z);
+					}
 					let state = aquifer.compute_substance(&mut ctx, block_x, block_y, block_z, density as f64).unwrap_or(DEFAULT_BLOCK);
 					if state == AIR {
 						continue;
@@ -383,7 +395,7 @@ impl OverworldGenerator {
 	}
 
 	/// Generate a chunk up to and with one stage: the biomes, the noise fill, the surface, or the
-	/// carvers.
+	/// carvers. The stages have no structures (as the stage references of `StageDump.java`).
 	pub fn generate_stage(&self, pos: ChunkPos, stage: Stage, chunk: &mut Chunk) {
 		fill_biomes(chunk, &self.chunk_biomes(pos), self.dimension.min_y);
 		self.build_terrain(pos, chunk, stage);
@@ -470,15 +482,23 @@ impl StructureSource for OverworldGenerator {
 }
 
 impl TerrainSource for OverworldGenerator {
-	/// The biomes, the noise fill, the surface, and the carvers.
+	/// The biomes, the noise fill with the beardifier of the structures, the surface, and the
+	/// carvers.
 	fn terrain(&self, pos: ChunkPos) -> Chunk {
 		let mut chunk = Chunk::new(pos, &self.dimension);
-		self.generate_stage(pos, Stage::Carvers, &mut chunk);
+		fill_biomes(&mut chunk, &self.chunk_biomes(pos), self.dimension.min_y);
+		let starts = self.structures.starts_for_chunk(self, pos);
+		let beardifier = Beardifier::for_chunk(&starts, pos.x, pos.z);
+		self.build_terrain_with(pos, &mut chunk, Stage::Carvers, &beardifier);
 		chunk
 	}
 
 	fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> i32 {
 		biome_id(self.biomes.biome_at(quart_x, quart_y, quart_z))
+	}
+
+	fn structure_starts(&self, pos: ChunkPos) -> Vec<StructureStart> {
+		self.structures.starts_for_chunk(self, pos)
 	}
 }
 

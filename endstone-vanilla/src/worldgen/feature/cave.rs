@@ -301,7 +301,7 @@ pub(super) fn place_monster_room(region: &mut Region, random: &mut impl RandomSo
 	true
 }
 
-fn chest_facing(region: &Region, pos: Pos) -> BlockFace {
+pub(crate) fn chest_facing(region: &Region, pos: Pos) -> BlockFace {
 	let solid_render = |face| {
 		let state = block(region, relative(pos, face));
 		ALL_FACES.into_iter().all(|side| is_face_sturdy(state, side))

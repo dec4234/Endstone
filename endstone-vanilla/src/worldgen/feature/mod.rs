@@ -46,6 +46,7 @@ pub mod vegetation_patch;
 use super::carver::GenerationContext;
 use super::random::{Random, WorldgenRandom, XoroshiroRandom};
 use super::reference::HeightmapRules;
+use super::structure::{BoundingBox, StructureStart};
 use super::surface::zoom_biome;
 use endstone::instance::dimension::DimensionType;
 use endstone::{Chunk, ChunkPos};
@@ -272,7 +273,7 @@ impl Region<'_> {
 	}
 
 	/// The decoration region's random, separate from the random reseeded for each feature.
-	fn random(&mut self) -> &mut Random {
+	pub(crate) fn random(&mut self) -> &mut Random {
 		self.random.get_or_insert_with(|| {
 			super::seed::GenerationSeeds::new(self.seed, false)
 				.positional("minecraft:worldgen_region_random")
@@ -371,6 +372,12 @@ pub trait TerrainSource {
 
 	/// The noise biome of a quart from the biome source, as a biome ID.
 	fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> i32;
+
+	/// The structure starts that reference a chunk (`startsForStructure` of each structure), in
+	/// the order of the structure registry. A generator with no structures gives none.
+	fn structure_starts(&self, _pos: ChunkPos) -> Vec<StructureStart> {
+		Vec::new()
+	}
 }
 
 /// The most chunks that a `FeatureStage` keeps. It removes the least recently used chunks first.
@@ -756,13 +763,14 @@ impl FeatureStage {
 			uncached_biome: &uncached,
 			random: None,
 		};
-		self.apply_biome_decoration(&mut region);
+		let starts = source.structure_starts(pos);
+		self.apply_biome_decoration(&mut region, &starts);
 		region.chunks
 	}
 
-	/// `ChunkGenerator.applyBiomeDecoration` for the center chunk of the region. There are no
-	/// structures yet.
-	fn apply_biome_decoration(&self, region: &mut Region) {
+	/// `ChunkGenerator.applyBiomeDecoration` for the center chunk of the region: in each step, the
+	/// structure starts of the step, then the features.
+	fn apply_biome_decoration(&self, region: &mut Region, starts: &[StructureStart]) {
 		let pos = region.center;
 		let (origin_x, origin_y, origin_z) = (pos.x * 16, region.min_y, pos.z * 16);
 		let mut random = WorldgenRandom::new(Random::Xoroshiro(XoroshiroRandom::new(0)));
@@ -787,9 +795,18 @@ impl FeatureStage {
 			}
 		}
 
+		// `getWritableArea`: the chunk, from one block above the bottom of the dimension.
+		let chunk_box = BoundingBox::new(origin_x, region.min_y + 1, origin_z, origin_x + 15, region.min_y + region.height - 1, origin_z + 15);
 		let steps = self.steps.step_count().max(GENERATION_STEPS);
 		for step in 0..steps {
-			// The structures of the step come here (milestone 16.3, structures).
+			let mut last: Option<&str> = None;
+			for start in starts.iter().filter(|s| s.structure.step as usize == step) {
+				if last != Some(start.structure.name) {
+					random.set_feature_seed(decoration_seed, start.structure.step_index(), step as i32);
+					last = Some(start.structure.name);
+				}
+				start.place_in_chunk(region, &mut random, &chunk_box);
+			}
 			if step >= self.steps.step_count() {
 				continue;
 			}

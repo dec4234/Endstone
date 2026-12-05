@@ -42,13 +42,17 @@ fn the_overworld_starts_match_vanilla() {
 		((-147, 65), "minecraft:jungle_pyramid", TryResult::Valid((-2344, 73, 1048), Some(b(-2352, 64, 1040, -2341, 73, 1054)))),
 		((-149, -87), "minecraft:swamp_hut", TryResult::Valid((-2376, 63, -1384), Some(b(-2384, 64, -1392, -2378, 70, -1384)))),
 		((-193, 168), "minecraft:buried_treasure", TryResult::Valid((-3080, 67, 2696), Some(b(-3079, 90, 2697, -3079, 90, 2697)))),
-		((-10, 83), "minecraft:igloo", TryResult::Valid((-152, 72, 1336), None)),
-		((-105, 124), "minecraft:stronghold", TryResult::Valid((-1680, 0, 1984), None)),
-		((-198, 197), "minecraft:shipwreck", TryResult::Valid((-3160, 44, 3160), None)),
+		((-105, 124), "minecraft:stronghold", TryResult::Valid((-1680, 0, 1984), Some(b(-1693, 22, 1935, -1581, 52, 2058)))),
 	];
 	for ((x, z), name, want) in cases {
 		let tries = generator.structure_tries(ChunkPos::new(x, z));
 		assert_eq!(result_of(&tries, name), Some(want), "{name} at chunk {x}, {z}: {tries:?}");
+	}
+
+	// Without the templates of the vanilla jar, the template structures have no pieces.
+	for ((x, z), name) in [((-10, 83), "minecraft:igloo"), ((-198, 197), "minecraft:shipwreck")] {
+		let tries = generator.structure_tries(ChunkPos::new(x, z));
+		assert!(matches!(result_of(&tries, name), Some(TryResult::NoTemplate(_))), "{name}: {tries:?}");
 	}
 
 	// Without the templates of the vanilla jar, a jigsaw start cannot be checked.
@@ -69,7 +73,8 @@ fn the_overworld_starts_match_vanilla() {
 fn the_end_city_start_matches_vanilla() {
 	let generator = EndGenerator::new(12345, DimensionType::THE_END);
 	let tries = generator.structure_tries(ChunkPos::new(-198, -38));
-	assert_eq!(result_of(&tries, "minecraft:end_city"), Some(TryResult::Valid((-3161, 61, -601), None)));
+	// The stub is at -3161, 61, -601 in vanilla. Without the templates, the city has no pieces.
+	assert!(matches!(result_of(&tries, "minecraft:end_city"), Some(TryResult::NoTemplate(_))), "{tries:?}");
 	// The End has only the end city set.
 	assert_eq!(generator.structures().sets().iter().map(|s| s.name).collect::<Vec<_>>(), vec!["minecraft:end_cities"]);
 }
@@ -125,13 +130,10 @@ fn templates_and_boxes_follow_vanilla() {
 	let template = template::StructureTemplate::from_nbt(&root).expect("a template");
 	assert_eq!(template.size, (4, 5, 6));
 	assert_eq!(template.palettes, 1);
-	assert_eq!(
-		template.jigsaws,
-		vec![template::JigsawBlock {
-			pos: (1, 2, 3),
-			name: "minecraft:city_anchor".into()
-		}]
-	);
+	assert_eq!(template.jigsaws.len(), 1);
+	assert_eq!(template.jigsaws[0].pos, (1, 2, 3));
+	assert_eq!(template.jigsaws[0].name, "minecraft:city_anchor");
+	assert_eq!(template.jigsaws[0].target, "minecraft:empty");
 	// A template without a size is an error, not a panic.
 	assert!(template::StructureTemplate::from_nbt(&NbtCompound::new_no_name()).is_err());
 }
@@ -148,3 +150,45 @@ fn frequency_reducers_follow_vanilla() {
 	// And each buried treasure start passes `legacy_type_2` at 0.01.
 	assert!(placement::should_generate(FrequencyReduction::LegacyType2, 12345, 0, -193, 168, 0.01));
 }
+
+/// The vanilla server jar of the reference tool, if it was fetched.
+fn reference_templates() -> Option<Arc<template::StructureTemplates>> {
+	let jar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/worldgen-reference/26.3/server.jar");
+	template::StructureTemplates::from_jar(&jar).ok().map(Arc::new)
+}
+
+/// The boxes of the starts of the dump (`StructureDump.java`) for the seed 12345, by structure:
+/// the matched and the total starts. The test needs the vanilla jar and the dump of
+/// `worldgen_reference`. Run it with `--ignored --nocapture` for the table.
+#[test]
+#[ignore]
+fn start_boxes_match_the_dump() {
+	let Some(templates) = reference_templates() else { return };
+	let dump = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/worldgen-reference/26.3/seeds/seed_12345/structures/structures.txt");
+	let Ok(text) = std::fs::read_to_string(dump) else { return };
+	let mut generator = OverworldGenerator::new(12345, DimensionType::OVERWORLD);
+	generator.set_structure_templates(Some(templates));
+	let mut table: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+	for line in text.lines() {
+		let w: Vec<&str> = line.split(' ').collect();
+		if w.len() < 12 || w[0] != "try" || w[1] != "overworld" || w[5] != "valid" {
+			continue;
+		}
+		let n = |i: usize| w[i].parse::<i32>().unwrap();
+		let want = BoundingBox::new(n(9), n(10), n(11), n(12), n(13), n(14));
+		let starts = generator.structure_starts(ChunkPos::new(n(2), n(3)));
+		let got = starts.iter().find(|s| s.structure.name == w[4]).and_then(|s| s.pieces_box);
+		let entry = table.entry(w[4].to_string()).or_default();
+		entry.1 += 1;
+		if got == Some(want) {
+			entry.0 += 1;
+		} else if entry.1 - entry.0 <= 2 {
+			eprintln!("{} at {} {}: want {want:?}, got {got:?}", w[4], w[2], w[3]);
+		}
+	}
+	for (name, (ok, total)) in &table {
+		eprintln!("{name}: {ok} of {total}");
+	}
+	assert!(table.values().all(|(ok, total)| ok == total));
+}
+
