@@ -122,7 +122,7 @@ impl OverworldGenerator {
 			functions: [&router.continents, &router.erosion, &router.ridges, &router.temperature, &router.vegetation].map(|f| noise.sampler(f)),
 		};
 		let biomes = OverworldBiomeSource::new(&mut noise);
-		let structures = StructureState::new(seed, biomes.possible_biomes(), None);
+		let structures = StructureState::new(seed, biomes.possible_biomes(), StructureTemplates::vanilla());
 		Self {
 			biomes,
 			biome_cache: Mutex::new(BiomeCache::default()),
@@ -146,8 +146,9 @@ impl OverworldGenerator {
 		}
 	}
 
-	/// Use the structure templates of the vanilla server jar for the structure starts. Without
-	/// templates, the jigsaw structures (villages and others) and the ruined portals do not start.
+	/// Use other structure templates for the structure starts and pieces. The generator uses the
+	/// built-in vanilla templates (`StructureTemplates::vanilla`) by default. With `None`, the
+	/// structures that need templates (villages, mansions, and others) do not start.
 	pub fn set_structure_templates(&mut self, templates: Option<Arc<StructureTemplates>>) {
 		self.structures = StructureState::new(self.structures.seed(), self.biomes.possible_biomes(), templates);
 	}

@@ -3,9 +3,9 @@
 //! walls). All of it comes from the optional `endstone-vanilla` crate.
 //!
 //! Run with `cargo run --release --example vanilla`. The world folder is `level-name` in
-//! `endstone.toml`. Pass a Minecraft 26.3 server jar after `--` to enable structures that
-//! require templates, such as villages. Add your player name to `operators` in
-//! `endstone.toml` to try `/locate structure #village`.
+//! `endstone.toml`. The structures (villages, mansions, and others) use the vanilla templates that
+//! Endstone includes. To use other templates, pass a server jar after `--`. Add your player name
+//! to `operators` in `endstone.toml` to try `/locate structure #village`.
 
 use endstone::plugin::builtin::LoggingPlugin;
 use endstone::{Server, ServerConfig};

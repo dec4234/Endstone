@@ -54,11 +54,22 @@ of approximately 35 x 35 chunks. This is too slow before milestone 16.4.
 
 ## The decision about the structure templates
 
-Recommendation: read the templates from the vanilla server jar at run time, from a path that the
-server operator gives. The templates are not committed, as the reference data is not. Without the
-jar, the structures that need templates are not placed. The structures that vanilla builds in code
-(mineshafts, strongholds, ocean monuments, desert and jungle temples, swamp huts, buried treasure)
-do not need it.
+Decision (changed): the build script of `endstone-vanilla` (`build.rs`) gets the 26.3 server
+jar, checks its SHA-1, and puts all 1,511 templates in the binary. Thus a new checkout generates
+the same world as vanilla with no manual step, and the repository has no templates (they are
+Mojang data, see [NOTICE.md](NOTICE.md)). Pumpkin uses the same method for its vanilla data.
+
+- The jar comes from `ENDSTONE_SERVER_JAR`, or else from `target/worldgen-reference/26.3/` of
+  `worldgen_reference fetch`, or else from a download with `curl`. The first build with no
+  local jar needs the network (approximately 60 MB). The build output keeps only the templates.
+- `ENDSTONE_SKIP_TEMPLATES=1` builds with no templates (no network). Then the structures with
+  templates do not generate.
+- `StructureTemplates::vanilla` reads the templates, and the Overworld and End generators use
+  them by default. A server can still use other templates (`StructureTemplates::from_jar`,
+  `from_folder`, or `None` for no template structures).
+
+The first decision read the templates from a jar path at run time. The second decision committed
+the templates as a zip file. The build script replaced both.
 
 ## Milestones
 
@@ -384,7 +395,7 @@ Status: done for the starts and the placements. F7 adds the pieces.
    and abandoned camps.
 5. The beardifier: the terrain adaptation of the jigsaw structures in the noise fill.
 
-Status: implemented, except the woodland mansions. Finished-chunk differences remain.
+Status: implemented. Finished-chunk differences remain.
 
 - Structures in code: `structure::mineshaft`, `stronghold`, `monument`, and `scattered` place
   the mineshafts, the strongholds, the ocean monuments, the desert pyramids (with the
@@ -444,8 +455,17 @@ Status: implemented, except the woodland mansions. Finished-chunk differences re
 - Most of the remaining differences are not structure blocks: leaf distances, vegetation, ores,
   sculk, and fluid updates. For seed `12345`, 10,941 different blocks are in chunks that only a
   mineshaft references, and 2,139 are in chunks with no structure reference.
+- Woodland mansions: `structure::mansion` ports `WoodlandMansionPieces` (the grid of the three
+  floors, the corridors, the room IDs, the outer walls, the roofs, and the rooms of each floor)
+  and `afterPlace` (the cobblestone below the pieces). The chest markers set the chest and draw
+  the loot seed. The mob markers become air (the evokers, the vindicators, and the allays are F8).
+  The one mansion of the dumps (seed `-8712331004995642117`, chunk -122, -144) matches the stub
+  and the box of all pieces (`the_mansion_start_matches_vanilla`). The reference areas have no
+  mansion, so the blocks of a mansion are not compared with vanilla yet.
+- The build script gets the templates (see the decision above). The tests that needed the jar
+  (`template_features_match_vanilla`) now run in `cargo test`, and the start tests check the
+  boxes of an igloo, a shipwreck, a village, and an end city.
 - Not done:
-  - The woodland mansions are not ported. They are not in the list above.
   - The shape updates after a template is placed (fences, stairs, and other blocks that
     connect to their neighbors) are F8. The block entities and the entities of the templates
     are also F8.

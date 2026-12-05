@@ -1,9 +1,12 @@
-//! The structure templates of the vanilla server jar (`data/minecraft/structure/*.nbt`).
+//! The structure templates of vanilla 26.3 (`data/minecraft/structure/*.nbt`).
 //!
-//! The templates are data of the vanilla jar, so Endstone does not include them: the server
-//! operator gives the path of the vanilla server jar (or a folder with the `.nbt` files), and the
-//! templates are read from there at run time. Without them, the structures that need a template
-//! for their start or their pieces are not placed.
+//! The templates are Mojang data, so the repository does not include them. The build script of
+//! this crate gets the 26.3 server jar (it checks the SHA-1), and puts all 1,511 templates in the
+//! binary (the `.nbt` files with no change, at their paths in the jar). See `build.rs` for the
+//! jar sources and the options. `StructureTemplates::vanilla` reads them, and the vanilla
+//! generators use them by default, so no jar is necessary at run time. A server can also read
+//! the templates of a jar or a folder (`from_jar`, `from_folder`), for example to use changed
+//! templates.
 //!
 //! A template has its size, its palettes (the blocks in the order of `buildInfoList`), and the
 //! jigsaw blocks of the first palette. `processor` places a template (`placeInWorld`).
@@ -14,14 +17,19 @@ use flate2::read::GzDecoder;
 use sandstone::protocol::game::world::block_states::AIR;
 use sandstone::protocol::serialization::McDeserializer;
 use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use zip::ZipArchive;
 
 /// The folder of the templates in the jar (and in a data pack).
-const TEMPLATE_FOLDER: &str = "data/minecraft/structure/";
+pub const TEMPLATE_FOLDER: &str = "data/minecraft/structure/";
+
+/// The template bundle of the build script: a zip file with the `.nbt` files of the 26.3 jar, at
+/// their paths in the jar. It is empty with `ENDSTONE_SKIP_TEMPLATES=1`.
+static BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/structure_templates.zip"));
 
 /// A block of a template (`StructureBlockInfo`): the position in the template, the state, and the
 /// block entity data.
@@ -241,8 +249,8 @@ fn int_triple(tag: Option<&NbtTag>) -> Option<(i32, i32, i32)> {
 }
 
 enum Source {
-	/// The jar (or the inner jar of the bundler) in memory.
-	Jar(Mutex<ZipArchive<Cursor<Vec<u8>>>>),
+	/// The jar (or the inner jar of the bundler, or the bundle of Endstone) in memory.
+	Jar(Mutex<ZipArchive<Cursor<Cow<'static, [u8]>>>>),
 	/// A folder with `<namespace path>.nbt` files: the `data/minecraft/structure` folder.
 	Folder(PathBuf),
 }
@@ -254,11 +262,56 @@ pub struct StructureTemplates {
 }
 
 impl StructureTemplates {
+	/// The vanilla 26.3 templates that the build script put in the binary. All callers share one
+	/// instance (and its cache). `None` if the build has no templates (`ENDSTONE_SKIP_TEMPLATES`).
+	pub fn vanilla() -> Option<Arc<Self>> {
+		static VANILLA: OnceLock<Option<Arc<StructureTemplates>>> = OnceLock::new();
+		VANILLA
+			.get_or_init(|| match Self::from_zip_bytes(Cow::Borrowed(BUNDLE)) {
+				Ok(templates) if templates.ids().is_empty() => {
+					log::warn!("this build has no structure templates (ENDSTONE_SKIP_TEMPLATES): villages, mansions, and other template structures do not generate");
+					None
+				}
+				Ok(templates) => Some(Arc::new(templates)),
+				Err(e) => {
+					log::error!("cannot read the built-in structure templates: {e:#}");
+					None
+				}
+			})
+			.clone()
+	}
+
+	/// The templates of a zip file in memory with the templates at their paths in the jar.
+	fn from_zip_bytes(bytes: Cow<'static, [u8]>) -> anyhow::Result<Self> {
+		let archive = ZipArchive::new(Cursor::new(bytes)).context("the template bundle is not a zip file")?;
+		Ok(Self {
+			source: Source::Jar(Mutex::new(archive)),
+			cache: Mutex::new(HashMap::new()),
+		})
+	}
+
+	/// The IDs of all templates in the source (`minecraft:<path>`), sorted. A folder source
+	/// gives no IDs.
+	pub fn ids(&self) -> Vec<String> {
+		let mut ids: Vec<String> = match &self.source {
+			Source::Jar(archive) => archive
+				.lock()
+				.unwrap_or_else(|e| e.into_inner())
+				.file_names()
+				.filter_map(|n| n.strip_prefix(TEMPLATE_FOLDER)?.strip_suffix(".nbt"))
+				.map(|path| format!("minecraft:{path}"))
+				.collect(),
+			Source::Folder(_) => Vec::new(),
+		};
+		ids.sort();
+		ids
+	}
+
 	/// The templates of a vanilla server jar. The bundler jar of the download has the game jar
 	/// inside (`META-INF/versions/...`), and this reads that one.
 	pub fn from_jar(path: &Path) -> anyhow::Result<Self> {
 		let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-		let mut archive = ZipArchive::new(Cursor::new(bytes)).with_context(|| format!("{} is not a jar", path.display()))?;
+		let mut archive = ZipArchive::new(Cursor::new(Cow::Owned(bytes))).with_context(|| format!("{} is not a jar", path.display()))?;
 		if archive.by_name(&format!("{TEMPLATE_FOLDER}empty.nbt")).is_err() {
 			let inner = archive.file_names().find(|n| n.starts_with("META-INF/versions/") && n.ends_with(".jar")).map(str::to_string);
 			let Some(inner) = inner else {
@@ -266,7 +319,7 @@ impl StructureTemplates {
 			};
 			let mut inner_bytes = Vec::new();
 			archive.by_name(&inner)?.read_to_end(&mut inner_bytes)?;
-			archive = ZipArchive::new(Cursor::new(inner_bytes)).with_context(|| format!("{inner} in {} is not a jar", path.display()))?;
+			archive = ZipArchive::new(Cursor::new(Cow::Owned(inner_bytes))).with_context(|| format!("{inner} in {} is not a jar", path.display()))?;
 		}
 		Ok(Self {
 			source: Source::Jar(Mutex::new(archive)),

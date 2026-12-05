@@ -683,14 +683,11 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 	let rules = HeightmapRules::new(&tags);
 	let reports_dir = work.join("reports");
 	std::fs::create_dir_all(&reports_dir)?;
-	// The structure templates of the vanilla jar, for the jigsaw structures and the ruined portals.
-	let templates = match StructureTemplates::from_jar(&work.join("server.jar")) {
-		Ok(t) => Some(Arc::new(t)),
-		Err(e) => {
-			println!("No structure templates ({e:#}): the jigsaw structures and the ruined portals do not start");
-			None
-		}
-	};
+	// The built-in structure templates (`check-data` compares them with the jar).
+	let templates = StructureTemplates::vanilla();
+	if templates.is_none() {
+		println!("No structure templates: the structures with templates do not start");
+	}
 
 	for seed_text in &options.seeds {
 		let dir = seed_dir(work, seed_text)?;

@@ -1,5 +1,6 @@
 //! `TemplateStructurePiece` of vanilla 26.3 and the template structures: the igloos, the
-//! shipwrecks, the ocean ruins, and the ruined portals. `end_city` has the end cities.
+//! shipwrecks, the ocean ruins, and the ruined portals. `end_city` has the end cities, and
+//! `mansion` has the woodland mansions.
 
 use super::piece::{PieceBase, PieceOps, st, with};
 use super::processor::{IGNORE_STRUCTURE_AND_AIR, IGNORE_STRUCTURE_BLOCK, PlaceSettings, PosTest, Processor, Rule, RuleTest, filter_blocks, in_tag, place_in_world};
@@ -28,6 +29,8 @@ pub enum Kind {
 	RuinedPortal(PortalProperties),
 	/// An end city piece: the template name selects the data markers.
 	EndCity,
+	/// A woodland mansion piece.
+	Mansion,
 }
 
 /// `RuinedPortalPiece.Properties` and the vertical placement.
@@ -164,6 +167,10 @@ impl TemplatePiece {
 				let chunk_box = self.settings.bounding_box.unwrap_or(BoundingBox::of_block(x, y - 1, z));
 				super::end_city::handle_data_marker(marker, pos, region, random, &chunk_box);
 			}
+			Kind::Mansion => {
+				let chunk_box = self.settings.bounding_box.unwrap_or(BoundingBox::of_block(x, y, z));
+				super::mansion::handle_data_marker(marker, pos, self.settings.rotation, region, random, &chunk_box);
+			}
 			Kind::RuinedPortal(_) => {}
 		}
 	}
@@ -219,7 +226,7 @@ impl TemplatePiece {
 				self.place_template(region, random, chunk_box, reference);
 			}
 			Kind::RuinedPortal(properties) => self.ruined_portal(region, random, chunk_box, reference, properties),
-			Kind::EndCity => self.place_template(region, random, chunk_box, reference),
+			Kind::EndCity | Kind::Mansion => self.place_template(region, random, chunk_box, reference),
 		}
 	}
 

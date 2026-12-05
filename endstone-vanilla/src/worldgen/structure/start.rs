@@ -6,7 +6,7 @@ use super::data::REQUIRED_OCEAN_MONUMENT_SURROUNDING;
 use super::scattered::{BuriedTreasure, DesertPyramid, JungleTemple, SwampHut};
 use super::templates::{self, TemplatePiece};
 use super::{BoundingBox, JigsawStructure, Mirror, Piece, PortalPlacement, Rotation, RuinedPortalSetup, StructureDef, StructureKind, StructureSource, StructureState, TryResult, template_box};
-use super::{end_city, jigsaw, mineshaft, monument, stronghold};
+use super::{end_city, jigsaw, mansion, mineshaft, monument, stronghold};
 use crate::worldgen::feature::HeightmapType;
 use crate::worldgen::random::{LegacyRandom, Random, RandomSource, WorldgenRandom};
 use endstone::ChunkPos;
@@ -48,8 +48,6 @@ enum Pieces {
 	/// One `ScatteredFeaturePiece` at the chunk corner and Y 64, with a random direction (made
 	/// after the biome check, with the random of the context).
 	Scattered(ScatteredKind),
-	/// The pieces are not built here.
-	Unknown,
 }
 
 /// The single pieces that the start makes after the biome check.
@@ -69,6 +67,7 @@ enum ScatteredKind {
 		cluster_probability: f32,
 	},
 	EndCity((i32, i32, i32), Rotation),
+	Mansion((i32, i32, i32), Rotation),
 	RuinedPortal(Box<PortalStub>),
 	Jigsaw(Box<JigsawStub>),
 }
@@ -231,7 +230,6 @@ pub fn try_structure(state: &StructureState, source: &dyn StructureSource, def: 
 	let (x, z) = (ctx.min_x(), ctx.min_z());
 	let templates = state.templates();
 	let pieces = match stub.pieces {
-		Pieces::Unknown => return (TryResult::Valid(stub.position, None), None),
 		Pieces::List(pieces) => pieces,
 		Pieces::Scattered(kind) => match build_pieces(&mut ctx, templates, kind, stub.position, x, z) {
 			Ok(pieces) => pieces,
@@ -284,6 +282,7 @@ fn build_pieces(ctx: &mut Context, templates: Option<&super::template::Structure
 			cluster_probability,
 		} => template_pieces(templates::ocean_ruin_pieces(templates, &mut ctx.random, x, z, warm, large_probability, cluster_probability)?),
 		ScatteredKind::EndCity(origin, rotation) => template_pieces(end_city::generate(templates, origin, rotation, &mut ctx.random)?),
+		ScatteredKind::Mansion(origin, rotation) => template_pieces(mansion::generate(templates, origin, rotation, &mut ctx.random)?),
 		ScatteredKind::Jigsaw(stub) => {
 			let Some(templates) = ctx.state.templates_arc() else { return Ok(Vec::new()) };
 			let source = ctx.source;
@@ -371,7 +370,7 @@ fn find_generation_point(ctx: &mut Context) -> Result<Option<Stub>, Missing> {
 			let pieces = if ctx.def.kind == StructureKind::EndCity {
 				Pieces::Scattered(ScatteredKind::EndCity(position, rotation))
 			} else {
-				Pieces::Unknown
+				Pieces::Scattered(ScatteredKind::Mansion(position, rotation))
 			};
 			(position.1 >= 60).then_some(Stub {
 				position,

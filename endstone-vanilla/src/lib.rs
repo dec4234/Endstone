@@ -95,7 +95,8 @@ pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkG
 	vanilla_generator_with_templates(dimension, seed, None)
 }
 
-/// The vanilla generator with an optional template source for structures such as villages.
+/// The vanilla generator with other structure templates than the built-in vanilla templates.
+/// `None` keeps the built-in templates.
 pub fn vanilla_generator_with_templates(dimension: &DimensionType, seed: i64, templates: Option<Arc<StructureTemplates>>) -> Box<dyn ChunkGenerator> {
 	match dimension.name {
 		n if n == DimensionType::OVERWORLD.name => {
@@ -147,8 +148,9 @@ impl VanillaPlugin {
 		Self::open_with(level_name, vanilla_instances_with_seed)
 	}
 
-	/// Open a world with a template source for generating and locating structures such as villages.
-	/// Use `StructureTemplates::from_jar` or `StructureTemplates::from_folder` to supply the vanilla data.
+	/// Open a world with other structure templates than the built-in vanilla templates, for
+	/// example the changed templates of a data pack (`StructureTemplates::from_folder`). `open`
+	/// already generates all vanilla structures.
 	pub fn open_with_structure_templates(level_name: impl Into<std::path::PathBuf>, templates: StructureTemplates) -> anyhow::Result<Self> {
 		let templates = Arc::new(templates);
 		Self::open_with(level_name, |seed| seeded_instances(seed, Some(templates)))

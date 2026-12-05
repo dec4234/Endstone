@@ -1,8 +1,9 @@
 //! Generate the Overworld, Nether, and End from one world seed.
 //!
 //! Players start at the vanilla world spawn of the Overworld. The Overworld has the vanilla
-//! biomes, terrain, features, and supported structures. The Nether uses flat layers. The End
-//! has its islands, biomes, features, and end cities when structure templates are available.
+//! biomes, terrain, features, and structures. The Nether uses flat layers. The End has its
+//! islands, biomes, features, and end cities. The structures use the vanilla templates that
+//! Endstone includes.
 //!
 //! Chunk streaming uses the configured workers for generation. Use `--release`.
 //!
@@ -11,8 +12,8 @@
 //! Players join in Creative mode and can double-tap jump to fly.
 //!
 //! Run with `cargo run --release --example world_generation -- [seed] [server.jar]`.
-//! The seed is a number or text (default `Endstone`). Pass a Minecraft 26.3 server jar to
-//! enable template-backed structures such as villages. Then in the game:
+//! The seed is a number or text (default `Endstone`). A server jar is optional: pass one only to
+//! use its templates in place of the built-in templates. Then in the game:
 //! - `/dimension <overworld|the_nether|the_end>`: go to the spawn point of a dimension.
 //! - In the End, try `/tp 1100 100 0` to fly over the outer islands.
 //! - `/worldgen`: show the seed, your biome, and the generator of each dimension.

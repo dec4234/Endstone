@@ -281,11 +281,12 @@ impl EndGenerator {
 			noise: EndNoise::new(seed),
 			dimension,
 			features: FeatureStage::new(seed, dimension, context, end_feature_steps()),
-			structures: StructureState::new(seed, &END_BIOMES, None),
+			structures: StructureState::new(seed, &END_BIOMES, StructureTemplates::vanilla()),
 		}
 	}
 
-	/// Use the structure templates of the vanilla server jar for the structure starts.
+	/// Use other structure templates for the end cities. The generator uses the built-in vanilla
+	/// templates (`StructureTemplates::vanilla`) by default.
 	pub fn set_structure_templates(&mut self, templates: Option<Arc<StructureTemplates>>) {
 		self.structures = StructureState::new(self.structures.seed(), &END_BIOMES, templates);
 	}

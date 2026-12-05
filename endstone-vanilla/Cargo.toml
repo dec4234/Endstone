@@ -18,5 +18,9 @@ sha2.workspace = true
 md-5.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
+[build-dependencies]
+zip.workspace = true
+sha1 = "0.11"
+
 [dev-dependencies]
 endstone = { workspace = true, features = ["testing"] }

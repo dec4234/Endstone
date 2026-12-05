@@ -61,16 +61,24 @@ fn the_overworld_starts_match_vanilla() {
 		assert_eq!(result_of(&tries, name), Some(want), "{name} at chunk {x}, {z}: {tries:?}");
 	}
 
-	// Without the templates of the vanilla jar, the template structures have no pieces.
-	for ((x, z), name) in [((-10, 83), "minecraft:igloo"), ((-198, 197), "minecraft:shipwreck")] {
+	// The template and jigsaw structures use the built-in templates. The boxes come from
+	// `StructureDump.java`.
+	let template_cases = [
+		((-10, 83), "minecraft:igloo", TryResult::Valid((-152, 72, 1336), Some(b(-159, 90, 1330, -152, 94, 1336)))),
+		((-198, 197), "minecraft:shipwreck", TryResult::Valid((-3160, 44, 3160), Some(b(-3176, 90, 3163, -3149, 98, 3171)))),
+		((-134, 36), "minecraft:village_plains", TryResult::Valid((-2149, 81, 571), Some(b(-2212, 68, 517, -2094, 110, 612)))),
+	];
+	for ((x, z), name, want) in template_cases {
 		let tries = generator.structure_tries(ChunkPos::new(x, z));
-		assert!(matches!(result_of(&tries, name), Some(TryResult::NoTemplate(_))), "{name}: {tries:?}");
+		assert_eq!(result_of(&tries, name), Some(want), "{name} at chunk {x}, {z}: {tries:?}");
 	}
 
-	// Without the templates of the vanilla jar, a jigsaw start cannot be checked.
-	let tries = generator.structure_tries(ChunkPos::new(-134, 36));
+	// Without templates, the template structures do not start.
+	let mut no_templates = OverworldGenerator::new(12345, DimensionType::OVERWORLD);
+	no_templates.set_structure_templates(None);
+	let tries = no_templates.structure_tries(ChunkPos::new(-134, 36));
 	assert!(matches!(result_of(&tries, "minecraft:village_plains"), Some(TryResult::NoTemplate(_))), "{tries:?}");
-	assert!(generator.structure_starts(ChunkPos::new(-134, 36)).is_empty());
+	assert!(no_templates.structure_starts(ChunkPos::new(-134, 36)).is_empty());
 
 	// The mineshaft start covers the chunks of its box (after `adjustBoundingBox`, which does
 	// nothing without a terrain adaptation).
@@ -85,10 +93,21 @@ fn the_overworld_starts_match_vanilla() {
 fn the_end_city_start_matches_vanilla() {
 	let generator = EndGenerator::new(12345, DimensionType::THE_END);
 	let tries = generator.structure_tries(ChunkPos::new(-198, -38));
-	// The stub is at -3161, 61, -601 in vanilla. Without the templates, the city has no pieces.
-	assert!(matches!(result_of(&tries, "minecraft:end_city"), Some(TryResult::NoTemplate(_))), "{tries:?}");
+	// The stub and the box of the pieces are the same as in vanilla (`StructureDump.java`).
+	let want = TryResult::Valid((-3161, 61, -601), Some(BoundingBox::new(-3227, 61, -686, -3149, 143, -562)));
+	assert_eq!(result_of(&tries, "minecraft:end_city"), Some(want), "{tries:?}");
 	// The End has only the end city set.
 	assert_eq!(generator.structures().sets().iter().map(|s| s.name).collect::<Vec<_>>(), vec!["minecraft:end_cities"]);
+}
+
+/// The woodland mansion of the seed -8712331004995642117 in the dump of `StructureDump.java`:
+/// the stub, and the box of all the pieces.
+#[test]
+fn the_mansion_start_matches_vanilla() {
+	let generator = OverworldGenerator::new(-8712331004995642117, DimensionType::OVERWORLD);
+	let tries = generator.structure_tries(ChunkPos::new(-122, -144));
+	let want = TryResult::Valid((-1945, 62, -2297), Some(BoundingBox::new(-2004, 62, -2316, -1934, 92, -2256)));
+	assert_eq!(result_of(&tries, "minecraft:mansion"), Some(want), "{tries:?}");
 }
 
 #[test]
@@ -163,15 +182,35 @@ fn frequency_reducers_follow_vanilla() {
 	assert!(placement::should_generate(FrequencyReduction::LegacyType2, 12345, 0, -193, 168, 0.01));
 }
 
-/// The vanilla server jar of the reference tool, if it was fetched.
+/// The built-in templates.
 fn reference_templates() -> Option<Arc<template::StructureTemplates>> {
-	let jar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/worldgen-reference/26.3/server.jar");
-	template::StructureTemplates::from_jar(&jar).ok().map(Arc::new)
+	template::StructureTemplates::vanilla()
+}
+
+/// The build script gets the same jar as the reference tool.
+#[test]
+fn build_script_uses_the_target_jar() {
+	assert_eq!(env!("ENDSTONE_TEMPLATE_VERSION"), crate::worldgen::TARGET_VERSION);
+	assert_eq!(env!("ENDSTONE_TEMPLATE_JAR_SHA1"), crate::worldgen::SERVER_JAR_SHA1);
+	assert_eq!(env!("ENDSTONE_TEMPLATE_JAR_URL"), crate::worldgen::SERVER_JAR_URL);
+}
+
+/// The built-in bundle has each template of the 26.3 jar, and each template reads.
+#[test]
+fn built_in_templates_read() {
+	let templates = template::StructureTemplates::vanilla().expect("the built-in templates");
+	let ids = templates.ids();
+	assert_eq!(ids.len(), 1511);
+	for id in &ids {
+		assert!(templates.get(id).is_some(), "{id} does not read");
+	}
+	for folder in ["village", "woodland_mansion", "ancient_city", "trial_chambers", "trail_ruins", "end_city", "bastion", "nether_fossils", "shipwreck", "igloo"] {
+		assert!(ids.iter().any(|id| id.starts_with(&format!("minecraft:{folder}/"))), "no {folder} templates");
+	}
 }
 
 /// The boxes of the starts of the dump (`StructureDump.java`) for the seed 12345, by structure:
-/// the matched and the total starts. The test needs the vanilla jar and the dump of
-/// `worldgen_reference`. Run it with `--ignored --nocapture` for the table.
+/// the matched and the total starts. The test needs the dump of `worldgen_reference`. Run it with `--ignored --nocapture` for the table.
 #[test]
 #[ignore]
 fn start_boxes_match_the_dump() {

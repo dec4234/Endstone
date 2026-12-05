@@ -24,6 +24,7 @@ pub mod beardifier;
 pub mod blockstate;
 pub mod data;
 pub mod end_city;
+pub mod mansion;
 pub mod jigsaw;
 mod locate;
 pub mod mineshaft;
@@ -397,6 +398,7 @@ impl StructureDef {
 				| StructureKind::Shipwreck { .. }
 				| StructureKind::OceanRuin { .. }
 				| StructureKind::EndCity
+				| StructureKind::Mansion
 				| StructureKind::Jigsaw(_)
 		)
 	}
@@ -678,6 +680,10 @@ impl StructureStart {
 				})
 				.collect();
 			scattered::desert_pyramid_after_place(region, chunk_box, &pyramids, pieces_box);
+		}
+		if self.structure.kind == StructureKind::Mansion {
+			let boxes: Vec<BoundingBox> = pieces.iter().map(Piece::bounding_box).collect();
+			mansion::after_place(region, chunk_box, &boxes);
 		}
 	}
 }

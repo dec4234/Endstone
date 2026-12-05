@@ -217,9 +217,8 @@ mod tests {
 	/// Y 64 and air above), placed at (8, 64, 8) with 3 seeds: the result, the count and the FNV
 	/// hash of the changed blocks, and the next random value. The vanilla values come from
 	/// `TemplateOracle.java` (the harness of the F5 cave oracle with a structure template manager).
-	/// The test needs the vanilla server jar of `worldgen_reference fetch`.
+	/// The test uses the built-in templates.
 	#[test]
-	#[ignore]
 	fn template_features_match_vanilla() {
 		use crate::worldgen::carver::GenerationContext;
 		use crate::worldgen::feature::{ProtoChunk, overworld::overworld_placed_features};
@@ -229,8 +228,7 @@ mod tests {
 		use endstone::instance::dimension::DimensionType;
 		use endstone::{Chunk, ChunkPos};
 
-		let jar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/worldgen-reference/26.3/server.jar");
-		let templates = StructureTemplates::from_jar(&jar).expect("the vanilla server jar");
+		let templates = StructureTemplates::vanilla().expect("the built-in templates");
 		let cases: [(&str, &str, [(bool, i32, u64, i32); 3]); 3] = [
 			(
 				"minecraft:fossil_upper",
