@@ -1,9 +1,9 @@
 //! Generate the Overworld, Nether, and End from one world seed.
 //!
 //! Players start at the vanilla world spawn of the Overworld. The Overworld has the vanilla
-//! biomes, terrain, features, and structures. The Nether uses flat layers. The End has its
-//! islands, biomes, features, and end cities. The structures use the vanilla templates that
-//! Endstone includes.
+//! biomes, terrain, features, and structures. The Nether has its biomes, the noise fill, the
+//! surface, and the carvers, but no features or structures yet. The End has its islands, biomes,
+//! features, and end cities. The structures use the vanilla templates that Endstone includes.
 //!
 //! Chunk streaming uses the configured workers for generation. Use `--release`.
 //!
@@ -16,6 +16,7 @@
 //! use its templates in place of the built-in templates. Then in the game:
 //! - `/dimension <overworld|the_nether|the_end>`: go to the spawn point of a dimension.
 //! - In the End, try `/tp 1100 100 0` to fly over the outer islands.
+//! - In the Nether, try `/locate biome warped_forest`.
 //! - `/worldgen`: show the seed, your biome, and the generator of each dimension.
 //! - `/locate structure stronghold` or `/locate biome cherry_grove`: find a destination.
 //! - Place a bell and run `/locate poi meeting` to find it.
@@ -72,11 +73,13 @@ impl Plugin for WorldGeneration {
 		let mut dimensions = Vec::new();
 		for (name, dimension) in [("overworld", DimensionType::OVERWORLD), ("the_nether", DimensionType::THE_NETHER), ("the_end", DimensionType::THE_END)] {
 			// The instance takes its spawn point from the generator: the vanilla world spawn in the
-			// Overworld.
+			// Overworld, and the first place to stand near 0, 0 in the Nether.
 			let mut instance = Instance::new(dimension, vanilla_generator_with_templates(&dimension, self.seed, self.templates.clone()));
 			instance.flat = !has_vanilla_terrain(&dimension);
 			let terrain = if instance.flat {
 				"flat layers"
+			} else if dimension.name == DimensionType::THE_NETHER.name {
+				"vanilla terrain up to the carvers (no features or structures)"
 			} else {
 				"vanilla terrain and features"
 			};

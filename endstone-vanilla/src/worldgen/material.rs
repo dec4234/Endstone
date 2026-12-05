@@ -1,13 +1,14 @@
 //! The vanilla 26.3 material rules as code: the rule and condition types of
 //! `levelgen.material` (`MaterialRule` and `MaterialCondition`), and the registry entries of
-//! `worldgen/material_rule` and `worldgen/material_condition` that the overworld uses (a port of
-//! `VanillaMaterialConditions`, `VanillaMaterialRules`, and `OverworldMaterialRules`).
+//! `worldgen/material_rule` and `worldgen/material_condition` that the overworld and the Nether
+//! use (a port of `VanillaMaterialConditions`, `VanillaMaterialRules`, `OverworldMaterialRules`,
+//! and the Nether rule of `VanillaMaterialRules`).
 //!
 //! In 26.3 the surface rules are registry entries. A rule or a condition can refer to another
 //! entry by its key, as a density function can. The data pack JSON is the output of the vanilla
 //! builders. `worldgen_reference check-data` compares the JSON of these entries with the data pack.
 //!
-//! The nether and End rules (`minecraft:nether` and `minecraft:end`) are not ported.
+//! The End rule (`minecraft:end`) is not ported.
 //! `surface::MaterialSystem` evaluates the rules.
 
 use super::noises;
@@ -299,6 +300,8 @@ pub const OVERWORLD_CAVES: &str = "minecraft:overworld_caves";
 pub const OVERWORLD_FLOATING_ISLANDS: &str = "minecraft:overworld_floating_islands";
 pub const BEDROCK_FLOOR: &str = "minecraft:bedrock_floor";
 pub const BEDROCK_ROOF: &str = "minecraft:bedrock_roof";
+/// The key of the material rule of the Nether noise settings.
+pub const NETHER: &str = "minecraft:nether";
 
 // `VanillaMaterialConditions`.
 const ON_FLOOR: &str = "minecraft:on_floor";
@@ -347,12 +350,86 @@ fn vanilla_conditions(r: &mut MaterialRegistry) {
 	);
 }
 
-/// `VanillaMaterialRules.bootstrap` without the nether and End rules.
+/// `VanillaMaterialRules.bootstrap` without the End rule.
 fn vanilla_rules(r: &mut MaterialRegistry) {
 	let bedrock = state("minecraft:bedrock");
 	r.register(BEDROCK_FLOOR, if_true(vertical_gradient("minecraft:bedrock_floor", VerticalAnchor::BOTTOM, VerticalAnchor::AboveBottom(5)), bedrock.clone()));
 	r.register(BEDROCK_ROOF, if_true(not(vertical_gradient("minecraft:bedrock_roof", VerticalAnchor::BelowTop(5), VerticalAnchor::TOP)), bedrock));
 	overworld_rules(r);
+	r.register(NETHER, nether_rule());
+}
+
+/// The Nether rule of `VanillaMaterialRules`, in the order of the data pack entry. The rule reads
+/// the 128 blocks of the Nether generation range: the roof anchors are below Y 127.
+fn nether_rule() -> MaterialRule {
+	let netherrack = || state("minecraft:netherrack");
+	let soul_sand = || state("minecraft:soul_sand");
+	let gravel = || state("minecraft:gravel");
+	let absolute = VerticalAnchor::Absolute;
+	// The Y range 30 to 34 at the top of the stone (with the stone depth above).
+	let from_30_below_35 = |rule: MaterialRule| if_true(y_start_check(absolute(30), 0), if_true(not(y_start_check(absolute(35), 0)), rule));
+	let gravel_patch = || if_true(noise_2d(noises::PATCH.key, -0.012, f64::MAX), from_30_below_35(gravel()));
+	let state_selector = || noise_2d(noises::NETHER_STATE_SELECTOR.key, 0.0, f64::MAX);
+	let soul_sand_or_soil = || sequence(vec![if_true(state_selector(), soul_sand()), state("minecraft:soul_soil")]);
+	let forest_floor = |biome: &'static str, wart: &'static str, nylium: &'static str| {
+		if_true(
+			is_biome(&[biome]),
+			if_true(
+				not(noise_2d(noises::NETHERRACK.key, 0.54, f64::MAX)),
+				if_true(y_block_check(absolute(31), 0), sequence(vec![if_true(noise_2d(noises::NETHER_WART.key, 1.17, f64::MAX), state(wart)), state(nylium)])),
+			),
+		)
+	};
+	sequence(vec![
+		rule(BEDROCK_FLOOR),
+		rule(BEDROCK_ROOF),
+		if_true(y_block_check(VerticalAnchor::BelowTop(5), 0), netherrack()),
+		if_true(
+			is_biome(&["minecraft:basalt_deltas"]),
+			sequence(vec![
+				if_true(condition(UNDER_CEILING), state("minecraft:basalt")),
+				if_true(condition(UNDER_FLOOR), sequence(vec![gravel_patch(), if_true(state_selector(), state("minecraft:basalt")), state("minecraft:blackstone")])),
+			]),
+		),
+		if_true(
+			is_biome(&["minecraft:soul_sand_valley"]),
+			sequence(vec![if_true(condition(UNDER_CEILING), soul_sand_or_soil()), if_true(condition(UNDER_FLOOR), sequence(vec![gravel_patch(), if_true(state_selector(), soul_sand()), state("minecraft:soul_soil")]))]),
+		),
+		if_true(
+			condition(ON_FLOOR),
+			sequence(vec![
+				if_true(not(y_block_check(absolute(32), 0)), if_true(MaterialCondition::Hole, state("minecraft:lava"))),
+				forest_floor("minecraft:warped_forest", "minecraft:warped_wart_block", "minecraft:warped_nylium"),
+				forest_floor("minecraft:crimson_forest", "minecraft:nether_wart_block", "minecraft:crimson_nylium"),
+			]),
+		),
+		if_true(
+			is_biome(&["minecraft:nether_wastes"]),
+			sequence(vec![
+				if_true(
+					condition(UNDER_FLOOR),
+					if_true(
+						noise_2d(noises::SOUL_SAND_LAYER.key, -0.012, f64::MAX),
+						sequence(vec![if_true(not(MaterialCondition::Hole), from_30_below_35(soul_sand())), netherrack()]),
+					),
+				),
+				if_true(
+					condition(ON_FLOOR),
+					if_true(
+						y_block_check(absolute(31), 0),
+						if_true(
+							not(y_start_check(absolute(35), 0)),
+							if_true(
+								noise_2d(noises::GRAVEL_LAYER.key, -0.012, f64::MAX),
+								sequence(vec![if_true(y_block_check(absolute(32), 0), gravel()), if_true(not(MaterialCondition::Hole), gravel())]),
+							),
+						),
+					),
+				),
+			]),
+		),
+		netherrack(),
+	])
 }
 
 // The builders of `MaterialRules`.
@@ -846,7 +923,7 @@ mod tests {
 			check_rule(r, rule);
 		}
 		assert_eq!(r.conditions.len(), 8);
-		assert_eq!(r.rules.len(), 40);
+		assert_eq!(r.rules.len(), 41);
 	}
 
 	#[test]

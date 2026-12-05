@@ -76,20 +76,31 @@ matched. The comparison covers the Nether through noise fill.
 
 ## 3. Port surface rules and carving
 
-- [ ] Add `minecraft:nether` to `material` and give `MaterialSystem` a
+- [x] Add `minecraft:nether` to `material` and give `MaterialSystem` a
   Nether configuration. Reuse the rule compiler, noise thresholds, biome
   zoom, column scan, and height tracking. Feed it the 128-block generation
   range for vertical anchors. Match the ordered roof and floor bedrock
   rules, shore materials, biome-specific floors and ceilings, and lava
   placements. Keep Overworld-specific surface extensions scoped to their
   existing configuration.
-- [ ] Add the 26.3 `minecraft:nether_cave` configuration to the shared cave
+- [x] Add the 26.3 `minecraft:nether_cave` configuration to the shared cave
   carver. Reuse neighbor seeding, tunnel and room geometry, and the carving
   mask. Follow 26.3's mask application for the Nether, including protected
   blocks, lava versus air, heightmap refresh, and fluid postprocessing
   marks. Compare the surface and carved chunks separately, including
   bedrock, lava pockets, and tunnels crossing chunk boundaries.
   [Material rules](endstone-vanilla/src/worldgen/material.rs) · [Surface system](endstone-vanilla/src/worldgen/surface.rs) · [Carvers](endstone-vanilla/src/worldgen/carver.rs)
+
+The surface and carvers stages matched vanilla in all 300 Nether chunks of the
+three seeds: 19,660,800 block states and 307,200 heightmap columns for each stage.
+In 26.3, `nether_cave` is a `minecraft:cave` carver with its own configuration.
+The mask step skips the `uncarvable` tag (bedrock only) and uses the disabled
+aquifer: lava below Y 32 and air above it. The disabled aquifer schedules no
+fluid updates, so only the lava of the surface rule is marked for
+postprocessing. The mask covers Y 1–120 of the 128-block generation range. In
+the seed `12345`, the carvers changed 251,611 blocks. `check-data` now compares
+the Rust Nether rule and carver with the data pack, and a unit test checks six
+of these chunks.
 
 ## 4. Generate structure starts, references, and pieces
 

@@ -8,12 +8,21 @@
 //! generator applies the mask.
 //!
 //! The math is in `float` and `double` as in vanilla, with the sine table of `Mth`.
+//!
+//! In 26.3 the Nether cave carver (`minecraft:nether_cave`) is a `minecraft:cave` carver with its
+//! own configuration. The Nether generator applies its mask with the disabled aquifer.
 
 use super::material::VerticalAnchor;
 use super::random::{LegacyRandom, RandomSource, WorldgenRandom};
 use super::seed::GenerationSeeds;
 use endstone::ChunkPos;
+use serde_json::{Value, json};
 use std::sync::OnceLock;
+
+/// A `float` as the data pack writes it: the shortest decimal form of the float.
+fn float_json(value: f32) -> Value {
+	value.to_string().parse::<f64>().map_or(Value::Null, |v| json!(v))
+}
 
 /// The sine table of `Mth`: `(float) Math.sin(i / 10430.378350470453)` for 65536 steps.
 fn sin_table() -> &'static [f32] {
@@ -68,6 +77,24 @@ impl FloatProvider {
 				let rest = range - half;
 				min + random.next_float() * rest + random.next_float() * half
 			}
+		}
+	}
+}
+
+impl FloatProvider {
+	/// The data pack form: a constant is a bare number.
+	pub fn to_json(&self) -> Value {
+		match *self {
+			Self::Constant(value) => float_json(value),
+			Self::Uniform {
+				min,
+				max,
+			} => json!({ "type": "minecraft:uniform", "min_inclusive": float_json(min), "max_exclusive": float_json(max) }),
+			Self::Trapezoid {
+				min,
+				max,
+				plateau,
+			} => json!({ "type": "minecraft:trapezoid", "min": float_json(min), "max": float_json(max), "plateau": float_json(plateau) }),
 		}
 	}
 }
@@ -527,6 +554,29 @@ pub enum Carver {
 }
 
 impl Carver {
+	/// The data pack form of a cave carver (`worldgen/carver`), or `None` for a canyon carver.
+	pub fn to_json(&self) -> Option<Value> {
+		let Self::Cave(cave) = self else { return None };
+		let mut value = json!({
+			"type": "minecraft:cave",
+			"probability": float_json(cave.probability),
+			"y": { "type": "minecraft:uniform", "min_inclusive": cave.y.min.to_json(), "max_inclusive": cave.y.max.to_json() },
+			"count": { "type": "minecraft:very_biased_to_bottom", "min_inclusive": cave.count.min, "max_inclusive": cave.count.max },
+			"thickness": cave.thickness.to_json(),
+			"room_vertical_radius_multiplier": cave.room_vertical_radius_multiplier.to_json(),
+			"horizontal_radius_multiplier": cave.horizontal_radius_multiplier.to_json(),
+			"vertical_radius_multiplier": cave.vertical_radius_multiplier.to_json(),
+			"floor_level": cave.floor_level.to_json(),
+		});
+		if cave.start_vertical_radius_multiplier != FloatProvider::Constant(1.0) {
+			value["start_vertical_radius_multiplier"] = cave.start_vertical_radius_multiplier.to_json();
+		}
+		if cave.weird_thickness_bias {
+			value["weird_thickness_bias"] = json!(true);
+		}
+		Some(value)
+	}
+
 	/// `isStartChunk`: `nextFloat() <= probability`.
 	pub fn is_start_chunk(&self, random: &mut impl RandomSource) -> bool {
 		let probability = match self {
@@ -647,6 +697,34 @@ pub const CANYON: Carver = Carver::Canyon(CanyonCarver {
 		y_scale: FloatProvider::Constant(3.0),
 	},
 });
+
+/// The configured carver `minecraft:nether_cave`: wider and taller caves in the whole Nether
+/// generation range.
+pub const NETHER_CAVE: Carver = Carver::Cave(CaveCarver {
+	probability: 0.2,
+	y: UniformHeight {
+		min: VerticalAnchor::Absolute(0),
+		max: VerticalAnchor::BelowTop(1),
+	},
+	count: VeryBiasedToBottom {
+		min: 0,
+		max: 9,
+	},
+	thickness: FloatProvider::Trapezoid {
+		min: 0.0,
+		max: 6.0,
+		plateau: 2.0,
+	},
+	weird_thickness_bias: false,
+	room_vertical_radius_multiplier: FloatProvider::Constant(0.5),
+	horizontal_radius_multiplier: FloatProvider::Constant(1.0),
+	vertical_radius_multiplier: FloatProvider::Constant(1.0),
+	start_vertical_radius_multiplier: FloatProvider::Constant(5.0),
+	floor_level: FloatProvider::Constant(-0.7),
+});
+
+/// The carvers of each Nether biome. In 26.3 each Nether biome has only `nether_cave`.
+pub const NETHER_CARVERS: [Carver; 1] = [NETHER_CAVE];
 
 /// The carvers of each overworld biome, in the order of the biome (`carvers` of the biome JSON).
 /// In 26.3 each overworld biome has the same list.

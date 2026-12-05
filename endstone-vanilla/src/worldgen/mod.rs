@@ -23,7 +23,9 @@
 //! - `carver`: the cave and canyon carvers and the carving mask (`WorldCarver`).
 //! - `overworld`: the overworld generator (`OverworldGenerator`): the vanilla biomes, the noise
 //!   fill with the aquifers, the surface, and the carvers.
-//! - `nether`: the Nether biome source, noise fill, and base columns (`NetherGenerator`).
+//! - `nether_biomes`: the Nether biome parameter list and the Nether biome source.
+//! - `nether`: the Nether generator (`NetherGenerator`): the Nether biomes, the noise fill, the
+//!   base columns, the surface, and the carvers.
 //! - `spawn`: the world spawn of a new world (`NoiseSpawnFinder` and `setInitialSpawn`).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //! - `structure`: the structure sets, the structure placements, and the structure starts and
@@ -34,12 +36,12 @@
 //!   neighbors, the placed features and the placement modifiers, the feature order, and the End
 //!   and overworld features (milestone 16.3).
 //!
-//! The overworld and the End have their terrain generators (milestone 16.2), and
+//! The overworld, the Nether, and the End have their terrain generators (milestone 16.2), and
 //! `vanilla_generator` gives them. The overworld matches the vanilla stages up to the carvers at
 //! each block, and it finds the vanilla world spawn. The feature stage (milestone 16.3) has all the
 //! End features, and the ores and the snow and ice of the overworld. `structure` has the structure
 //! placements and starts (F6). The structure pieces are not done yet (see `FEATURES.md`).
-//! `vanilla_generator` still uses flat layers for the nether.
+//! The Nether generator has the stages up to the carvers. It has no features or structures yet.
 
 pub mod aquifer;
 mod biome_search;
@@ -52,6 +54,7 @@ pub mod feature;
 pub mod interval;
 pub mod material;
 pub mod nether;
+pub mod nether_biomes;
 pub mod noise;
 pub mod noises;
 pub mod overworld;

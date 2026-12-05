@@ -17,7 +17,7 @@
 //! #    target/worldgen-reference/26.3/reports/.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator flat
 //! # 4. Compare the vanilla generators of Endstone (the overworld and the End with their
-//! #    features, and the Nether through the noise stage), with the overworld spawn and a check of each
+//! #    features, and the Nether through the carvers stage), with the overworld spawn and a check of each
 //! #    difference of the finished overworld chunks. `--dimension the_end` (or `overworld`,
 //! #    `the_nether`) checks one dimension.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
@@ -629,6 +629,9 @@ fn unfinished_chunks(storage: &LevelStorage, scratch: &Path) -> anyhow::Result<u
 fn candidate_stage(generator: &Candidate, pos: endstone::ChunkPos, stage: Stage, chunk: &mut Chunk) {
 	match generator {
 		Candidate::Overworld(overworld) => overworld.generate_stage(pos, stage, chunk),
+		Candidate::Nether(nether) => {
+			nether.generate_stage(pos, stage, chunk);
+		}
 		Candidate::End(end) => end.generate(pos, chunk),
 		Candidate::Other(generator) => generator.generate(pos, chunk),
 	}
@@ -637,6 +640,7 @@ fn candidate_stage(generator: &Candidate, pos: endstone::ChunkPos, stage: Stage,
 /// A generator that `compare` checks.
 enum Candidate {
 	Overworld(Box<OverworldGenerator>),
+	Nether(Box<NetherGenerator>),
 	End(Box<EndGenerator>),
 	Other(Box<dyn ChunkGenerator>),
 }
@@ -645,6 +649,7 @@ impl Candidate {
 	fn generate(&self, pos: endstone::ChunkPos, chunk: &mut Chunk) {
 		match self {
 			Candidate::Overworld(overworld) => overworld.generate(pos, chunk),
+			Candidate::Nether(nether) => nether.generate(pos, chunk),
 			Candidate::End(end) => end.generate(pos, chunk),
 			Candidate::Other(generator) => generator.generate(pos, chunk),
 		}
@@ -655,7 +660,7 @@ impl Candidate {
 		match self {
 			Candidate::Overworld(overworld) => Some((overworld.structures(), &**overworld as &dyn StructureSource)),
 			Candidate::End(end) => Some((end.structures(), &**end as &dyn StructureSource)),
-			Candidate::Other(_) => None,
+			Candidate::Nether(_) | Candidate::Other(_) => None,
 		}
 	}
 }
@@ -672,6 +677,7 @@ fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionTyp
 			overworld.set_structure_templates(templates);
 			Ok(Candidate::Overworld(Box::new(overworld)))
 		}
+		"vanilla" if dimension.name == DimensionType::THE_NETHER.name => Ok(Candidate::Nether(Box::new(NetherGenerator::new(seed, *dimension)))),
 		"vanilla" if dimension.name == DimensionType::THE_END.name => {
 			let mut end = EndGenerator::new(seed, *dimension);
 			end.set_structure_templates(templates);
@@ -801,7 +807,7 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 				let plain = stages.chunk(FOSSIL_CHUNK, Stage::Noise)?.context("no unadapted fossil noise record")?;
 				let mut chunk = Chunk::new(FOSSIL_CHUNK, &dimension);
 				candidate_stage(&generator, FOSSIL_CHUNK, Stage::Noise, &mut chunk);
-				// The flat Nether candidate has no structure influence in its noise stage.
+				// The Nether candidates have no structure influence in their noise stage yet.
 				dimension_report.compare_fossil_noise(&plain, &adapted, &chunk, &chunk)?;
 			}
 			let structures = generator.structures();
@@ -834,6 +840,13 @@ fn compare_nether_stages(dir: &Path, dimension: &endstone::instance::dimension::
 		report.compare_stage(Stage::Biomes, &biomes, &chunk, rules);
 		generator.fill_noise(pos, &mut chunk, &no_adaptation);
 		report.compare_stage(Stage::Noise, &noise, &chunk, rules);
+		// The surface and the carvers stages, each from a new chunk.
+		for stage in [Stage::Surface, Stage::Carvers] {
+			let reference = stages.chunk(pos, stage)?.with_context(|| format!("missing Nether {} at {pos:?}", stage.name()))?;
+			let mut chunk = Chunk::new(pos, dimension);
+			generator.generate_stage(pos, stage, &mut chunk);
+			report.compare_stage(stage, &reference, &chunk, rules);
+		}
 		report.compared += 1;
 	}
 	let out = stage_dir(dir, dimension.name);

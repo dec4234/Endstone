@@ -786,12 +786,13 @@ impl DimensionReport {
 	/// Compare the Nether lookups outside the chunk fill with the vanilla stage dump.
 	pub fn compare_nether_lookups(&mut self, text: &str, generator: &super::nether::NetherGenerator) -> anyhow::Result<()> {
 		use super::climate::TargetPoint;
-		use super::nether::{NOISE_HEIGHT, parameter_list};
+		use super::nether::NOISE_HEIGHT;
+		use super::nether_biomes::nether_parameter_list;
 		let parameters = self.row("Nether climate preset entries");
 		let boundaries = self.row("Nether climate boundary choices");
 		let columns = self.row("Nether base column block states");
 		let zoom = self.row("Nether zoomed biome lookups");
-		let list = parameter_list();
+		let list = nether_parameter_list();
 		let mut entries = list.values().iter();
 		let mut last = None;
 		let mut zoom_cache = HashMap::new();
@@ -1768,6 +1769,12 @@ pub fn check_nether_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	settings.insert("legacy_random_source".into(), serde_json::json!(nether::LEGACY_RANDOM_SOURCE));
 	settings.insert("default_block".into(), serde_json::json!(state_name(nether::DEFAULT_BLOCK)));
 	settings.insert("default_fluid".into(), serde_json::json!(block_name(nether::FLUID_PICKER.default_fluid)));
+	settings.insert("material_rule".into(), serde_json::json!(super::material::NETHER));
+	// The ported surface rule and cave carver take the place of their pinned fixtures.
+	let rule = super::material::registry().rule(super::material::NETHER).ok_or_else(|| anyhow::anyhow!("no Rust Nether material rule"))?;
+	fixtures.insert("material_rule/nether".into(), rule.to_json());
+	let carver = super::carver::NETHER_CAVE.to_json().ok_or_else(|| anyhow::anyhow!("the Nether cave carver has no JSON form"))?;
+	fixtures.insert("carver/nether_cave".into(), carver);
 
 	let mut density = read_json_folder(&root.join("density_function"))?;
 	density.retain(|name, _| name.starts_with("minecraft:nether/"));
@@ -2460,12 +2467,12 @@ pub fn check_pool_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	Ok(check)
 }
 
-/// The material rules that `material` does not port: the nether and End rules.
-const UNPORTED_MATERIAL_RULES: [&str; 2] = ["minecraft:nether", "minecraft:end"];
+/// The material rules that `material` does not port: the End rule.
+const UNPORTED_MATERIAL_RULES: [&str; 1] = ["minecraft:end"];
 
 /// Compare the Rust material rules and conditions (`material::registry`) with
-/// `worldgen/material_rule` and `worldgen/material_condition` of an extracted data pack. The
-/// nether and End rules are not ported.
+/// `worldgen/material_rule` and `worldgen/material_condition` of an extracted data pack. The End
+/// rule is not ported.
 pub fn check_material_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	let registry = super::material::registry();
 	let mut check = DataCheck {

@@ -8,14 +8,20 @@
 //! are the values of vanilla. For each column, from the top down, the stage counts the stone
 //! depth above and below each block and the water above it, and applies the material rule to
 //! each block that is not air or fluid. Before the column, the eroded badlands can add stone
-//! pillars. After it, the frozen oceans can add icebergs.
+//! pillars. After it, the frozen oceans can add icebergs. These two extensions are part of the
+//! overworld configuration only (`SurfaceSettings::overworld_extensions`).
+//!
+//! `MaterialSystem::overworld` and `MaterialSystem::nether` give the configurations of the two
+//! noise settings. The Nether uses `minecraft:nether`, netherrack, sea level 32, and the 128-block
+//! generation range from Y 0.
 
 use super::material::{self, CaveSurface, MaterialCondition, MaterialRule, OreVein};
 use super::noise::{DensityVolume, NoiseStack, SimplexNoise};
 use super::noises;
 use super::random::{LegacyRandom, PositionalRandom, Random, RandomSource, WorldgenRandom};
-use super::router::OverworldNoise;
-use super::sampler::{Sampler, SamplerContext};
+use super::density::DensityFunction;
+use super::router::{NoiseRouter, OverworldNoise};
+use super::sampler::{Compiler, Sampler, SamplerContext};
 use super::seed::GenerationSeeds;
 use endstone::instance::block::{block_name, default_state, is_air};
 use endstone::{Chunk, ChunkPos};
@@ -300,9 +306,49 @@ fn block_state(name: &str) -> i32 {
 	default_state(name).unwrap_or(sandstone::protocol::game::world::block_states::AIR)
 }
 
+/// The noise settings that a `MaterialSystem` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceSettings {
+	/// The key of the material rule (`material_rule` of the noise settings).
+	pub rule: &'static str,
+	pub default_block: i32,
+	pub sea_level: i32,
+	/// The `WorldGenerationContext` of the vertical anchors: the generation starts at `min_y` and
+	/// is `height` blocks high.
+	pub min_y: i32,
+	pub height: i32,
+	/// The eroded badlands pillars and the frozen ocean icebergs. Only the overworld biomes use them.
+	pub overworld_extensions: bool,
+}
+
+impl SurfaceSettings {
+	/// The noise settings `minecraft:overworld`.
+	pub const OVERWORLD: Self = Self {
+		rule: material::OVERWORLD,
+		default_block: sandstone::protocol::game::world::block_states::STONE,
+		sea_level: 63,
+		min_y: -64,
+		height: 384,
+		overworld_extensions: true,
+	};
+
+	/// The noise settings `minecraft:nether` in a generation context of `min_y` and `height`.
+	pub const fn nether(min_y: i32, height: i32) -> Self {
+		Self {
+			rule: material::NETHER,
+			default_block: sandstone::protocol::game::world::block_states::NETHERRACK,
+			sea_level: super::nether::SEA_LEVEL,
+			min_y,
+			height,
+			overworld_extensions: false,
+		}
+	}
+}
+
 /// `MaterialSystem`: the surface stage of one world seed.
 pub struct MaterialSystem {
 	default_block: i32,
+	overworld_extensions: bool,
 	sea_level: i32,
 	/// The `WorldGenerationContext`: the generation starts at `min_y` and is `height` high.
 	min_y: i32,
@@ -873,15 +919,28 @@ impl MaterialSystem {
 	/// samplers of `noise`.
 	pub fn overworld(noise: &mut OverworldNoise) -> Self {
 		let router = noise.router.clone();
-		let chunk_surface_level = noise.sampler(&router.chunk_surface_level);
-		let rule = MaterialRule::Reference(material::OVERWORLD);
+		let seeds = noise.seeds();
+		Self::new(SurfaceSettings::OVERWORLD, seeds, &router, |function| noise.sampler(function))
+	}
+
+	/// The surface stage of the Nether noise settings with the samplers of `compiler`. `settings`
+	/// is `SurfaceSettings::nether` with the generation context of the dimension.
+	pub fn nether(settings: SurfaceSettings, compiler: &mut Compiler, router: &NoiseRouter) -> Self {
+		let seeds = compiler.seeds();
+		Self::new(settings, seeds, router, |function| compiler.sampler(function))
+	}
+
+	/// The `MaterialSystem` of `settings`. `sampler` compiles the router functions and the
+	/// density functions of the ore vein rules.
+	fn new(settings: SurfaceSettings, seeds: GenerationSeeds, router: &NoiseRouter, mut sampler: impl FnMut(&DensityFunction) -> Arc<Sampler>) -> Self {
+		let chunk_surface_level = sampler(&router.chunk_surface_level);
+		let rule = MaterialRule::Reference(settings.rule);
 		let (mut noise_keys, mut density_keys) = (Vec::new(), Vec::new());
 		collect_inputs(&rule, &mut noise_keys, &mut density_keys);
-		let seeds = noise.seeds();
 		let mut densities = HashMap::new();
 		for key in density_keys {
 			if !densities.contains_key(key) {
-				densities.insert(key, noise.sampler(&super::density::reference(key)));
+				densities.insert(key, sampler(&super::density::reference(key)));
 			}
 		}
 		let instantiate = |key: &str| noises::by_key(key).map(|n| n.instantiate(&seeds)).unwrap_or_default();
@@ -891,10 +950,11 @@ impl MaterialSystem {
 		let states = block_names.into_iter().map(|name| (name, block_state(name))).collect();
 		let random = seeds.root();
 		Self {
-			default_block: block_state("minecraft:stone"),
-			sea_level: 63,
-			min_y: -64,
-			height: 384,
+			default_block: settings.default_block,
+			overworld_extensions: settings.overworld_extensions,
+			sea_level: settings.sea_level,
+			min_y: settings.min_y,
+			height: settings.height,
 			chunk_surface_level,
 			random,
 			clay_bands: generate_bands(&mut random.from_hash_of("minecraft:clay_bands")),
@@ -1083,7 +1143,7 @@ impl MaterialSystem {
 				let (block_x, block_z) = (min_x + x, min_z + z);
 				let start_height = columns.height(x, z) + 1;
 				let biome = biomes.biome(block_x, start_height, block_z);
-				if biome == "minecraft:eroded_badlands" {
+				if self.overworld_extensions && biome == "minecraft:eroded_badlands" {
 					self.eroded_badlands_extension(&mut columns, x as u8, z as u8, block_x, block_z, start_height);
 				}
 				let height = columns.height(x, z) + 1;
@@ -1126,7 +1186,7 @@ impl MaterialSystem {
 					}
 				}
 
-				if biome == "minecraft:frozen_ocean" || biome == "minecraft:deep_frozen_ocean" {
+				if self.overworld_extensions && (biome == "minecraft:frozen_ocean" || biome == "minecraft:deep_frozen_ocean") {
 					let min_surface_level = context.min_surface_level();
 					self.frozen_ocean_extension(min_surface_level, biome, &mut columns, x as u8, z as u8, block_x, block_z, start_height);
 				}
@@ -1274,6 +1334,18 @@ mod tests {
 			assert!(default_state(name).is_some(), "{name}");
 		}
 		for name in ["minecraft:yellow_terracotta", "minecraft:brown_terracotta", "minecraft:red_terracotta", "minecraft:light_gray_terracotta"] {
+			assert!(default_state(name).is_some(), "{name}");
+		}
+	}
+
+	#[test]
+	fn each_nether_rule_block_is_a_block() {
+		let mut names = Vec::new();
+		collect_blocks(&MaterialRule::Reference(material::NETHER), &mut names);
+		for name in ["minecraft:bedrock", "minecraft:lava", "minecraft:warped_nylium", "minecraft:soul_soil", "minecraft:blackstone"] {
+			assert!(names.contains(&name), "{name}");
+		}
+		for name in names {
 			assert!(default_state(name).is_some(), "{name}");
 		}
 	}

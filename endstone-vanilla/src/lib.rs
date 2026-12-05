@@ -77,18 +77,20 @@ fn seeded_instances(seed: i64, templates: Option<Arc<StructureTemplates>>) -> Ve
 const VANILLA_DIMENSIONS: [DimensionType; 3] = [DimensionType::OVERWORLD, DimensionType::THE_NETHER, DimensionType::THE_END];
 
 /// True if `vanilla_generator` makes the vanilla terrain for this dimension type, not flat layers.
-/// Now the overworld and the End have it. The nether is not done (milestone 16.2).
+/// The overworld, the nether, and the End have it.
 pub fn has_vanilla_terrain(dimension: &DimensionType) -> bool {
-	dimension.name == DimensionType::OVERWORLD.name || dimension.name == DimensionType::THE_END.name
+	VANILLA_DIMENSIONS.iter().any(|d| d.name == dimension.name)
 }
 
 /// The generator of a vanilla dimension for the world seed `seed`: the vanilla terrain for the
-/// overworld (`worldgen::overworld::OverworldGenerator`) and the End
-/// (`worldgen::end::EndGenerator`), and the flat layers of `flat_vanilla_generator` for the nether.
+/// overworld (`worldgen::overworld::OverworldGenerator`), the nether
+/// (`worldgen::nether::NetherGenerator`), and the End (`worldgen::end::EndGenerator`). Another
+/// dimension type gets the flat layers of `flat_vanilla_generator`.
 ///
 /// The overworld has the vanilla biomes, terrain, aquifers, surface, and caves, the ores and the
 /// snow and ice of the feature stage, and the vanilla world spawn (`ChunkGenerator::spawn_point`).
-/// The End has its features. The other features and the structures come in milestone 16.3 (see
+/// The nether has the stages up to the carvers, with no features or structures. The End has its
+/// features. The other features and the structures come in milestone 16.3 (see
 /// `FEATURES.md`). The generators run on the game loop (milestone 16.4 moves them to worker
 /// threads).
 pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkGenerator> {
@@ -96,7 +98,7 @@ pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkG
 }
 
 /// The vanilla generator with other structure templates than the built-in vanilla templates.
-/// `None` keeps the built-in templates.
+/// `None` keeps the built-in templates. The nether has no structures yet, so it does not use them.
 pub fn vanilla_generator_with_templates(dimension: &DimensionType, seed: i64, templates: Option<Arc<StructureTemplates>>) -> Box<dyn ChunkGenerator> {
 	match dimension.name {
 		n if n == DimensionType::OVERWORLD.name => {
@@ -106,6 +108,7 @@ pub fn vanilla_generator_with_templates(dimension: &DimensionType, seed: i64, te
 			}
 			Box::new(generator)
 		}
+		n if n == DimensionType::THE_NETHER.name => Box::new(worldgen::nether::NetherGenerator::new(seed, *dimension)),
 		n if n == DimensionType::THE_END.name => {
 			let mut generator = worldgen::end::EndGenerator::new(seed, *dimension);
 			if templates.is_some() {

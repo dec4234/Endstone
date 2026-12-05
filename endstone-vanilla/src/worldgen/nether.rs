@@ -1,18 +1,32 @@
-//! The vanilla Nether biome source and noise stage.
+//! The vanilla Nether biome source and terrain stages: the noise fill, the surface
+//! (`minecraft:nether` material rule), and the `nether_cave` carver.
+//!
+//! The Nether has no aquifers. The noise fill and the carving mask use the disabled aquifer with
+//! the global fluid picker: lava below Y 32 and air above it. The disabled aquifer schedules no
+//! fluid updates, so only the lava of the surface rule is marked for postprocessing.
+//!
+//! `NetherGenerator` is the `ChunkGenerator` of the Nether in `vanilla_generator`. It has no
+//! features or structures yet, and it does not apply the postprocessing of the surface lava.
 
 use super::aquifer::{FluidPicker, disabled_substance};
-use super::climate::{Parameter, ParameterList, ParameterPoint, TargetPoint};
+use super::carver::{self, GenerationContext};
+use super::nether_biomes::NetherBiomeSource;
 use super::noise::DensityVolume;
+use super::overworld::{PostProcessPos, Terrain};
+use super::reference::Stage;
 use super::router::{NoiseRouter, nether_compiler};
-use super::sampler::{Compiler, Sampler, SamplerContext};
-use super::seed::obfuscate_seed;
+use super::sampler::{Sampler, SamplerContext};
+use super::seed::{GenerationSeeds, obfuscate_seed};
 use super::structure::beardifier::Beardifier;
 use super::structure::{BoundingBox, NoiseColumn};
-use super::surface::BiomeZoom;
+use super::surface::{BiomeZoom, MaterialSystem, SurfaceSettings};
+use endstone::instance::SpawnPoint;
+use endstone::instance::block::{block_name, is_air, is_fluid};
 use endstone::instance::dimension::DimensionType;
+use endstone::instance::generator::ChunkGenerator;
 use endstone::{Chunk, ChunkPos};
-use sandstone::protocol::game::world::block_states::{AIR, LAVA, NETHERRACK};
-use std::sync::{Arc, OnceLock};
+use sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, LAVA, NETHERRACK};
+use std::sync::Arc;
 
 pub const NOISE_MIN_Y: i32 = 0;
 pub const NOISE_HEIGHT: i32 = 128;
@@ -21,72 +35,11 @@ pub(super) const LEGACY_RANDOM_SOURCE: bool = true;
 pub(super) const DEFAULT_BLOCK: i32 = NETHERRACK;
 pub(super) const FLUID_PICKER: FluidPicker = FluidPicker::new(SEA_LEVEL, LAVA);
 
-/// `MultiNoiseBiomeSourceParameterList.Preset.NETHER`, in preset order.
-pub fn parameter_list() -> &'static ParameterList<&'static str> {
-	static LIST: OnceLock<ParameterList<&'static str>> = OnceLock::new();
-	LIST.get_or_init(|| {
-		let zero = Parameter::point(0.0);
-		let point = |temperature, humidity, offset| ParameterPoint::new(Parameter::point(temperature), Parameter::point(humidity), zero, zero, zero, zero, offset);
-		ParameterList::new(vec![
-			(point(0.0, 0.0, 0.0), "minecraft:nether_wastes"),
-			(point(0.0, -0.5, 0.0), "minecraft:soul_sand_valley"),
-			(point(0.4, 0.0, 0.0), "minecraft:crimson_forest"),
-			(point(0.0, 0.5, 0.375), "minecraft:warped_forest"),
-			(point(-0.5, 0.0, 0.175), "minecraft:basalt_deltas"),
-		])
-	})
-}
-
-pub struct NetherBiomeSource {
-	temperature: Arc<Sampler>,
-	vegetation: Arc<Sampler>,
-}
-
-impl NetherBiomeSource {
-	fn new(compiler: &mut Compiler, router: &NoiseRouter) -> Self {
-		Self {
-			temperature: compiler.sampler(&router.temperature),
-			vegetation: compiler.sampler(&router.vegetation),
-		}
-	}
-
-	fn sample(&self, context: &mut SamplerContext, quart_x: i32, quart_z: i32) -> TargetPoint {
-		let (x, z) = (quart_x << 2, quart_z << 2);
-		TargetPoint::new(self.temperature.sample(context, x, 0, z), self.vegetation.sample(context, x, 0, z), 0.0, 0.0, 0.0, 0.0)
-	}
-
-	/// The noise biome at a quart position. The Nether climate is constant along Y.
-	pub fn biome_at(&self, quart_x: i32, _quart_y: i32, quart_z: i32) -> &'static str {
-		parameter_list().find_value(&self.sample(&mut SamplerContext::uncached(), quart_x, quart_z), &mut None)
-	}
-
-	fn chunk_biomes(&self, pos: ChunkPos, height: i32) -> Vec<&'static str> {
-		let size_y = height >> 2;
-		let mut context = SamplerContext::cached();
-		let targets: [TargetPoint; 16] = std::array::from_fn(|i| self.sample(&mut context, pos.x * 4 + (i % 4) as i32, pos.z * 4 + (i / 4) as i32));
-		let mut biomes = vec![""; (size_y * 16) as usize];
-		let mut last = None;
-		let list = parameter_list();
-		// Search in vanilla's section order, then X, Y, Z within each section. The
-		// previous result can decide an exact tie even though the climate is independent of Y.
-		for section in 0..size_y / 4 {
-			for x in 0..4 {
-				for y in 0..4 {
-					for z in 0..4 {
-						let quart_y = section * 4 + y;
-						let column = (z * 4 + x) as usize;
-						biomes[quart_y as usize * 16 + column] = list.find_value(&targets[column], &mut last);
-					}
-				}
-			}
-		}
-		biomes
-	}
-}
-
 pub struct NetherGenerator {
 	biomes: NetherBiomeSource,
 	final_density: Arc<Sampler>,
+	surface: MaterialSystem,
+	seeds: GenerationSeeds,
 	zoom_seed: i64,
 	dimension: DimensionType,
 }
@@ -95,12 +48,21 @@ impl NetherGenerator {
 	pub fn new(seed: i64, dimension: DimensionType) -> Self {
 		let router = NoiseRouter::nether();
 		let mut compiler = nether_compiler(seed);
+		let context = generation_context(&dimension);
 		Self {
 			biomes: NetherBiomeSource::new(&mut compiler, &router),
 			final_density: compiler.sampler(&router.final_density),
+			surface: MaterialSystem::nether(SurfaceSettings::nether(context.min_y, context.height), &mut compiler, &router),
+			seeds: compiler.seeds(),
 			zoom_seed: obfuscate_seed(seed),
 			dimension,
 		}
+	}
+
+	/// The `WorldGenerationContext` of the Nether noise settings in this dimension: the vertical
+	/// anchors of the surface rule and the carvers resolve in it.
+	pub fn generation_context(&self) -> GenerationContext {
+		generation_context(&self.dimension)
 	}
 
 	pub fn biomes(&self) -> &NetherBiomeSource {
@@ -124,9 +86,9 @@ impl NetherGenerator {
 		(min_y, (max_y - min_y).max(0))
 	}
 
-	fn densities(&self, volume: &DensityVolume) -> Vec<f32> {
+	fn densities(&self, ctx: &mut SamplerContext, volume: &DensityVolume) -> Vec<f32> {
 		let mut densities = vec![0.0; volume.size()];
-		self.final_density.sample_volume(&mut SamplerContext::cached(), &mut densities, volume);
+		self.final_density.sample_volume(ctx, &mut densities, volume);
 		densities
 	}
 
@@ -137,7 +99,7 @@ impl NetherGenerator {
 			Vec::new()
 		} else {
 			let volume = DensityVolume::new(1, height, 1, x, min_y, z);
-			self.densities(&volume).into_iter().enumerate().map(|(y, density)| substance(x, min_y + y as i32, z, density)).collect()
+			self.densities(&mut SamplerContext::cached(), &volume).into_iter().enumerate().map(|(y, density)| substance(x, min_y + y as i32, z, density)).collect()
 		};
 		NoiseColumn {
 			min_y,
@@ -147,12 +109,21 @@ impl NetherGenerator {
 
 	/// Fill the noise range using the supplied structure terrain adjustment.
 	pub fn fill_noise(&self, pos: ChunkPos, chunk: &mut Chunk, beardifier: &Beardifier) {
+		self.build_terrain(pos, chunk, Stage::Noise, beardifier);
+	}
+
+	/// `NoiseBasedChunkGenerator.buildTerrain` up to and with `last`: the noise fill with the
+	/// structure terrain adjustment, the surface, and the carvers. `Stage::Biomes` does nothing
+	/// here. As in vanilla, one caching context (the `NoiseChunk`) holds the three stages.
+	pub fn build_terrain(&self, pos: ChunkPos, chunk: &mut Chunk, last: Stage, beardifier: &Beardifier) -> Terrain {
+		let mut terrain = Terrain::default();
 		let (min_y, height) = self.noise_range();
-		if height == 0 {
-			return;
+		if last == Stage::Biomes || height == 0 {
+			return terrain;
 		}
+		let mut ctx = SamplerContext::cached();
 		let volume = DensityVolume::new(16, height, 16, pos.x * 16, min_y, pos.z * 16);
-		let densities = self.densities(&volume);
+		let densities = self.densities(&mut ctx, &volume);
 		let chunk_box = BoundingBox::new(volume.min_x, min_y, volume.min_z, volume.block_x(15), min_y + height - 1, volume.block_z(15));
 		let adapted = !beardifier.is_empty_in(&chunk_box);
 		for z in 0..16 {
@@ -172,9 +143,222 @@ impl NetherGenerator {
 				}
 			}
 		}
+		if last == Stage::Noise {
+			return terrain;
+		}
+
+		let zoom = self.biome_zoom(pos);
+		let mut fluids = Vec::new();
+		let mut heights = self.surface.build_surface(chunk, &mut ctx, &volume, &zoom, &mut fluids);
+		terrain.post_processing.extend(fluids.into_iter().map(|(x, y, z)| PostProcessPos {
+			x,
+			y,
+			z,
+		}));
+		if last == Stage::Surface {
+			return terrain;
+		}
+
+		// `generateCarvers`. Each Nether biome has only `nether_cave`, so the biome of each start
+		// chunk is not searched.
+		let context = self.generation_context();
+		let mask = carver::carving_mask(&self.seeds, &context, pos, false, |_| &carver::NETHER_CARVERS);
+		let (min_x, min_z) = (pos.x * 16, pos.z * 16);
+		// `applyCarvingMask`: each run of the mask from the top down. The `uncarvable` tag has
+		// only bedrock. The disabled aquifer gives lava below Y 32 and air above it, and it
+		// schedules no fluid updates. The grass flag stays set for the rest of the run.
+		mask.visit(|x, z, min, max| {
+			let (block_x, block_z) = (min_x + x as i32, min_z + z as i32);
+			let mut grass_above = false;
+			for y in (min..=max).rev() {
+				let Some(state) = chunk.block(x, y, z) else { continue };
+				if state == BEDROCK {
+					continue;
+				}
+				if matches!(block_name(state), Some("minecraft:grass_block" | "minecraft:mycelium")) {
+					grass_above = true;
+				}
+				let Some(carved) = disabled_substance(&FLUID_PICKER, block_x, y, block_z, 0.0) else { continue };
+				chunk.set_block(x, y, z, carved);
+				heights.update(chunk, x, y, z, carved);
+				if grass_above && chunk.block(x, y - 1, z) == Some(DIRT) {
+					let top = self.surface.top_material(&mut ctx, &zoom, &heights, block_x, y - 1, block_z, is_fluid(carved));
+					if let Some(top) = top {
+						chunk.set_block(x, y - 1, z, top);
+						heights.update(chunk, x, y - 1, z, top);
+						if is_fluid(top) {
+							terrain.post_processing.push(PostProcessPos {
+								x,
+								y: y - 1,
+								z,
+							});
+						}
+					}
+				}
+			}
+		});
+		terrain.carving_mask = Some(mask);
+		terrain
+	}
+
+	/// Generate a chunk up to and with one stage: the biomes, the noise fill, the surface, or the
+	/// carvers. The stages have no structures (as the stage references of `StageDump.java`).
+	pub fn generate_stage(&self, pos: ChunkPos, stage: Stage, chunk: &mut Chunk) -> Terrain {
+		self.fill_biomes(pos, chunk);
+		self.build_terrain(pos, chunk, stage, &Beardifier::default())
+	}
+}
+
+/// `new WorldGenerationContext(generator, heightAccessor)`: the Nether noise range clamped to the
+/// dimension.
+fn generation_context(dimension: &DimensionType) -> GenerationContext {
+	GenerationContext {
+		min_y: NOISE_MIN_Y.max(dimension.min_y),
+		height: NOISE_HEIGHT.min(dimension.height),
 	}
 }
 
 fn substance(x: i32, y: i32, z: i32, density: f32) -> i32 {
 	disabled_substance(&FLUID_PICKER, x, y, z, density as f64).unwrap_or(DEFAULT_BLOCK)
+}
+
+/// The lowest Y above the lava sea where a player can stand in a column of a generated chunk: a
+/// solid block below and two air blocks.
+fn standing_y(chunk: &Chunk, x: u8, z: u8) -> Option<i32> {
+	let free = |y: i32| chunk.block(x, y, z).is_some_and(is_air);
+	let solid = |y: i32| chunk.block(x, y, z).is_some_and(|b| !is_air(b) && !is_fluid(b));
+	(SEA_LEVEL..NOISE_MIN_Y + NOISE_HEIGHT).find(|&y| solid(y - 1) && free(y) && free(y + 1))
+}
+
+/// The chunks that `spawn_point` searches around chunk 0, 0, in a spiral.
+const SPAWN_SEARCH_CHUNKS: i32 = 4;
+
+impl ChunkGenerator for NetherGenerator {
+	fn locate_biome(&self, names: &[&str], origin: [i32; 3]) -> Option<(&'static str, [i32; 3])> {
+		let (min_y, max_y) = (self.dimension.min_y, self.dimension.min_y + self.dimension.height);
+		super::biome_search::locate(names, self.biomes.possible_biomes(), origin, min_y, max_y, self.biomes.locate_sampler())
+	}
+
+	/// The biomes, the noise fill, the surface, and the carvers.
+	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
+		self.generate_stage(pos, Stage::Carvers, chunk);
+	}
+
+	/// The lowest Y above the lava sea where a player can stand, or the top of the bedrock roof
+	/// if the column has no such space. This builds the whole chunk.
+	fn surface_y(&self, x: i32, z: i32) -> i32 {
+		let pos = ChunkPos::of_block(x, z);
+		let mut chunk = Chunk::new(pos, &self.dimension);
+		self.generate(pos, &mut chunk);
+		standing_y(&chunk, x.rem_euclid(16) as u8, z.rem_euclid(16) as u8).unwrap_or_else(|| (NOISE_MIN_Y + NOISE_HEIGHT).min(self.dimension.min_y + self.dimension.height))
+	}
+
+	/// Vanilla has no Nether spawn point. This is the first place to stand in the chunks near 0, 0,
+	/// so that a player who enters the Nether here is not in the netherrack or the lava.
+	fn spawn_point(&self) -> SpawnPoint {
+		for (dx, dz) in super::spawn::horizontal_spiral(SPAWN_SEARCH_CHUNKS) {
+			let pos = ChunkPos::new(dx, dz);
+			let mut chunk = Chunk::new(pos, &self.dimension);
+			self.generate(pos, &mut chunk);
+			let columns = (0..16u8).flat_map(|z| (0..16u8).map(move |x| (x, z)));
+			if let Some((x, y, z)) = columns.filter_map(|(x, z)| standing_y(&chunk, x, z).map(|y| (x, y, z))).next() {
+				return SpawnPoint {
+					x: pos.x * 16 + x as i32,
+					y,
+					z: pos.z * 16 + z as i32,
+					yaw: 0.0,
+				};
+			}
+		}
+		SpawnPoint {
+			x: 0,
+			y: self.surface_y(0, 0),
+			z: 0,
+			yaw: 0.0,
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::worldgen::reference::{DimensionReport, HeightmapRules, StageReference};
+
+	/// The surface and carvers stages of `StageDump.java` for the seed 12345 at six Nether chunks.
+	const STAGES: &str = include_str!("testdata/nether_stages_26.3_12345.txt");
+
+	/// The noise fill, the surface, and the carvers match vanilla in each block and heightmap.
+	/// The chunks have the five biomes, bedrock, lava pockets, and tunnels that cross chunk edges.
+	#[test]
+	fn the_surface_and_carvers_match_vanilla() {
+		let dimension = DimensionType::THE_NETHER;
+		let reference = StageReference::parse(STAGES, &dimension).unwrap();
+		let generator = NetherGenerator::new(12345, dimension);
+		let rules = HeightmapRules::new(&Default::default());
+		let mut report = DimensionReport::new(dimension.name);
+		let (mut chunks, mut carved) = (0, 0);
+		for line in STAGES.lines().filter_map(|l| l.strip_prefix("chunk ")).filter(|l| l.ends_with(" carvers")) {
+			let w: Vec<&str> = line.split(' ').collect();
+			let pos = ChunkPos::new(w[0].parse().unwrap(), w[1].parse().unwrap());
+			for stage in [Stage::Surface, Stage::Carvers] {
+				let want = reference.chunk(pos, stage).unwrap().unwrap();
+				let mut chunk = Chunk::new(pos, &dimension);
+				let terrain = generator.generate_stage(pos, stage, &mut chunk);
+				report.compare_stage(stage, &want, &chunk, &rules);
+				if let Some(mask) = terrain.carving_mask {
+					carved += mask.count();
+				}
+			}
+			chunks += 1;
+		}
+		assert_eq!(chunks, 6);
+		assert!(carved > 0);
+		assert!(!report.stages.is_empty());
+		for row in &report.stages {
+			assert!(row.is_exact(), "{}: {} of {}, {:?}", row.name, row.matched, row.total, row.examples);
+		}
+	}
+
+	/// The carvers stage marks no fluid for postprocessing: the disabled aquifer schedules no
+	/// fluid updates, and only the lava of the surface rule is marked.
+	#[test]
+	fn only_surface_lava_is_marked_for_postprocessing() {
+		let dimension = DimensionType::THE_NETHER;
+		let generator = NetherGenerator::new(12345, dimension);
+		let pos = ChunkPos::new(-23, 5);
+		let surface = generator.build_terrain(pos, &mut Chunk::new(pos, &dimension), Stage::Surface, &Beardifier::default());
+		let carvers = generator.build_terrain(pos, &mut Chunk::new(pos, &dimension), Stage::Carvers, &Beardifier::default());
+		assert_eq!(surface.post_processing.len(), carvers.post_processing.len());
+		assert!(carvers.carving_mask.is_some_and(|mask| mask.min_y() == 1 && mask.max_y() == 120));
+	}
+
+	/// The spawn point has a solid block below and two air blocks for the player, above the
+	/// lava sea and below the bedrock roof.
+	#[test]
+	fn the_spawn_point_is_a_place_to_stand() {
+		let dimension = DimensionType::THE_NETHER;
+		let generator = NetherGenerator::new(12345, dimension);
+		let spawn = generator.spawn_point();
+		let pos = ChunkPos::of_block(spawn.x, spawn.z);
+		let mut chunk = Chunk::new(pos, &dimension);
+		generator.generate(pos, &mut chunk);
+		let (x, z) = (spawn.x.rem_euclid(16) as u8, spawn.z.rem_euclid(16) as u8);
+		assert!((SEA_LEVEL..NOISE_HEIGHT).contains(&spawn.y), "{spawn:?}");
+		assert!(chunk.block(x, spawn.y - 1, z).is_some_and(|b| !is_air(b) && !is_fluid(b)), "{spawn:?}");
+		assert!(chunk.block(x, spawn.y, z).is_some_and(is_air) && chunk.block(x, spawn.y + 1, z).is_some_and(is_air), "{spawn:?}");
+		assert_eq!(generator.surface_y(spawn.x, spawn.z), spawn.y);
+	}
+
+	/// `/locate biome` finds each Nether biome, and the biome at the result is the one it names.
+	/// It finds no overworld biome.
+	#[test]
+	fn locate_biome_finds_the_nether_biomes() {
+		let generator = NetherGenerator::new(12345, DimensionType::THE_NETHER);
+		for &name in generator.biomes().possible_biomes() {
+			let (found, [x, y, z]) = generator.locate_biome(&[name], [0, 64, 0]).unwrap_or_else(|| panic!("{name} not found"));
+			assert_eq!(found, name);
+			assert_eq!(generator.biomes().biome_at(x >> 2, y >> 2, z >> 2), name);
+		}
+		assert_eq!(generator.locate_biome(&["minecraft:plains"], [0, 64, 0]), None);
+	}
 }
