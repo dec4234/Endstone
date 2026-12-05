@@ -318,6 +318,62 @@ Status: implemented for non-template features. Finished-chunk differences remain
    the overworld and the End.
 3. The structure references in a radius of 8 chunks.
 
+Status: done for the starts and the placements. The pieces of most structures are F7.
+
+- `worldgen::structure` ports `StructurePlacement` (`placement`): `random_spread` with the linear
+  and triangular spread types, the four frequency reducers (with the salt order of
+  `probabilityReducer`), the exclusion zone, and `concentric_rings` with the biome search of each
+  ring position. `start` ports `findGenerationPoint` of each Overworld and End structure type and
+  the biome check of the stub. `mineshaft` ports the piece layout of the mineshafts, because the
+  start Y of a mineshaft comes from the box of its pieces. `StructureState::starts` is
+  `createStructures` for one chunk (the weighted selection of each set), and
+  `StructureState::references` is `createReferences` in a radius of 8 chunks.
+- `testdata/structures.py` writes `structure/data.rs` (21 structure sets, 52 structures with the
+  biome tags resolved, and the start pools of the jigsaw structures). `check-data` compares these
+  102 entries with the data pack.
+- The templates come from the vanilla server jar at run time (`template::StructureTemplates`,
+  the decision above). The starts read the size and the jigsaw blocks of a template. Without the
+  jar, the jigsaw structures and the ruined portals give `TryResult::NoTemplate` and do not start.
+  `OverworldGenerator::set_structure_templates` and `EndGenerator::set_structure_templates` set
+  the templates.
+- The base heights of the starts come from the noise fill of one column with the aquifers
+  (`iterateNoiseColumn`), as in vanilla. The End has `EndNoise::column_densities`, with the same
+  values as the chunk densities.
+- The biome search of the ring positions keeps the last result of the biome tree through one
+  search, as vanilla does on one thread (`Climate.RTree.lastResult`). Without this, 5 of the 128
+  ring positions of the seed 12345 were one chunk off.
+- `StructureDump.java` runs the vanilla start code over a square of chunks and writes each try
+  of `createStructures`. `worldgen_reference stages` runs it (`--structure-radius`, 96 chunks by
+  default), and `compare --generator vanilla` compares each try of Endstone with it.
+  In a radius of 200 chunks (160,801 chunks for each dimension):
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | Overworld ring positions | 128 of 128 | 128 of 128 | 128 of 128 |
+  | Overworld tries | 7,616 of 7,616 | 7,784 of 7,784 | 7,693 of 7,693 |
+  | Overworld starts | 1,227 of 1,227 | 1,299 of 1,299 | 1,323 of 1,323 |
+  | Overworld boxes of the built pieces | 781 of 781 | 763 of 763 | 815 of 815 |
+  | End tries | 400 of 400 | 403 of 403 | 402 of 402 |
+  | End starts (end cities) | 38 of 38 | 34 of 34 | 38 of 38 |
+
+  A start matches on the structure and on the stub position. The row `structure starts` of the
+  reference areas is 100% in the Overworld and the End for the three seeds, and the row
+  `structure references (known boxes)` is 100% (86, 45, and 47 checks).
+- The tries of 160,801 chunks with the ring positions take less than 0.5 s (release, all
+  threads).
+- Not done:
+  - A start knows the box of its pieces only for the mineshafts, the desert and jungle temples,
+    the swamp huts, the ocean monuments, the buried treasures, and the ruined portals. The
+    references of the other structures need their pieces (F7).
+  - The starts are not in the finished chunks yet, and they do not change the terrain (the
+    beardifier, F7). The chunks do not save starts or references (F8).
+  - The nether structures are not ported (`TryResult::Unsupported`). In the Overworld,
+    `ruined_portal_nether` is in the ruined portal set and always fails its biome check, as in
+    vanilla.
+  - The biome tree of vanilla keeps its last result for each thread across all lookups. A start
+    check that has a biome at the same distance from two biome entries can differ from vanilla.
+    No such case is in the tries above.
+
 ### F7. Structure pieces
 
 1. Structures in code: mineshafts, strongholds, ocean monuments, desert and jungle temples,

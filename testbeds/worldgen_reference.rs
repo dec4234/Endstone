@@ -22,11 +22,13 @@
 //! #    `the_nether`) checks one dimension.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
 //! # Only the stage references (StageDump.java, no server and no EULA), for worlds that exist.
+//! # This also runs StructureDump.java: the vanilla structure starts of a square of chunks
+//! # (`--structure-radius`, 96 chunks by default) in the overworld and the End.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- stages
 //! # 5. Compare the data that the Rust code makes (the noises, the density functions, the
 //! #    overworld noise routers, the spawn targets, the material rules, the heightmap and feature
-//! #    block tags, and the feature lists of the overworld and End biomes) with the extracted data
-//! #    pack.
+//! #    block tags, the feature lists of the overworld and End biomes, and the structure sets,
+//! #    structures, and start pools) with the extracted data pack.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- check-data
 //! # 6. Measure the overworld generator in release mode (no reference data needed): the time of
 //! #    each stage, the spawn search, and the finished chunks with different worker counts and
@@ -44,19 +46,23 @@ use endstone::instance::dimension::DimensionKey;
 use endstone::instance::generator::{ChunkGenerator, VoidGenerator};
 use endstone_vanilla::storage::LevelStorage;
 use endstone_vanilla::storage::level_dat::{LevelData, read_world_seed};
+use endstone_vanilla::worldgen::end::EndGenerator;
 use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::reference::{
-	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, SeedReport, SpawnCheck, Stage,
-	StageReference, check_biome_feature_data, check_density_function_data, check_heightmap_tag_data, check_material_data, check_noise_data, check_noise_settings_data, check_spawn_target_data,
-	compare_probes, dimension_type, parse_probes,
+	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, STRUCTURE_DUMP_JAVA,
+	STRUCTURES_FILE, SeedReport, SpawnCheck, Stage, StageReference, StructureDumpDimension, check_biome_feature_data, check_density_function_data, check_heightmap_tag_data, check_material_data,
+	check_noise_data, check_noise_settings_data, check_spawn_target_data, check_structure_data, compare_probes, dimension_type, parse_probes, parse_structure_dump, try_line,
 };
 use endstone_vanilla::worldgen::seed::parse_seed;
+use endstone_vanilla::worldgen::structure::template::StructureTemplates;
+use endstone_vanilla::worldgen::structure::{StructureSource, StructureState, structure};
 use endstone_vanilla::worldgen::{SERVER_JAR_SHA1, SERVER_JAR_URL, TARGET_VERSION, WORLDGEN_DATA_FOLDERS};
 use endstone_vanilla::{flat_vanilla_generator, vanilla_generator};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -70,6 +76,8 @@ struct Options {
 	force: bool,
 	/// The dimensions that `compare` checks (`--dimension`), or all if empty.
 	dimensions: Vec<String>,
+	/// The radius in chunks of the area of `StructureDump.java` (`--structure-radius`).
+	structure_radius: i32,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -104,6 +112,7 @@ fn parse_options() -> anyhow::Result<Options> {
 		accept_eula: false,
 		force: false,
 		dimensions: Vec::new(),
+		structure_radius: 96,
 	};
 	while let Some(arg) = args.next() {
 		match arg.as_str() {
@@ -114,6 +123,7 @@ fn parse_options() -> anyhow::Result<Options> {
 			"--accept-eula" => options.accept_eula = true,
 			"--force" => options.force = true,
 			"--dimension" => options.dimensions.push(args.next().context("--dimension needs a value (overworld, the_nether, or the_end)")?),
+			"--structure-radius" => options.structure_radius = args.next().context("--structure-radius needs a value")?.parse().context("--structure-radius needs a number")?,
 			other => bail!("unknown option `{other}`"),
 		}
 	}
@@ -325,6 +335,7 @@ fn generate(work: &Path, options: &Options) -> anyhow::Result<()> {
 			make_world(&jar, &dir, seed_text, options)?;
 		}
 		make_stages(work, &dir, seed_text, options)?;
+		make_structures(work, &dir, seed_text, options)?;
 	}
 	Ok(())
 }
@@ -332,7 +343,9 @@ fn generate(work: &Path, options: &Options) -> anyhow::Result<()> {
 /// Only the stage references (no server, so no EULA): StageDump.java for each seed.
 fn stages(work: &Path, options: &Options) -> anyhow::Result<()> {
 	for seed_text in &options.seeds {
-		make_stages(work, &seed_dir(work, seed_text)?, seed_text, options)?;
+		let dir = seed_dir(work, seed_text)?;
+		make_stages(work, &dir, seed_text, options)?;
+		make_structures(work, &dir, seed_text, options)?;
 	}
 	Ok(())
 }
@@ -399,6 +412,103 @@ fn overworld_chunks() -> Vec<endstone::ChunkPos> {
 		.flat_map(|a| a.chunks())
 		.filter(|pos| seen.insert(*pos))
 		.collect()
+}
+
+/// The jars of the vanilla classes (the game jar and its libraries), sorted.
+fn vanilla_jars(work: &Path) -> anyhow::Result<Vec<PathBuf>> {
+	let classes = work.join("classpath");
+	if !classes.exists() {
+		bail!("no vanilla classes in {}: run `fetch` again", classes.display());
+	}
+	let mut jars = Vec::new();
+	let mut stack = vec![classes];
+	while let Some(folder) = stack.pop() {
+		for entry in std::fs::read_dir(&folder)? {
+			let path = entry?.path();
+			if path.is_dir() {
+				stack.push(path);
+			} else if path.extension().is_some_and(|e| e == "jar") {
+				jars.push(path);
+			}
+		}
+	}
+	jars.sort();
+	Ok(jars)
+}
+
+/// Compile a Java tool of the testbed (`source_text` as `<name>.java`) into `tool` when it is new
+/// or changed. `classpath` has the vanilla jars and the other classes it needs.
+fn compile_tool(options: &Options, tool: &Path, name: &str, source_text: &str, classpath: &[PathBuf]) -> anyhow::Result<()> {
+	std::fs::create_dir_all(tool)?;
+	let source = tool.join(format!("{name}.java"));
+	let class = tool.join(format!("{name}.class"));
+	if class.exists() && std::fs::read_to_string(&source).ok().as_deref() == Some(source_text) {
+		return Ok(());
+	}
+	std::fs::write(&source, source_text)?;
+	let status = Command::new(&options.javac)
+		.args(["-encoding", "UTF-8", "-nowarn", "-cp"])
+		.arg(std::env::join_paths(classpath)?)
+		.arg("-d")
+		.arg(tool)
+		.arg(&source)
+		.status()
+		.with_context(|| format!("start `{}`", options.javac))?;
+	if !status.success() {
+		let _ = std::fs::remove_file(&class);
+		bail!("javac failed for {name}.java: {status}");
+	}
+	Ok(())
+}
+
+/// The text of the `complete` file of the structure dump: the marker, a hash of
+/// StructureDump.java, and the radius.
+fn structures_marker(radius: i32) -> String {
+	format!("{}structuredump {} radius {radius}\n", complete_marker(), sha1_hex(STRUCTURE_DUMP_JAVA.as_bytes()))
+}
+
+/// Run StructureDump.java (no server runs): the vanilla structure tries of the chunks within
+/// `--structure-radius` of 0, 0 in the overworld and the End, in `<seed dir>/structures/`.
+fn make_structures(work: &Path, dir: &Path, seed_text: &str, options: &Options) -> anyhow::Result<()> {
+	let out = dir.join("structures");
+	let complete = out.join("complete");
+	let marker = structures_marker(options.structure_radius);
+	if std::fs::read_to_string(&complete).is_ok_and(|t| t == marker) && !options.force {
+		println!("Seed `{seed_text}`: the structure dump is ready ({})", out.display());
+		return Ok(());
+	}
+	let seed = parse_seed(seed_text).context("a reference seed is not empty")?;
+	let jars = vanilla_jars(work)?;
+	let stage_tool = work.join("stagedump");
+	compile_tool(options, &stage_tool, "StageDump", STAGE_DUMP_JAVA, &jars)?;
+	let tool = work.join("structuredump");
+	let mut classpath = jars;
+	classpath.push(stage_tool.clone());
+	compile_tool(options, &tool, "StructureDump", STRUCTURE_DUMP_JAVA, &classpath)?;
+	classpath.push(tool);
+
+	let _ = std::fs::remove_dir_all(&out);
+	std::fs::create_dir_all(&out)?;
+	let radius = options.structure_radius.to_string();
+	println!("Seed `{seed_text}`: StructureDump in a radius of {radius} chunks");
+	let status = Command::new(&options.java)
+		.current_dir(&out)
+		.args(["-Xms1G", "-Xmx3G", "-cp"])
+		.arg(std::env::join_paths(&classpath)?)
+		.arg("StructureDump")
+		.arg(seed.to_string())
+		.arg(&radius)
+		.arg(&radius)
+		.arg(out.join(STRUCTURES_FILE))
+		.stdout(Stdio::null())
+		.status()
+		.with_context(|| format!("start `{}`", options.java))?;
+	if !status.success() || !out.join(STRUCTURES_FILE).exists() {
+		bail!("StructureDump failed for seed `{seed_text}`: {status}");
+	}
+	std::fs::write(&complete, marker)?;
+	println!("  structure dump: {}", out.display());
+	Ok(())
 }
 
 /// Run StageDump.java with the classes of the vanilla server jar (no server runs). It writes the
@@ -511,6 +621,7 @@ fn unfinished_chunks(storage: &LevelStorage, scratch: &Path) -> anyhow::Result<u
 fn candidate_stage(generator: &Candidate, pos: endstone::ChunkPos, stage: Stage, chunk: &mut Chunk) {
 	match generator {
 		Candidate::Overworld(overworld) => overworld.generate_stage(pos, stage, chunk),
+		Candidate::End(end) => end.generate(pos, chunk),
 		Candidate::Other(generator) => generator.generate(pos, chunk),
 	}
 }
@@ -518,6 +629,7 @@ fn candidate_stage(generator: &Candidate, pos: endstone::ChunkPos, stage: Stage,
 /// A generator that `compare` checks.
 enum Candidate {
 	Overworld(Box<OverworldGenerator>),
+	End(Box<EndGenerator>),
 	Other(Box<dyn ChunkGenerator>),
 }
 
@@ -525,18 +637,38 @@ impl Candidate {
 	fn generate(&self, pos: endstone::ChunkPos, chunk: &mut Chunk) {
 		match self {
 			Candidate::Overworld(overworld) => overworld.generate(pos, chunk),
+			Candidate::End(end) => end.generate(pos, chunk),
 			Candidate::Other(generator) => generator.generate(pos, chunk),
+		}
+	}
+
+	/// The structure state and the structure source of a vanilla generator.
+	fn structures(&self) -> Option<(&StructureState, &dyn StructureSource)> {
+		match self {
+			Candidate::Overworld(overworld) => Some((overworld.structures(), &**overworld as &dyn StructureSource)),
+			Candidate::End(end) => Some((end.structures(), &**end as &dyn StructureSource)),
+			Candidate::Other(_) => None,
 		}
 	}
 }
 
-fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionType, seed: i64) -> anyhow::Result<Candidate> {
+fn candidate(name: &str, dimension: &endstone::instance::dimension::DimensionType, seed: i64, templates: Option<Arc<StructureTemplates>>) -> anyhow::Result<Candidate> {
+	use endstone::instance::dimension::DimensionType;
 	match name {
 		"flat" => Ok(Candidate::Other(Box::new(flat_vanilla_generator(dimension)))),
 		"void" => Ok(Candidate::Other(Box::new(VoidGenerator))),
-		// `vanilla_generator` gives this generator as a `dyn ChunkGenerator`. `compare` needs the
-		// type itself for the stages and the spawn.
-		"vanilla" if dimension.name == endstone::instance::dimension::DimensionType::OVERWORLD.name => Ok(Candidate::Overworld(Box::new(OverworldGenerator::new(seed, *dimension)))),
+		// `vanilla_generator` gives these generators as a `dyn ChunkGenerator`. `compare` needs the
+		// types themselves for the stages, the spawn, and the structures.
+		"vanilla" if dimension.name == DimensionType::OVERWORLD.name => {
+			let mut overworld = OverworldGenerator::new(seed, *dimension);
+			overworld.set_structure_templates(templates);
+			Ok(Candidate::Overworld(Box::new(overworld)))
+		}
+		"vanilla" if dimension.name == DimensionType::THE_END.name => {
+			let mut end = EndGenerator::new(seed, *dimension);
+			end.set_structure_templates(templates);
+			Ok(Candidate::End(Box::new(end)))
+		}
 		"vanilla" => Ok(Candidate::Other(vanilla_generator(dimension, seed))),
 		other => bail!("unknown generator `{other}`: use flat, void, or vanilla"),
 	}
@@ -550,6 +682,14 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 	let rules = HeightmapRules::new(&tags);
 	let reports_dir = work.join("reports");
 	std::fs::create_dir_all(&reports_dir)?;
+	// The structure templates of the vanilla jar, for the jigsaw structures and the ruined portals.
+	let templates = match StructureTemplates::from_jar(&work.join("server.jar")) {
+		Ok(t) => Some(Arc::new(t)),
+		Err(e) => {
+			println!("No structure templates ({e:#}): the jigsaw structures and the ruined portals do not start");
+			None
+		}
+	};
 
 	for seed_text in &options.seeds {
 		let dir = seed_dir(work, seed_text)?;
@@ -572,7 +712,7 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 			}
 			let dimension = dimension_type(key).expect("a vanilla dimension");
 			let seed = report.level_seed.or(report.parsed_seed).context("the reference world has no seed")?;
-			let generator = candidate(&options.generator, &dimension, seed)?;
+			let generator = candidate(&options.generator, &dimension, seed, templates.clone())?;
 			if let Candidate::Overworld(overworld) = &generator {
 				report.spawn = Some(spawn_check(overworld, &storage)?);
 			}
@@ -594,7 +734,19 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 					ReferenceRead::Finished(reference) => {
 						let mut chunk = Chunk::new(pos, &dimension);
 						generator.generate(pos, &mut chunk);
-						dimension_report.compare(&reference, &chunk, &BTreeSet::new(), &rules);
+						let starts: BTreeSet<String> = match generator.structures() {
+							Some((state, source)) => state.starts(source, pos).iter().map(|s| s.structure.name.to_string()).collect(),
+							None => BTreeSet::new(),
+						};
+						dimension_report.compare(&reference, &chunk, &starts, &rules);
+						if let Some((state, source)) = generator.structures() {
+							let references = state
+								.references(source, pos)
+								.into_iter()
+								.map(|(name, chunks)| (name.to_string(), chunks.into_iter().collect::<BTreeSet<_>>()))
+								.collect::<BTreeMap<_, _>>();
+							dimension_report.compare_references(&reference, &references, |name| structure(name).is_some_and(|s| s.pieces_box_known()));
+						}
 						Some((reference, chunk))
 					}
 					ReferenceRead::Unfinished(status) => {
@@ -626,6 +778,9 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 					}
 				}
 			}
+			if let Some((state, source)) = generator.structures() {
+				compare_structure_dump(&dir, key, state, source, &mut dimension_report)?;
+			}
 			report.dimensions.push(dimension_report);
 		}
 
@@ -633,6 +788,45 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 		std::fs::write(&path, report.to_markdown())?;
 		print_summary(&report, &path);
 	}
+	Ok(())
+}
+
+/// Compare the structure tries of a vanilla generator with the structure dump of the seed, if it
+/// has one. The tries of the chunks run on several threads.
+fn compare_structure_dump(dir: &Path, key: &str, state: &StructureState, source: &dyn StructureSource, report: &mut DimensionReport) -> anyhow::Result<()> {
+	let file = dir.join("structures").join(STRUCTURES_FILE);
+	let Ok(text) = std::fs::read_to_string(&file) else {
+		println!("  no structure dump ({}): run `stages` to make it", file.display());
+		return Ok(());
+	};
+	let dump = parse_structure_dump(&text)?;
+	let Some(vanilla): Option<&StructureDumpDimension> = dump.get(key.trim_start_matches("minecraft:")) else {
+		return Ok(());
+	};
+	let started = Instant::now();
+	let rings: BTreeMap<String, Vec<endstone::ChunkPos>> = state.ring_positions(source).iter().map(|(name, r)| (name.to_string(), r.order.clone())).collect();
+	let radius = vanilla.radius;
+	let positions: Vec<endstone::ChunkPos> = (-radius..=radius).flat_map(|x| (-radius..=radius).map(move |z| endstone::ChunkPos::new(x, z))).collect();
+	let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+	let per_thread = positions.len().div_ceil(threads).max(1);
+	let tries: HashMap<endstone::ChunkPos, Vec<String>> = std::thread::scope(|scope| {
+		let workers: Vec<_> = positions
+			.chunks(per_thread)
+			.map(|part| {
+				scope.spawn(move || {
+					part.iter()
+						.filter_map(|pos| {
+							let lines: Vec<String> = state.tries(source, *pos).iter().map(try_line).collect();
+							(!lines.is_empty()).then_some((*pos, lines))
+						})
+						.collect::<Vec<_>>()
+				})
+			})
+			.collect();
+		workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+	});
+	report.compare_structure_dump(vanilla, &rings, &tries);
+	println!("  {key}: structure tries of {} chunks ({:.1} s)", positions.len(), started.elapsed().as_secs_f64());
 	Ok(())
 }
 
@@ -814,6 +1008,7 @@ fn check_data(work: &Path) -> anyhow::Result<()> {
 		check_spawn_target_data(&data)?,
 		check_heightmap_tag_data(&data)?,
 		check_biome_feature_data(&data)?,
+		check_structure_data(&data)?,
 	];
 	let mut failed = false;
 	for check in &checks {

@@ -137,6 +137,10 @@ End; the nether is not part of it) and the status of each part.
   generator places ores, snow and ice, disks, lakes, springs, boulders, underwater magma,
   and icebergs. Finished Overworld block states match at 99.03%, 99.39%, and 99.21% for the
   three reference seeds. [FEATURES.md](FEATURES.md) records the remaining differences.
+- F6 is done for the structure placements and starts (`worldgen::structure`). In a radius of 200
+  chunks, each structure try, start, and stronghold ring position matches the vanilla start code
+  (`StructureDump.java`) for the three seeds in the Overworld and the End. The structure pieces
+  are F7.
 - `EndGenerator` and `OverworldGenerator` now give finished chunks. A chunk is finished when it
   and its 8 neighbors are decorated, as in vanilla. A finished overworld chunk takes
   approximately 20 ms (8.3 ms for the terrain alone), so 16.4 is more important now.

@@ -571,6 +571,7 @@ dependencies = [
  "sha2",
  "tokio",
  "uuid",
+ "zip",
 ]
 
 [[package]]

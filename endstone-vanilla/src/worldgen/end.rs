@@ -18,18 +18,23 @@
 //!
 //! The features (the spikes, chorus plants, return gateways, the small islands of
 //! `minecraft:end_island_decorated`, and the platform) are in `feature::end` (milestone 16.3).
-//! The structures (end cities) are not done yet.
+//! The structure starts (end cities) are in `structure` (milestone F6). Their pieces are not done
+//! yet (milestone F7).
 
-use super::noise::{BlendedNoise, BlendedNoiseSettings, SimplexNoise, clamp, java_max, lerp, lerp_density, sqrt};
-use super::random::RandomSource;
 use super::carver::GenerationContext;
 use super::feature::end::end_feature_steps;
 use super::feature::{FeatureStage, TerrainSource};
+use super::noise::{BlendedNoise, BlendedNoiseSettings, SimplexNoise, clamp, java_max, lerp, lerp_density, sqrt};
+use super::random::RandomSource;
 use super::seed::{BLENDED_NOISE_SEED, GenerationSeeds};
+use super::structure::template::StructureTemplates;
+use super::structure::{NoiseColumn, StructureSource, StructureStart, StructureState, StructureTry};
 use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{ChunkGenerator, biome_id};
 use endstone::{Chunk, ChunkPos};
-use sandstone::protocol::game::world::block_states::END_STONE;
+use sandstone::protocol::game::world::block_states::{AIR, END_STONE};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// `minecraft:end/base_3d_noise`.
 pub const END_BASE_3D_NOISE: BlendedNoiseSettings = BlendedNoiseSettings {
@@ -185,6 +190,42 @@ impl EndNoise {
 		out
 	}
 
+	/// The `final_density` of one block column from `NOISE_MIN_Y` up: the same values as
+	/// `chunk_densities` for this column, from the four cell corner columns around it.
+	pub fn column_densities(&self, x: i32, z: i32) -> Vec<f32> {
+		let (x0, z0) = (x.div_euclid(CELL_XZ) * CELL_XZ, z.div_euclid(CELL_XZ) * CELL_XZ);
+		let (dx, dz) = (x - x0, z - z0);
+		let cells_y = (NOISE_HEIGHT / CELL_Y) as usize;
+		let corner_column = |cx: i32, cz: i32| {
+			let islands = self.islands(cx, cz);
+			(0..=cells_y).map(|cy| self.cell_corner(cx, NOISE_MIN_Y + cy as i32 * CELL_Y, cz, islands)).collect::<Vec<f32>>()
+		};
+		let c00 = corner_column(x0, z0);
+		let c01 = corner_column(x0, z0 + CELL_XZ);
+		let c10 = corner_column(x0 + CELL_XZ, z0);
+		let c11 = corner_column(x0 + CELL_XZ, z0 + CELL_XZ);
+		let cell_xz_inv = 1.0f32 / CELL_XZ as f32;
+		let cell_y_inv = 1.0f32 / CELL_Y as f32;
+		let tz = dz as f32 * cell_xz_inv;
+		let tx = dx as f32 * cell_xz_inv;
+		let mut out = vec![0.0f32; NOISE_HEIGHT as usize];
+		for cy in 0..cells_y {
+			let x0y0 = lerp(tz, c00[cy], c01[cy]);
+			let x0y1 = lerp(tz, c00[cy + 1], c01[cy + 1]);
+			let x1y0 = lerp(tz, c10[cy], c11[cy]);
+			let x1y1 = lerp(tz, c10[cy + 1], c11[cy + 1]);
+			let y0 = lerp(tx, x0y0, x1y0);
+			let y1 = lerp(tx, x0y1, x1y1);
+			let step = (y1 - y0) * cell_y_inv;
+			let mut value = y0 + step * 0.0;
+			for dy in 0..CELL_Y as usize {
+				out[cy * CELL_Y as usize + dy] = squeeze(value) + 0.0;
+				value += step;
+			}
+		}
+		out
+	}
+
 	/// `TheEndBiomeSource.getNoiseBiome`. The biome depends on the chunk only: the main island
 	/// within 64 chunks of 0, 0, else the `islands` value at the center of the chunk.
 	pub fn biome(&self, chunk_x: i32, chunk_z: i32) -> &'static str {
@@ -214,13 +255,18 @@ fn squeeze(value: f32) -> f32 {
 }
 
 /// The vanilla End as a `ChunkGenerator`: the main island, the outer islands, the five End
-/// biomes, and the End features (`feature::end`). It does not make structures yet (end cities,
-/// milestone 16.3).
+/// biomes, and the End features (`feature::end`). It finds the end city starts
+/// (`structure_starts`), but it does not place their pieces yet (milestone F7).
 pub struct EndGenerator {
 	noise: EndNoise,
 	dimension: DimensionType,
 	features: FeatureStage,
+	/// The structure sets of the End (the end cities) and the starts of the last chunks.
+	structures: StructureState,
 }
+
+/// The End biomes (`TheEndBiomeSource.possibleBiomes`).
+const END_BIOMES: [&str; 5] = [THE_END, END_HIGHLANDS, END_MIDLANDS, SMALL_END_ISLANDS, END_BARRENS];
 
 impl EndGenerator {
 	/// A generator for the End of the world with this seed. `dimension` is the End dimension type
@@ -235,7 +281,40 @@ impl EndGenerator {
 			noise: EndNoise::new(seed),
 			dimension,
 			features: FeatureStage::new(seed, dimension, context, end_feature_steps()),
+			structures: StructureState::new(seed, &END_BIOMES, None),
 		}
+	}
+
+	/// Use the structure templates of the vanilla server jar for the structure starts.
+	pub fn set_structure_templates(&mut self, templates: Option<Arc<StructureTemplates>>) {
+		self.structures = StructureState::new(self.structures.seed(), &END_BIOMES, templates);
+	}
+
+	/// The structure state of the End.
+	pub fn structures(&self) -> &StructureState {
+		&self.structures
+	}
+
+	/// The structure starts of a chunk (`createStructures`).
+	pub fn structure_starts(&self, pos: ChunkPos) -> Arc<[StructureStart]> {
+		self.structures.starts(self, pos)
+	}
+
+	/// Each structure try of `createStructures` in a chunk.
+	pub fn structure_tries(&self, pos: ChunkPos) -> Vec<StructureTry> {
+		self.structures.tries(self, pos)
+	}
+
+	/// The structure references of a chunk (`createReferences`).
+	pub fn structure_references(&self, pos: ChunkPos) -> BTreeMap<&'static str, Vec<ChunkPos>> {
+		self.structures.references(self, pos)
+	}
+
+	/// The noise range of the dimension: the lowest Y and the number of blocks.
+	fn noise_range(&self) -> (i32, i32) {
+		let min_y = NOISE_MIN_Y.max(self.dimension.min_y);
+		let max_y = (NOISE_MIN_Y + NOISE_HEIGHT).min(self.dimension.min_y + self.dimension.height);
+		(min_y, max_y - min_y)
 	}
 
 	pub fn noise(&self) -> &EndNoise {
@@ -265,6 +344,57 @@ impl EndGenerator {
 				}
 			}
 		}
+	}
+}
+
+impl StructureSource for EndGenerator {
+	fn noise_biome(&self, quart_x: i32, _quart_y: i32, quart_z: i32) -> &'static str {
+		self.noise.biome(quart_x >> 2, quart_z >> 2)
+	}
+
+	fn possible_biomes(&self) -> &[&'static str] {
+		&END_BIOMES
+	}
+
+	/// The End has no aquifers: end stone where the density is above 0, else air.
+	fn base_column(&self, x: i32, z: i32) -> NoiseColumn {
+		let (min_y, height) = self.noise_range();
+		let densities = self.noise.column_densities(x, z);
+		let states = (min_y..min_y + height.max(0))
+			.map(|y| {
+				let density = densities.get((y - NOISE_MIN_Y) as usize).copied().unwrap_or(0.0);
+				if density > 0.0 {
+					END_STONE
+				} else {
+					AIR
+				}
+			})
+			.collect();
+		NoiseColumn {
+			min_y,
+			states,
+		}
+	}
+
+	/// The noise settings `minecraft:end` have the sea level 0.
+	fn sea_level(&self) -> i32 {
+		0
+	}
+
+	fn generation_context(&self) -> GenerationContext {
+		let (min_y, height) = self.noise_range();
+		GenerationContext {
+			min_y,
+			height,
+		}
+	}
+
+	fn level_min_y(&self) -> i32 {
+		self.dimension.min_y
+	}
+
+	fn level_height(&self) -> i32 {
+		self.dimension.height
 	}
 }
 

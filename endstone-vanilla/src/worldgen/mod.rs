@@ -25,6 +25,8 @@
 //!   fill with the aquifers, the surface, and the carvers.
 //! - `spawn`: the world spawn of a new world (`NoiseSpawnFinder` and `setInitialSpawn`).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
+//! - `structure`: the structure sets, the structure placements, and the structure starts and
+//!   references (milestone F6 of `FEATURES.md`).
 //! - `feature`: the feature stage (`applyBiomeDecoration`): the region of a chunk and its
 //!   neighbors, the placed features and the placement modifiers, the feature order, and the End
 //!   and overworld features (milestone 16.3).
@@ -32,9 +34,9 @@
 //! The overworld and the End have their terrain generators (milestone 16.2), and
 //! `vanilla_generator` gives them. The overworld matches the vanilla stages up to the carvers at
 //! each block, and it finds the vanilla world spawn. The feature stage (milestone 16.3) has all the
-//! End features, and the ores and the snow and ice of the overworld. The other features and the
-//! structures are not done yet (see `FEATURES.md`). `vanilla_generator` still uses flat layers for
-//! the nether.
+//! End features, and the ores and the snow and ice of the overworld. `structure` has the structure
+//! placements and starts (F6). The structure pieces are not done yet (see `FEATURES.md`).
+//! `vanilla_generator` still uses flat layers for the nether.
 
 pub mod aquifer;
 pub mod carver;
@@ -55,6 +57,7 @@ pub mod sampler;
 pub mod seed;
 pub mod spawn;
 pub mod spline;
+pub mod structure;
 pub mod surface;
 #[cfg(test)]
 mod vectors;

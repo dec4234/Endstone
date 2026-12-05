@@ -14,6 +14,8 @@
 //!   correct shows up before the surface blocks are correct.
 //! - `block states`: the exact state of each block.
 //! - `structure starts`: the structures that start in each chunk.
+//! - `structure references (known boxes)`: the chunks with a start whose box covers each chunk
+//!   (`createReferences`), for the structures whose pieces the candidate builds.
 //! - `heightmap rules check`: the heightmaps from the reference blocks against the saved reference
 //!   heightmaps. This checks the comparison itself, so it must be 100%.
 //!
@@ -29,12 +31,17 @@
 //! the carvers stage` explains each block where the candidate differs from the finished chunk: the
 //! candidate block must be the block of the vanilla carvers stage, so a later stage (features,
 //! structures, or fluid updates) changed it. `SpawnCheck` compares the world spawn.
+//!
+//! The reference areas have few structure starts. `StructureDump.java` runs the vanilla structure
+//! start code over a large square of chunks for the overworld and the End
+//! (`StructureDumpDimension`), and `DimensionReport::compare_structure_dump` compares each try of
+//! the candidate with it in the rows `structures: ...`.
 
 use endstone::instance::block::{block_info, is_air, is_fluid};
 use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::{Chunk, ChunkPos};
-use sandstone::protocol::game::world::anvil::{self, BlockState, Dimension, vanilla_biomes};
 use sandstone::protocol::game::info::registry::vanilla_registries::VANILLA_TAGS;
+use sandstone::protocol::game::world::anvil::{self, BlockState, Dimension, vanilla_biomes};
 use sandstone::protocol::game::world::block_state_table::BLOCKS;
 use sandstone::protocol_types::datatypes::nbt::NbtTag;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -376,6 +383,9 @@ pub struct ReferenceChunk {
 	pub heightmaps: BTreeMap<String, Vec<i32>>,
 	/// The structures that start in this chunk, by name.
 	pub structure_starts: BTreeSet<String>,
+	/// The structure references of this chunk: for each structure, the chunks of its starts whose
+	/// box covers this chunk.
+	pub structure_references: BTreeMap<String, BTreeSet<ChunkPos>>,
 }
 
 /// The result of a read of one reference chunk.
@@ -416,6 +426,7 @@ impl ReferenceChunk {
 			chunk: Chunk::from_packet_data(pos, dimension, &packet.data)?,
 			heightmaps,
 			structure_starts: structure_starts(chunk),
+			structure_references: structure_references(chunk),
 		})
 	}
 }
@@ -449,6 +460,27 @@ fn structure_starts(chunk: &anvil::Chunk) -> BTreeSet<String> {
 			_ => false,
 		})
 		.map(|(name, _)| name.to_string())
+		.collect()
+}
+
+/// The `structures.References` of a chunk: each structure with the chunks of its starts (packed
+/// as `ChunkPos.pack`: X in the low 32 bits, Z in the high 32 bits).
+fn structure_references(chunk: &anvil::Chunk) -> BTreeMap<String, BTreeSet<ChunkPos>> {
+	let Some(NbtTag::Compound(structures)) = chunk.other.get("structures") else {
+		return BTreeMap::new();
+	};
+	let Some(NbtTag::Compound(references)) = structures.get("References") else {
+		return BTreeMap::new();
+	};
+	references
+		.iter()
+		.filter_map(|(name, tag)| match tag {
+			NbtTag::LongArray(packed) => {
+				let chunks = packed.clone().into_iter().map(|p: i64| ChunkPos::new(p as i32, (p >> 32) as i32)).collect::<BTreeSet<_>>();
+				(!chunks.is_empty()).then(|| (name.to_string(), chunks))
+			}
+			_ => None,
+		})
 		.collect()
 }
 
@@ -572,6 +604,81 @@ impl DimensionReport {
 		}
 	}
 
+	/// Compare the structure references of a reference chunk with the references of the candidate,
+	/// in the row `structure references (known boxes)`. Only the structures in `known` are
+	/// checked: the candidate knows the box of their pieces. One check for each such structure
+	/// that either side references.
+	pub fn compare_references(&mut self, reference: &ReferenceChunk, candidate: &BTreeMap<String, BTreeSet<ChunkPos>>, known: impl Fn(&str) -> bool) {
+		let row = self.row("structure references (known boxes)");
+		let pos = reference.chunk.pos();
+		let names: BTreeSet<&String> = reference.structure_references.keys().chain(candidate.keys()).filter(|n| known(n)).collect();
+		let empty = BTreeSet::new();
+		for name in names {
+			let want = reference.structure_references.get(name).unwrap_or(&empty);
+			let got = candidate.get(name).unwrap_or(&empty);
+			self.stages[row].check(want == got, || format!("chunk {}, {}: {name}: want {want:?}, got {got:?}", pos.x, pos.z));
+		}
+	}
+
+	/// Compare the structure tries of a candidate with `StructureDump.java` in its area, in the
+	/// rows `structures: ...`:
+	///
+	/// - `ring positions`: each ring position of each concentric rings set.
+	/// - `tries`: each try of each chunk (`<structure> <result>`, see `try_line`). A valid start
+	///   without a known box matches the vanilla start by its position.
+	/// - `starts`: each valid start of either side, by structure and position.
+	/// - `start boxes`: the box of the pieces of each start that the candidate knows.
+	///
+	/// `candidate_tries` gives the tries of one chunk as `try_line` lines, with `None` for a box
+	/// that the candidate does not know.
+	pub fn compare_structure_dump(&mut self, vanilla: &StructureDumpDimension, candidate_rings: &BTreeMap<String, Vec<ChunkPos>>, candidate_tries: &HashMap<ChunkPos, Vec<String>>) {
+		let rings = self.row("structures: ring positions");
+		for name in vanilla.rings.keys().chain(candidate_rings.keys()).collect::<BTreeSet<_>>() {
+			let empty = Vec::new();
+			let (want, got) = (vanilla.rings.get(name).unwrap_or(&empty), candidate_rings.get(name).unwrap_or(&empty));
+			for i in 0..want.len().max(got.len()) {
+				let (w, g) = (want.get(i), got.get(i));
+				self.stages[rings].check(w == g, || format!("{name} {i}: want {w:?}, got {g:?}"));
+			}
+		}
+		let (tries, starts, boxes) = (self.row("structures: tries"), self.row("structures: starts"), self.row("structures: start boxes"));
+		let mut chunks: Vec<ChunkPos> = vanilla.tries.keys().chain(candidate_tries.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
+		chunks.sort_by_key(|p| (p.x, p.z));
+		let empty = Vec::new();
+		for pos in chunks {
+			let want = vanilla.tries.get(&pos).unwrap_or(&empty);
+			let got = candidate_tries.get(&pos).unwrap_or(&empty);
+			for i in 0..want.len().max(got.len()) {
+				let (w, g) = (want.get(i).map(String::as_str), got.get(i).map(String::as_str));
+				let same = match (w, g) {
+					(Some(w), Some(g)) => try_lines_match(w, g),
+					_ => false,
+				};
+				self.stages[tries].check(same, || format!("chunk {}, {} try {i}: want `{}`, got `{}`", pos.x, pos.z, w.unwrap_or("-"), g.unwrap_or("-")));
+			}
+			let valid = |lines: &[String]| -> BTreeMap<String, (String, Option<String>)> {
+				lines
+					.iter()
+					.filter_map(|line| {
+						let tokens: Vec<&str> = line.split_whitespace().collect();
+						(tokens.get(1) == Some(&"valid") && tokens.len() >= 5).then(|| (tokens[0].to_string(), (tokens[2..5].join(" "), (tokens.len() >= 11).then(|| tokens[5..11].join(" ")))))
+					})
+					.collect()
+			};
+			let (want_starts, got_starts) = (valid(want), valid(got));
+			for name in want_starts.keys().chain(got_starts.keys()).collect::<BTreeSet<_>>() {
+				let (w, g) = (want_starts.get(name), got_starts.get(name));
+				self.stages[starts].check(w.map(|v| &v.0) == g.map(|v| &v.0), || {
+					format!("chunk {}, {}: {name}: want {:?}, got {:?}", pos.x, pos.z, w.map(|v| &v.0), g.map(|v| &v.0))
+				});
+				if let Some((_, Some(got_box))) = g {
+					let want_box = w.and_then(|v| v.1.as_ref());
+					self.stages[boxes].check(want_box == Some(got_box), || format!("chunk {}, {}: {name}: want box {want_box:?}, got {got_box}", pos.x, pos.z));
+				}
+			}
+		}
+	}
+
 	/// Compare the biomes stage of `StageDump` with the biomes of the finished vanilla chunk, in the
 	/// row `stage reference check: biomes`. The biomes do not change after their stage, so this
 	/// checks the stage references themselves and must be 100%.
@@ -607,7 +714,9 @@ impl DimensionReport {
 					let name = |state: i32| block_info(state).map_or("?", |b| b.name).to_string();
 					*self.difference_pairs.entry((name(want), name(got))).or_default() += 1;
 					let at = || format!("{}, {y}, {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32);
-					self.stages[row].check(stage == got, || format!("{}: finished {}, carvers stage {}, candidate {}", at(), state_name(want), state_name(stage), state_name(got)));
+					self.stages[row].check(stage == got, || {
+						format!("{}: finished {}, carvers stage {}, candidate {}", at(), state_name(want), state_name(stage), state_name(got))
+					});
 					self.stages[structures].check(starts.is_empty(), || format!("{}: {} ({starts})", at(), state_name(want)));
 				}
 			}
@@ -792,6 +901,92 @@ impl Stage {
 /// The source of `StageDump.java`, which the `worldgen_reference` testbed compiles and runs with
 /// the classes of the vanilla server jar.
 pub const STAGE_DUMP_JAVA: &str = include_str!("testdata/StageDump.java");
+
+/// The source of `StructureDump.java`, which the testbed compiles with `StageDump.java` and runs
+/// with the classes of the vanilla server jar.
+pub const STRUCTURE_DUMP_JAVA: &str = include_str!("testdata/StructureDump.java");
+
+/// The name of the file that `StructureDump.java` writes.
+pub const STRUCTURES_FILE: &str = "structures.txt";
+
+/// The vanilla structure data of one dimension from `StructureDump.java`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StructureDumpDimension {
+	/// The chunks from -radius to radius on each axis.
+	pub radius: i32,
+	/// The ring positions of each concentric rings set, in order.
+	pub rings: BTreeMap<String, Vec<ChunkPos>>,
+	/// The tries of each chunk with tries, as `<structure> <result>` lines.
+	pub tries: HashMap<ChunkPos, Vec<String>>,
+}
+
+/// Read the output of `StructureDump.java`: the data of each dimension by its short name
+/// (`overworld`, `the_end`).
+pub fn parse_structure_dump(text: &str) -> anyhow::Result<BTreeMap<String, StructureDumpDimension>> {
+	let mut out: BTreeMap<String, StructureDumpDimension> = BTreeMap::new();
+	for (number, line) in text.lines().enumerate() {
+		let tokens: Vec<&str> = line.split_whitespace().collect();
+		let int = |i: usize| -> anyhow::Result<i32> { tokens.get(i).context_line(number)?.parse::<i32>().map_err(|e| anyhow::anyhow!("line {}: {e}", number + 1)) };
+		match tokens.first().copied() {
+			Some("area") => {
+				let dimension = tokens.get(1).context_line(number)?.to_string();
+				out.entry(dimension).or_default().radius = int(2)?;
+			}
+			Some("ring") => {
+				let dimension = tokens.get(1).context_line(number)?.to_string();
+				let set = tokens.get(2).context_line(number)?.to_string();
+				let pos = ChunkPos::new(int(4)?, int(5)?);
+				out.entry(dimension).or_default().rings.entry(set).or_default().push(pos);
+			}
+			Some("try") => {
+				let dimension = tokens.get(1).context_line(number)?.to_string();
+				let pos = ChunkPos::new(int(2)?, int(3)?);
+				let rest = tokens.get(4..).unwrap_or(&[]).join(" ");
+				out.entry(dimension).or_default().tries.entry(pos).or_default().push(rest);
+			}
+			_ => {}
+		}
+	}
+	Ok(out)
+}
+
+/// A line number for the errors of `parse_structure_dump`.
+trait ContextLine<T> {
+	fn context_line(self, number: usize) -> anyhow::Result<T>;
+}
+
+impl<T> ContextLine<T> for Option<T> {
+	fn context_line(self, number: usize) -> anyhow::Result<T> {
+		self.ok_or_else(|| anyhow::anyhow!("line {}: too few values", number + 1))
+	}
+}
+
+/// One structure try as a `StructureDump.java` line: `<structure> <result>`. A valid start without
+/// a known box has only its position.
+pub fn try_line(t: &super::structure::StructureTry) -> String {
+	use super::structure::TryResult;
+	let p = |(x, y, z): (i32, i32, i32)| format!("{x} {y} {z}");
+	let result = match t.result {
+		TryResult::None => "none".to_string(),
+		TryResult::Biome(pos) => format!("biome {}", p(pos)),
+		TryResult::Empty(pos) => format!("empty {}", p(pos)),
+		TryResult::Valid(pos, None) => format!("valid {}", p(pos)),
+		TryResult::Valid(pos, Some(b)) => format!("valid {} {} {} {} {} {} {}", p(pos), b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z),
+		TryResult::NoTemplate(id) => format!("no-template {id}"),
+		TryResult::Unsupported => "unsupported".to_string(),
+	};
+	format!("{} {result}", t.structure)
+}
+
+/// True if a candidate try line matches a vanilla line. A valid candidate start without a box
+/// matches by its structure and position.
+fn try_lines_match(vanilla: &str, candidate: &str) -> bool {
+	if vanilla == candidate {
+		return true;
+	}
+	let (w, g): (Vec<&str>, Vec<&str>) = (vanilla.split_whitespace().collect(), candidate.split_whitespace().collect());
+	g.len() == 5 && g.get(1) == Some(&"valid") && w.len() >= 5 && w[..5] == g[..]
+}
 
 /// The name of the stage file that `StageDump.java` writes in its output folder.
 pub const STAGES_FILE: &str = "stages.txt";
@@ -1086,7 +1281,9 @@ pub fn check_spawn_target_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 			continue;
 		};
 		if targets.len() != OVERWORLD_SPAWN_TARGET.len() {
-			check.differences.push(format!("{name}: {} targets in the data pack, {} in Rust", targets.len(), OVERWORLD_SPAWN_TARGET.len()));
+			check
+				.differences
+				.push(format!("{name}: {} targets in the data pack, {} in Rust", targets.len(), OVERWORLD_SPAWN_TARGET.len()));
 			continue;
 		}
 		let router = NoiseRouter::overworld(preset);
@@ -1099,7 +1296,10 @@ pub fn check_spawn_target_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 			let mut keys = Vec::new();
 			for ((field, (min, max)), function) in ours.ranges().into_iter().zip(functions) {
 				let key = function.to_json().as_str().map(str::to_string).unwrap_or_default();
-				let range = theirs.get(&key).and_then(|r| r.as_array()).map(|r| r.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect::<Vec<_>>());
+				let range = theirs
+					.get(&key)
+					.and_then(|r| r.as_array())
+					.map(|r| r.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect::<Vec<_>>());
 				match range {
 					Some(r) if r == [min, max] => check.same += 1,
 					other => check.differences.push(format!("{name} target {i} {field} ({key}): data pack {other:?}, Rust [{min}, {max}]")),
@@ -1214,9 +1414,326 @@ pub fn check_biome_feature_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 			check.differences.push(format!("{biome}: data pack {theirs:?}, Rust {ours:?}"));
 		}
 	}
-	const NETHER: [&str; 6] = ["minecraft:nether_wastes", "minecraft:soul_sand_valley", "minecraft:crimson_forest", "minecraft:warped_forest", "minecraft:basalt_deltas", "minecraft:the_void"];
+	const NETHER: [&str; 6] = [
+		"minecraft:nether_wastes",
+		"minecraft:soul_sand_valley",
+		"minecraft:crimson_forest",
+		"minecraft:warped_forest",
+		"minecraft:basalt_deltas",
+		"minecraft:the_void",
+	];
 	for key in pack.keys().filter(|k| !seen.contains(k.as_str()) && !NETHER.contains(&k.as_str())) {
 		check.differences.push(format!("{key}: no Rust feature list"));
+	}
+	Ok(check)
+}
+
+/// The biomes of a biome tag of an extracted data pack, in the order of the tag, with the nested
+/// tags in place and no repeats.
+fn resolve_biome_tag(data_root: &Path, name: &str, out: &mut Vec<String>) -> anyhow::Result<()> {
+	let path = name.strip_prefix("minecraft:").unwrap_or(name);
+	let file = data_root.join("data").join("minecraft").join("tags").join("worldgen").join("biome").join(format!("{path}.json"));
+	let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?)?;
+	for entry in value.get("values").and_then(|v| v.as_array()).into_iter().flatten() {
+		let entry = entry.as_str().or_else(|| entry.get("id").and_then(|i| i.as_str())).unwrap_or_default();
+		if let Some(tag) = entry.strip_prefix('#') {
+			resolve_biome_tag(data_root, tag, out)?;
+		} else {
+			let full = if entry.contains(':') {
+				entry.to_string()
+			} else {
+				format!("minecraft:{entry}")
+			};
+			if !out.contains(&full) {
+				out.push(full);
+			}
+		}
+	}
+	Ok(())
+}
+
+/// A biome list of the data pack (a tag, one biome, or a list) as biome names.
+fn resolve_biomes(data_root: &Path, value: &serde_json::Value) -> anyhow::Result<Vec<String>> {
+	let mut out = Vec::new();
+	match value {
+		serde_json::Value::String(text) if text.starts_with('#') => resolve_biome_tag(data_root, &text[1..], &mut out)?,
+		serde_json::Value::String(text) => out.push(text.clone()),
+		serde_json::Value::Array(items) => out.extend(items.iter().filter_map(|i| i.as_str().map(str::to_string))),
+		_ => {}
+	}
+	Ok(out)
+}
+
+/// Compare the Rust structure tables (`structure::data`) with `worldgen/structure_set`,
+/// `worldgen/structure`, and the start pools in `worldgen/template_pool` of an extracted data
+/// pack. The biome lists are compared after the tags are resolved.
+pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	use super::structure::data::{REQUIRED_OCEAN_MONUMENT_SURROUNDING, START_POOLS, STRUCTURE_SETS, STRUCTURES};
+	use super::structure::{FrequencyReduction, PlacementKind, PoolElement, SpreadType, StartHeight, StructureKind, TerrainAdaptation};
+	use serde_json::{Value, json};
+	let mut check = DataCheck {
+		name: "worldgen/structure_set, worldgen/structure, and the start pools".into(),
+		..DataCheck::default()
+	};
+	let compare = |check: &mut DataCheck, key: &str, ours: Value, theirs: Value| {
+		if ours == theirs {
+			check.same += 1;
+		} else {
+			check.differences.push(format!("{key}: data pack {theirs}, Rust {ours}"));
+		}
+	};
+	let float = |v: f32| json!((v as f64 * 1e6).round() / 1e6);
+	let pack_float = |v: Option<&Value>, default: f64| json!((v.and_then(Value::as_f64).unwrap_or(default) * 1e6).round() / 1e6);
+
+	let sets = read_json_folder(&worldgen_dir(data_root, "structure_set"))?;
+	for set in STRUCTURE_SETS {
+		let Some(theirs) = sets.get(set.name) else {
+			check.differences.push(format!("{}: not in the data pack", set.name));
+			continue;
+		};
+		let p = &set.placement;
+		let tp = &theirs["placement"];
+		let reduction = match p.reduction {
+			FrequencyReduction::Default => "default",
+			FrequencyReduction::LegacyType1 => "legacy_type_1",
+			FrequencyReduction::LegacyType2 => "legacy_type_2",
+			FrequencyReduction::LegacyType3 => "legacy_type_3",
+		};
+		let mut ours = json!({
+			"salt": p.salt,
+			"frequency": float(p.frequency),
+			"reduction": reduction,
+			"exclusion": p.exclusion.map(|e| json!([e.other_set, e.chunk_count])),
+			"locate_offset": [p.locate_offset.0, p.locate_offset.1, p.locate_offset.2],
+			"structures": set.structures.iter().map(|(n, w)| json!([n, w])).collect::<Vec<_>>(),
+		});
+		let mut pack = json!({
+			"salt": tp["salt"],
+			"frequency": pack_float(tp.get("frequency"), 1.0),
+			"reduction": tp.get("frequency_reduction_method").and_then(Value::as_str).unwrap_or("default"),
+			"exclusion": tp.get("exclusion_zone").map(|e| json!([e["other_set"], e["chunk_count"]])),
+			"locate_offset": tp.get("locate_offset").cloned().unwrap_or(json!([0, 0, 0])),
+			"structures": theirs["structures"].as_array().into_iter().flatten().map(|e| json!([e["structure"], e["weight"]])).collect::<Vec<_>>(),
+		});
+		match p.kind {
+			PlacementKind::RandomSpread {
+				spacing,
+				separation,
+				spread_type,
+			} => {
+				ours["kind"] = json!([
+					"minecraft:random_spread",
+					spacing,
+					separation,
+					if spread_type == SpreadType::Triangular {
+						"triangular"
+					} else {
+						"linear"
+					}
+				]);
+				pack["kind"] = json!([tp["type"], tp["spacing"], tp["separation"], tp.get("spread_type").and_then(Value::as_str).unwrap_or("linear")]);
+			}
+			PlacementKind::ConcentricRings {
+				distance,
+				spread,
+				count,
+				preferred_biomes,
+			} => {
+				ours["kind"] = json!(["minecraft:concentric_rings", distance, spread, count, preferred_biomes]);
+				pack["kind"] = json!([tp["type"], tp["distance"], tp["spread"], tp["count"], resolve_biomes(data_root, &tp["preferred_biomes"])?]);
+			}
+		}
+		compare(&mut check, set.name, ours, pack);
+	}
+	for key in sets.keys().filter(|k| !STRUCTURE_SETS.iter().any(|s| s.name == k.as_str())) {
+		check.differences.push(format!("{key}: no Rust structure set"));
+	}
+
+	const STEPS: [&str; 11] = [
+		"raw_generation",
+		"lakes",
+		"local_modifications",
+		"underground_structures",
+		"surface_structures",
+		"strongholds",
+		"underground_ores",
+		"underground_decoration",
+		"fluid_springs",
+		"vegetal_decoration",
+		"top_layer_modification",
+	];
+	let structures = read_json_folder(&worldgen_dir(data_root, "structure"))?;
+	for def in STRUCTURES {
+		let Some(theirs) = structures.get(def.name) else {
+			check.differences.push(format!("{}: not in the data pack", def.name));
+			continue;
+		};
+		let adaptation = match def.terrain_adaptation {
+			TerrainAdaptation::None => "none",
+			TerrainAdaptation::Bury => "bury",
+			TerrainAdaptation::BeardThin => "beard_thin",
+			TerrainAdaptation::BeardBox => "beard_box",
+			TerrainAdaptation::Encapsulate => "encapsulate",
+		};
+		let anchor = |a: super::material::VerticalAnchor| match a {
+			super::material::VerticalAnchor::Absolute(y) => json!({ "absolute": y }),
+			super::material::VerticalAnchor::AboveBottom(y) => json!({ "above_bottom": y }),
+			super::material::VerticalAnchor::BelowTop(y) => json!({ "below_top": y }),
+		};
+		let (kind, details) = match def.kind {
+			StructureKind::BuriedTreasure => ("buried_treasure", json!(null)),
+			StructureKind::DesertPyramid => ("desert_pyramid", json!(null)),
+			StructureKind::EndCity => ("end_city", json!(null)),
+			StructureKind::Igloo => ("igloo", json!(null)),
+			StructureKind::JungleTemple => ("jungle_temple", json!(null)),
+			StructureKind::Mansion => ("woodland_mansion", json!(null)),
+			StructureKind::Mineshaft {
+				mesa,
+			} => (
+				"mineshaft",
+				json!(if mesa {
+					"mesa"
+				} else {
+					"normal"
+				}),
+			),
+			StructureKind::OceanMonument => ("ocean_monument", json!(null)),
+			StructureKind::OceanRuin {
+				warm,
+				large_probability,
+				cluster_probability,
+			} => (
+				"ocean_ruin",
+				json!([
+					if warm {
+						"warm"
+					} else {
+						"cold"
+					},
+					float(large_probability),
+					float(cluster_probability)
+				]),
+			),
+			StructureKind::Shipwreck {
+				beached,
+			} => ("shipwreck", json!(beached)),
+			StructureKind::Stronghold => ("stronghold", json!(null)),
+			StructureKind::SwampHut => ("swamp_hut", json!(null)),
+			StructureKind::RuinedPortal(setups) => ("ruined_portal", json!(setups.len())),
+			StructureKind::Jigsaw(j) => (
+				"jigsaw",
+				json!([
+					j.start_pool,
+					j.start_jigsaw_name,
+					j.size,
+					match j.start_height {
+						StartHeight::Constant(a) => anchor(a),
+						StartHeight::Uniform(u) => json!({ "type": "minecraft:uniform", "min_inclusive": anchor(u.min), "max_inclusive": anchor(u.max) }),
+					},
+					j.project_start_to_heightmap.map(|h| if h == super::feature::HeightmapType::OceanFloorWg {
+						"OCEAN_FLOOR_WG"
+					} else {
+						"WORLD_SURFACE_WG"
+					}),
+					j.max_distance_from_center.0,
+					j.use_expansion_hack,
+					j.dimension_padding.0,
+				]),
+			),
+			StructureKind::NetherFortress => ("fortress", json!(null)),
+			StructureKind::NetherFossil => ("nether_fossil", json!(null)),
+		};
+		let ours = json!({
+			"type": format!("minecraft:{kind}"),
+			"biomes": def.biomes,
+			"step": STEPS.get(def.step as usize),
+			"terrain_adaptation": adaptation,
+			"details": details,
+		});
+		let t = theirs;
+		let pack_details = match kind {
+			"mineshaft" => t["mineshaft_type"].clone(),
+			"ocean_ruin" => json!([t["biome_temp"], pack_float(t.get("large_probability"), 0.0), pack_float(t.get("cluster_probability"), 0.0)]),
+			"shipwreck" => t["is_beached"].clone(),
+			"ruined_portal" => json!(t["setups"].as_array().map_or(0, Vec::len)),
+			"jigsaw" => {
+				let distance = &t["max_distance_from_center"];
+				let horizontal = distance.get("horizontal").cloned().unwrap_or_else(|| distance.clone());
+				let padding = &t["dimension_padding"];
+				let bottom = padding.get("bottom").cloned().unwrap_or_else(|| {
+					if padding.is_null() {
+						json!(0)
+					} else {
+						padding.clone()
+					}
+				});
+				json!([
+					t["start_pool"],
+					t.get("start_jigsaw_name"),
+					t["size"],
+					t["start_height"],
+					t.get("project_start_to_heightmap"),
+					horizontal,
+					t["use_expansion_hack"],
+					bottom,
+				])
+			}
+			_ => json!(null),
+		};
+		let pack = json!({
+			"type": t["type"],
+			"biomes": resolve_biomes(data_root, &t["biomes"])?,
+			"step": t["step"],
+			"terrain_adaptation": t.get("terrain_adaptation").and_then(Value::as_str).unwrap_or("none"),
+			"details": pack_details,
+		});
+		compare(&mut check, def.name, ours, pack);
+	}
+	for key in structures.keys().filter(|k| !STRUCTURES.iter().any(|s| s.name == k.as_str())) {
+		check.differences.push(format!("{key}: no Rust structure"));
+	}
+
+	let mut surrounding = Vec::new();
+	resolve_biome_tag(data_root, "required_ocean_monument_surrounding", &mut surrounding)?;
+	compare(
+		&mut check,
+		"#minecraft:required_ocean_monument_surrounding",
+		json!(REQUIRED_OCEAN_MONUMENT_SURROUNDING),
+		json!(surrounding),
+	);
+
+	let pools = read_json_folder(&worldgen_dir(data_root, "template_pool"))?;
+	for pool in START_POOLS {
+		let Some(theirs) = pools.get(pool.name) else {
+			check.differences.push(format!("{}: not in the data pack", pool.name));
+			continue;
+		};
+		let ours: Vec<Value> = pool
+			.elements
+			.iter()
+			.map(|(element, weight)| match element {
+				PoolElement::Single {
+					location,
+					legacy,
+				} => json!([
+					if *legacy {
+						"minecraft:legacy_single_pool_element"
+					} else {
+						"minecraft:single_pool_element"
+					},
+					location,
+					weight
+				]),
+				PoolElement::Empty => json!(["minecraft:empty_pool_element", null, weight]),
+			})
+			.collect();
+		let pack: Vec<Value> = theirs["elements"]
+			.as_array()
+			.into_iter()
+			.flatten()
+			.map(|e| json!([e["element"]["element_type"], e["element"].get("location"), e["weight"]]))
+			.collect();
+		compare(&mut check, pool.name, json!(ours), json!(pack));
 	}
 	Ok(check)
 }
@@ -1546,6 +2063,7 @@ mod tests {
 			heightmaps: HEIGHTMAP_TYPES.iter().zip(maps).map(|(n, m)| (n.to_string(), m.to_vec())).collect(),
 			chunk: reference_chunk,
 			structure_starts: BTreeSet::from(["minecraft:village_plains".to_string()]),
+			structure_references: BTreeMap::new(),
 		};
 
 		let mut candidate = flat(AIR);

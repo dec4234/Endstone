@@ -19,7 +19,9 @@
 //! - `vanilla_generator` gives this generator for the overworld (O8).
 //! - The features (milestone 16.3, `feature`): `generate` gives finished chunks through a
 //!   `FeatureStage`. The ores and `freeze_top_layer` are ported. The other features are in the
-//!   feature lists with no placement, and there are no structures yet (see `FEATURES.md`).
+//!   feature lists with no placement.
+//! - The structure starts (milestone F6, `structure`): `structure_starts` and
+//!   `structure_references`. The structure pieces are not placed yet (see `FEATURES.md`).
 
 use super::aquifer::{AquiferSamplers, FluidPicker, NoiseBasedAquifer};
 use super::carver::{self, CarvingMask, GenerationContext};
@@ -32,6 +34,8 @@ use super::router::{OverworldNoise, OverworldPreset};
 use super::sampler::{Sampler, SamplerContext};
 use super::seed::{GenerationSeeds, obfuscate_seed};
 use super::spawn::{self, OVERWORLD_SPAWN_TARGET, SpawnSamplers};
+use super::structure::template::StructureTemplates;
+use super::structure::{NoiseColumn, StructureSource, StructureStart, StructureState, StructureTry};
 use super::surface::{BiomeZoom, MaterialSystem};
 use endstone::instance::SpawnPoint;
 use endstone::instance::block::block_name;
@@ -40,7 +44,7 @@ use endstone::instance::generator::ChunkGenerator;
 use endstone::instance::generator::biome_id;
 use endstone::{Chunk, ChunkPos};
 use sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, LAVA, STONE, WATER};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 /// The noise settings `minecraft:overworld`: the noise starts at Y -64 and is 384 blocks high.
@@ -77,6 +81,9 @@ pub struct OverworldGenerator {
 	dimension: DimensionType,
 	/// The feature stage (`applyBiomeDecoration`) and the chunks that are not finished.
 	features: FeatureStage,
+	/// The structure sets, the ring positions of the strongholds, and the starts of the last
+	/// chunks.
+	structures: StructureState,
 }
 
 /// A block of the noise fill that vanilla marks for postprocessing
@@ -113,8 +120,10 @@ impl OverworldGenerator {
 		let spawn = SpawnSamplers {
 			functions: [&router.continents, &router.erosion, &router.ridges, &router.temperature, &router.vegetation].map(|f| noise.sampler(f)),
 		};
+		let biomes = OverworldBiomeSource::new(&mut noise);
+		let structures = StructureState::new(seed, biomes.possible_biomes(), None);
 		Self {
-			biomes: OverworldBiomeSource::new(&mut noise),
+			biomes,
 			biome_cache: Mutex::new(BiomeCache::default()),
 			final_density,
 			aquifer,
@@ -132,7 +141,70 @@ impl OverworldGenerator {
 				},
 				overworld_feature_steps(),
 			),
+			structures,
 		}
+	}
+
+	/// Use the structure templates of the vanilla server jar for the structure starts. Without
+	/// templates, the jigsaw structures (villages and others) and the ruined portals do not start.
+	pub fn set_structure_templates(&mut self, templates: Option<Arc<StructureTemplates>>) {
+		self.structures = StructureState::new(self.structures.seed(), self.biomes.possible_biomes(), templates);
+	}
+
+	/// The structure state of the overworld (`ChunkGeneratorStructureState`).
+	pub fn structures(&self) -> &StructureState {
+		&self.structures
+	}
+
+	/// The structure starts of a chunk (`createStructures`).
+	pub fn structure_starts(&self, pos: ChunkPos) -> Arc<[StructureStart]> {
+		self.structures.starts(self, pos)
+	}
+
+	/// Each structure try of `createStructures` in a chunk, also the tries that give no start.
+	pub fn structure_tries(&self, pos: ChunkPos) -> Vec<StructureTry> {
+		self.structures.tries(self, pos)
+	}
+
+	/// The structure references of a chunk (`createReferences`): the chunks with a start whose box
+	/// covers this chunk, for each structure.
+	pub fn structure_references(&self, pos: ChunkPos) -> BTreeMap<&'static str, Vec<ChunkPos>> {
+		self.structures.references(self, pos)
+	}
+
+	/// The noise range of the dimension: the lowest Y and the number of blocks.
+	fn noise_range(&self) -> (i32, i32) {
+		let min_y = NOISE_MIN_Y.max(self.dimension.min_y);
+		let max_y = (NOISE_MIN_Y + NOISE_HEIGHT).min(self.dimension.min_y + self.dimension.height);
+		(min_y, max_y - min_y)
+	}
+
+	/// `NoiseBasedChunkGenerator.iterateNoiseColumn`: the blocks of the noise fill with the
+	/// aquifers in one column, from the top down, in a volume of this column only. `stop` ends the
+	/// walk at a block (the block is in the result).
+	fn iterate_noise_column(&self, x: i32, z: i32, mut stop: impl FnMut(i32) -> bool) -> NoiseColumn {
+		let (min_y, height) = self.noise_range();
+		let mut column = NoiseColumn {
+			min_y,
+			states: vec![AIR; height.max(0) as usize],
+		};
+		if height <= 0 {
+			return column;
+		}
+		let volume = DensityVolume::new(1, height, 1, x, min_y, z);
+		let mut ctx = SamplerContext::cached();
+		let mut aquifer = NoiseBasedAquifer::new(&self.aquifer, FLUID_PICKER, &mut ctx, &volume);
+		let mut densities = vec![0.0f32; volume.size()];
+		self.final_density.sample_volume(&mut ctx, &mut densities, &volume);
+		for y in (0..height).rev() {
+			let density = densities[volume.index(0, y, 0)];
+			let state = aquifer.compute_substance(&mut ctx, x, min_y + y, z, density as f64).unwrap_or(DEFAULT_BLOCK);
+			column.states[y as usize] = state;
+			if stop(state) {
+				break;
+			}
+		}
+		column
 	}
 
 	/// `NoiseBasedChunkGenerator.getOrigin`: the block X and Z of the noise spawn search, near the
@@ -350,6 +422,51 @@ fn is_fluid(state: i32) -> bool {
 /// noise settings, then the default block for `None`: the noise fill without aquifers.
 pub fn substance(y: i32, density: f32) -> i32 {
 	super::aquifer::disabled_substance(&FLUID_PICKER, 0, y, 0, density as f64).unwrap_or(DEFAULT_BLOCK)
+}
+
+impl StructureSource for OverworldGenerator {
+	fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> &'static str {
+		self.biomes.biome_at(quart_x, quart_y, quart_z)
+	}
+
+	fn noise_biomes_area(&self, min_quart_x: i32, quart_y: i32, min_quart_z: i32, size_x: i32, size_z: i32) -> Vec<&'static str> {
+		self.biomes.biomes_area(min_quart_x, quart_y, min_quart_z, size_x, size_z)
+	}
+
+	fn possible_biomes(&self) -> &[&'static str] {
+		self.biomes.possible_biomes()
+	}
+
+	fn base_column(&self, x: i32, z: i32) -> NoiseColumn {
+		self.iterate_noise_column(x, z, |_| false)
+	}
+
+	fn base_height(&self, x: i32, z: i32, kind: super::feature::HeightmapType) -> i32 {
+		let rules = HeightmapRules::vanilla();
+		let index = super::structure::heightmap_index(kind);
+		let column = self.iterate_noise_column(x, z, |state| rules.flags(state)[index]);
+		column.height(kind).unwrap_or(self.dimension.min_y)
+	}
+
+	fn sea_level(&self) -> i32 {
+		SEA_LEVEL
+	}
+
+	fn generation_context(&self) -> GenerationContext {
+		let (min_y, height) = self.noise_range();
+		GenerationContext {
+			min_y,
+			height,
+		}
+	}
+
+	fn level_min_y(&self) -> i32 {
+		self.dimension.min_y
+	}
+
+	fn level_height(&self) -> i32 {
+		self.dimension.height
+	}
 }
 
 impl TerrainSource for OverworldGenerator {

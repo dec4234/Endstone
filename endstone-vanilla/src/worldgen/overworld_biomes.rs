@@ -679,6 +679,49 @@ impl OverworldBiomeSource {
 		self.biome(&self.sample(quart_x, quart_y, quart_z))
 	}
 
+	/// The biomes of a horizontal area of quarts at one quart Y, in the order X, then Z (X changes
+	/// fastest), with the volume path. The volume path gives the same climate as the point path.
+	///
+	/// The tree search keeps its last result through the area, as one vanilla search on one thread
+	/// does (`Climate.RTree.lastResult`): a point at the same distance from two biomes gets the last
+	/// one. The ring positions of the strongholds need this.
+	pub fn biomes_area(&self, min_quart_x: i32, quart_y: i32, min_quart_z: i32, size_x: i32, size_z: i32) -> Vec<&'static str> {
+		if size_x <= 0 || size_z <= 0 {
+			return Vec::new();
+		}
+		let volume = DensityVolume::with_steps(size_x, 1, size_z, min_quart_x << 2, quart_y << 2, min_quart_z << 2, 4, 4, 4);
+		let mut context = SamplerContext::cached();
+		let buffers = self.samplers.all().map(|s| {
+			let mut buffer = vec![0.0f32; volume.size()];
+			s.sample_volume(&mut context, &mut buffer, &volume);
+			buffer
+		});
+		let mut out = Vec::with_capacity(volume.size());
+		let mut last = None;
+		for z in 0..size_z {
+			for x in 0..size_x {
+				let index = volume.index(x, 0, z);
+				let [t, h, c, e, d, w] = buffers.each_ref().map(|b| b[index]);
+				out.push(*self.list.find_value(&TargetPoint::new(t, h, c, e, d, w), &mut last));
+			}
+		}
+		out
+	}
+
+	/// The biomes that the source can give (`possibleBiomes`), each one time.
+	pub fn possible_biomes(&self) -> &'static [&'static str] {
+		static BIOMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+		BIOMES.get_or_init(|| {
+			let mut out: Vec<&'static str> = Vec::new();
+			for (_, biome) in overworld_parameter_list().values() {
+				if !out.contains(biome) {
+					out.push(biome);
+				}
+			}
+			out
+		})
+	}
+
 	/// The biomes of a chunk (`ChunkGenerator.doCreateBiomes`), as one name for each 4 x 4 x 4
 	/// cell in the order Y, Z, X (X changes fastest), from `min_y` up. `height` is the height of
 	/// the dimension (a multiple of 16).

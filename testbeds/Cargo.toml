@@ -21,7 +21,7 @@ simple_logger.workspace = true
 anyhow.workspace = true
 uuid = { workspace = true, features = ["v5"] }
 flate2.workspace = true
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true
 sha1 = "0.11"
 
 [[bin]]
