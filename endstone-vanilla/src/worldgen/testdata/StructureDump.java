@@ -1,7 +1,7 @@
-// Writes the vanilla 26.3 structure starts of a square of chunks, for the overworld and the End.
+// Writes the vanilla 26.3 structure starts of a square of chunks, for the Overworld, Nether, and End.
 // The `worldgen_reference` testbed compiles this file with StageDump.java and runs it with the
 // classes of the vanilla server jar (no server runs):
-//   java -cp <classpath>;. StructureDump <seed> <overworld radius> <end radius> <output file>
+//   java -cp <classpath>;. StructureDump <seed> <overworld radius> <nether radius> <end radius> <output file>
 //
 // For each chunk from -radius to radius (in chunks) and each structure set of the dimension, it
 // does what `ChunkGenerator.createStructures` does for a new chunk (there are no starts yet): if
@@ -169,14 +169,15 @@ public class StructureDump {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 4) {
-            System.err.println("usage: StructureDump <seed> <overworld radius> <end radius> <output file>");
+        if (args.length != 5) {
+            System.err.println("usage: StructureDump <seed> <overworld radius> <nether radius> <end radius> <output file>");
             System.exit(2);
         }
         long seed = Long.parseLong(args[0]);
         int overworldRadius = Integer.parseInt(args[1]);
-        int endRadius = Integer.parseInt(args[2]);
-        Path outFile = Path.of(args[3]);
+        int netherRadius = Integer.parseInt(args[2]);
+        int endRadius = Integer.parseInt(args[3]);
+        Path outFile = Path.of(args[4]);
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         Path work = Files.createTempDirectory("structure_dump");
@@ -191,6 +192,11 @@ public class StructureDump {
             MultiNoiseBiomeSource overworldBiomes = MultiNoiseBiomeSource.createFromPreset(
                 dump.registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST).getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD));
             dump.dumpDimension(out, "overworld", new NoiseBasedChunkGenerator(overworldBiomes, overworldSettings), overworldBiomes, overworldSettings.value(), LevelHeightAccessor.create(-64, 384), overworldRadius);
+
+            Holder<NoiseGeneratorSettings> netherSettings = noiseSettings.getOrThrow(NoiseGeneratorSettings.NETHER);
+            MultiNoiseBiomeSource netherBiomes = MultiNoiseBiomeSource.createFromPreset(
+                dump.registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST).getOrThrow(MultiNoiseBiomeSourceParameterLists.NETHER));
+            dump.dumpDimension(out, "the_nether", new NoiseBasedChunkGenerator(netherBiomes, netherSettings), netherBiomes, netherSettings.value(), LevelHeightAccessor.create(0, 256), netherRadius);
 
             Holder<NoiseGeneratorSettings> endSettings = noiseSettings.getOrThrow(NoiseGeneratorSettings.END);
             TheEndBiomeSource endBiomes = TheEndBiomeSource.create(biomes);

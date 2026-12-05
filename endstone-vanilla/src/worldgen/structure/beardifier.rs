@@ -79,6 +79,19 @@ fn beard(dx: i32, dy: i32, dz: i32, to_ground: i32) -> f32 {
 }
 
 impl Beardifier {
+	/// The terrain adjustment of a single rigid piece with no jigsaw junctions.
+	pub fn for_rigid_piece(b: BoundingBox, adaptation: TerrainAdaptation, ground_level_delta: i32) -> Self {
+		Self {
+			rigids: vec![Rigid {
+				b,
+				adaptation,
+				ground_level_delta,
+			}],
+			junctions: Vec::new(),
+			affected: Some(b.inflated(24)),
+		}
+	}
+
 	/// `forStructuresInChunk`: the pieces and the junctions of the starts with a terrain
 	/// adaptation within 12 blocks of the chunk. `starts` are the starts that reference the chunk.
 	pub fn for_chunk(starts: &[StructureStart], chunk_x: i32, chunk_z: i32) -> Self {

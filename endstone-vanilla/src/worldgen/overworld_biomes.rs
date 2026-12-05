@@ -15,7 +15,6 @@ use super::climate::{Parameter, ParameterList, ParameterPoint, TargetPoint};
 use super::noise::DensityVolume;
 use super::router::{OverworldNoise, OverworldPreset};
 use super::sampler::{Sampler, SamplerContext};
-use endstone::instance::generator::biome_id;
 use endstone::{Chunk, ChunkPos};
 use std::sync::{Arc, OnceLock};
 
@@ -770,14 +769,7 @@ impl OverworldBiomeSource {
 
 	/// Set the biomes of a chunk. The chunk must start at a multiple of 16 on Y.
 	pub fn fill_chunk(&self, pos: ChunkPos, chunk: &mut Chunk, min_y: i32, height: i32) {
-		let biomes = self.chunk_biomes(pos, min_y, height);
-		let mut ids = std::collections::HashMap::new();
-		for (i, name) in biomes.iter().enumerate() {
-			let i = i as i32;
-			let (qx, qz, qy) = (i & 3, (i >> 2) & 3, i >> 4);
-			let id = *ids.entry(*name).or_insert_with(|| biome_id(name));
-			chunk.set_biome((qx * 4) as u8, min_y + qy * 4, (qz * 4) as u8, id);
-		}
+		super::fill_biomes(chunk, &self.chunk_biomes(pos, min_y, height), min_y);
 	}
 }
 
@@ -827,7 +819,7 @@ mod tests {
 		let names: std::collections::HashSet<_> = list.iter().map(|(_, b)| *b).collect();
 		assert_eq!(names.len(), 56);
 		for name in names {
-			assert_eq!(endstone::instance::generator::biome_name(biome_id(name)), Some(name), "{name} is not in the biome registry");
+			assert_eq!(endstone::instance::generator::biome_name(endstone::instance::generator::biome_id(name)), Some(name), "{name} is not in the biome registry");
 		}
 		// When the `biomeparams` hash does not match, write the list to a file and compare it
 		// with a dump of the vanilla list (the same line form).

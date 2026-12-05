@@ -90,6 +90,7 @@ pub const Y: &str = "minecraft:y";
 pub const SHIFT_X: &str = "minecraft:shift_x";
 pub const SHIFT_Z: &str = "minecraft:shift_z";
 pub const BASE_3D_NOISE_OVERWORLD: &str = "minecraft:overworld/base_3d_noise";
+pub const BASE_3D_NOISE_NETHER: &str = "minecraft:nether/base_3d_noise";
 pub const RIDGES: &str = "minecraft:overworld/ridges";
 pub const RIDGES_FOLDED: &str = "minecraft:overworld/ridges_folded";
 pub const SPAGHETTI_ROUGHNESS_FUNCTION: &str = "minecraft:overworld/caves/spaghetti_roughness_function";
@@ -260,7 +261,29 @@ fn post_process(slide: Df, cell_size_xz: i32, cell_size_y: i32) -> Df {
 	interpolated(mul(blend_density(slide), constant(0.64)), cell_size_xz, cell_size_y).squeeze()
 }
 
-/// The overworld noise router of a preset (`NoiseRouterData.overworld`), as references.
+pub(super) fn nether_registry() -> &'static Arc<Registry> {
+	static REGISTRY: OnceLock<Arc<Registry>> = OnceLock::new();
+	REGISTRY.get_or_init(|| {
+		let mut registry = Registry::default();
+		registry.register(
+			BASE_3D_NOISE_NETHER,
+			Df::BlendedNoise(BlendedNoiseSettings {
+				xz_scale: 0.25,
+				y_scale: 0.375,
+				xz_factor: 80.0,
+				y_factor: 60.0,
+				smear_scale_multiplier: 8.0,
+			}),
+		);
+		Arc::new(registry)
+	})
+}
+
+pub(super) fn nether_compiler(seed: i64) -> Compiler {
+	Compiler::new(nether_registry().clone(), GenerationSeeds::new(seed, super::nether::LEGACY_RANDOM_SOURCE))
+}
+
+/// The noise router of a preset (`NoiseRouterData`).
 #[derive(Debug, Clone)]
 pub struct NoiseRouter {
 	pub temperature: Df,
@@ -274,6 +297,20 @@ pub struct NoiseRouter {
 }
 
 impl NoiseRouter {
+	pub fn nether() -> Self {
+		let slide = slide(reference(BASE_3D_NOISE_NETHER), super::nether::NOISE_MIN_Y, super::nether::NOISE_HEIGHT, 24, 0, 0.9375, -8, 24, 2.5);
+		Self {
+			temperature: noise(noises::TEMPERATURE_NETHER, 0.25, 0.0),
+			vegetation: noise(noises::VEGETATION_NETHER, 0.25, 0.0),
+			continents: zero(),
+			erosion: zero(),
+			depth: zero(),
+			ridges: zero(),
+			chunk_surface_level: zero(),
+			final_density: add(post_process(slide, 4, 8), Df::Beardifier),
+		}
+	}
+
 	pub fn overworld(preset: OverworldPreset) -> Self {
 		let names = preset.functions();
 		Self {

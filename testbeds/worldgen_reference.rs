@@ -9,7 +9,7 @@
 //! #    its classes (the game jar and its libraries, for StageDump.java).
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- fetch
 //! # 2. Run the vanilla server once for each reference seed and load the reference chunks. Then
-//! #    run StageDump.java (no server) for the overworld stage references and the router probes.
+//! #    run StageDump.java (no server) for the Overworld and Nether stage references and router probes.
 //! #    `--accept-eula` writes `eula=true`: you accept the Minecraft EULA (https://aka.ms/MinecraftEULA).
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- generate --accept-eula
 //! # 3. Compare a generator with the reference chunks and the stage references, and compute the
@@ -17,13 +17,13 @@
 //! #    target/worldgen-reference/26.3/reports/.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator flat
 //! # 4. Compare the vanilla generators of Endstone (the overworld and the End with their
-//! #    features, and flat for the nether), with the overworld spawn and a check of each
+//! #    features, and the Nether through the noise stage), with the overworld spawn and a check of each
 //! #    difference of the finished overworld chunks. `--dimension the_end` (or `overworld`,
 //! #    `the_nether`) checks one dimension.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
 //! # Only the stage references (StageDump.java, no server and no EULA), for worlds that exist.
 //! # This also runs StructureDump.java: the vanilla structure starts of a square of chunks
-//! # (`--structure-radius`, 96 chunks by default) in the overworld and the End.
+//! # (`--structure-radius`, 96 chunks by default) in the Overworld, Nether, and End.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- stages
 //! # 5. Compare the data that the Rust code makes (the noises, the density functions, the
 //! #    overworld noise routers, the spawn targets, the material rules, the heightmap and feature
@@ -48,16 +48,18 @@ use endstone::instance::generator::{ChunkGenerator, VoidGenerator};
 use endstone_vanilla::storage::LevelStorage;
 use endstone_vanilla::storage::level_dat::{LevelData, read_world_seed};
 use endstone_vanilla::worldgen::end::EndGenerator;
+use endstone_vanilla::worldgen::nether::NetherGenerator;
 use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::reference::{
-	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, STRUCTURE_DUMP_JAVA,
-	STRUCTURES_FILE, SeedReport, SpawnCheck, Stage, StageReference, StructureDumpDimension, check_biome_feature_data, check_density_function_data, check_heightmap_tag_data, check_material_data,
-	check_noise_data, check_noise_settings_data, check_pool_data, check_spawn_target_data, check_structure_data, compare_probes, dimension_type, parse_probes, parse_structure_dump, read_reference_entities,
-	try_line,
+	BlockTags, DimensionReport, FOSSIL_STAGE_FILE, HeightmapRules, NETHER_LOOKUPS_FILE, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA,
+	STAGES_FILE, STRUCTURE_DUMP_JAVA, STRUCTURES_FILE, SeedReport, SpawnCheck, Stage, StageReference, StructureDumpDimension, check_biome_feature_data, check_density_function_data,
+	check_heightmap_tag_data, check_material_data, check_nether_data, check_noise_data, check_noise_settings_data, check_pool_data, check_spawn_target_data, check_structure_data,
+	compare_nether_probes, compare_probes, dimension_type, parse_probes, parse_structure_dump, read_reference_entities, try_line,
 };
 use endstone_vanilla::worldgen::seed::parse_seed;
+use endstone_vanilla::worldgen::structure::beardifier::Beardifier;
 use endstone_vanilla::worldgen::structure::template::StructureTemplates;
-use endstone_vanilla::worldgen::structure::{StructureSource, StructureState, structure};
+use endstone_vanilla::worldgen::structure::{BoundingBox, StructureSource, StructureState, TerrainAdaptation, structure};
 use endstone_vanilla::worldgen::{SERVER_JAR_SHA1, SERVER_JAR_URL, TARGET_VERSION, WORLDGEN_DATA_FOLDERS};
 use endstone_vanilla::{flat_vanilla_generator, vanilla_generator};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -313,7 +315,11 @@ fn is_complete(path: &Path) -> bool {
 /// The text of the `complete` file of the stage references: `complete_marker` and a hash of
 /// StageDump.java, so that a change of the tool makes the stage references again.
 fn stages_marker() -> String {
-	format!("{}stagedump {}\n", complete_marker(), sha1_hex(STAGE_DUMP_JAVA.as_bytes()))
+	format!(
+		"{}stagedump {} fossil {FOSSIL_SEED} {FOSSIL_CHUNK:?} {FOSSIL_BOX:?}\n",
+		complete_marker(),
+		sha1_hex(STAGE_DUMP_JAVA.as_bytes())
+	)
 }
 
 fn stages_complete(path: &Path) -> bool {
@@ -328,15 +334,18 @@ fn generate(work: &Path, options: &Options) -> anyhow::Result<()> {
 			println!("Seed `{seed_text}`: the world is ready ({})", dir.display());
 		} else {
 			if complete.exists() && !options.force {
-				println!("Seed `{seed_text}`: the reference areas or the version changed, so the world is made again");
+				println!("Seed `{seed_text}`: the reference areas changed, so the reference chunks will be refreshed");
 			}
-			if !options.accept_eula {
+			let accepted = std::fs::read_to_string(dir.join("eula.txt")).is_ok_and(|text| text.lines().any(|line| line.trim() == "eula=true"));
+			if !accepted && !options.accept_eula {
 				bail!("the vanilla server runs only if you accept the Minecraft EULA (https://aka.ms/MinecraftEULA): add --accept-eula");
 			}
 			let jar = std::fs::canonicalize(work.join("server.jar")).context("no server jar: run `fetch` first")?;
 			make_world(&jar, &dir, seed_text, options)?;
 		}
-		make_stages(work, &dir, seed_text, options)?;
+		for key in [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER] {
+			make_stages(work, &dir, seed_text, key, options)?;
+		}
 		make_structures(work, &dir, seed_text, options)?;
 	}
 	Ok(())
@@ -346,7 +355,9 @@ fn generate(work: &Path, options: &Options) -> anyhow::Result<()> {
 fn stages(work: &Path, options: &Options) -> anyhow::Result<()> {
 	for seed_text in &options.seeds {
 		let dir = seed_dir(work, seed_text)?;
-		make_stages(work, &dir, seed_text, options)?;
+		for key in [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER] {
+			make_stages(work, &dir, seed_text, key, options)?;
+		}
 		make_structures(work, &dir, seed_text, options)?;
 	}
 	Ok(())
@@ -355,9 +366,19 @@ fn stages(work: &Path, options: &Options) -> anyhow::Result<()> {
 fn make_world(jar: &Path, dir: &Path, seed_text: &str, options: &Options) -> anyhow::Result<()> {
 	let complete = dir.join("complete");
 	println!("Seed `{seed_text}`: making the reference world in {}", dir.display());
-	let _ = std::fs::remove_dir_all(dir);
 	std::fs::create_dir_all(dir)?;
-	std::fs::write(dir.join("eula.txt"), "eula=true\n")?;
+	if complete.exists() {
+		std::fs::remove_file(&complete)?;
+	}
+	if options.force && dir.join("world").exists() {
+		// The world path is fixed within the generated seed directory.
+		let world = dir.join("world").canonicalize()?;
+		anyhow::ensure!(world.parent() == Some(dir.canonicalize()?.as_path()), "world directory is outside the reference seed directory");
+		std::fs::remove_dir_all(world)?;
+	}
+	if options.accept_eula {
+		std::fs::write(dir.join("eula.txt"), "eula=true\n")?;
+	}
 	let properties = [
 		format!("level-seed={seed_text}"),
 		"level-name=world".into(),
@@ -398,6 +419,9 @@ fn make_world(jar: &Path, dir: &Path, seed_text: &str, options: &Options) -> any
 		println!("  {waiting} reference chunks are not finished yet");
 		std::thread::sleep(Duration::from_secs(3));
 	}
+	for key in [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER, DimensionKey::THE_END] {
+		server.command(&format!("execute in {key} run forceload remove all"))?;
+	}
 	server.stop()?;
 	let _ = std::fs::remove_dir_all(dir.join("check"));
 	std::fs::write(&complete, complete_marker())?;
@@ -405,15 +429,10 @@ fn make_world(jar: &Path, dir: &Path, seed_text: &str, options: &Options) -> any
 	Ok(())
 }
 
-/// The overworld chunks of the reference areas, each one time.
-fn overworld_chunks() -> Vec<endstone::ChunkPos> {
+/// The chunks of the reference areas for one dimension, each one time.
+fn stage_chunks(key: &str) -> Vec<endstone::ChunkPos> {
 	let mut seen = HashSet::new();
-	REFERENCE_AREAS
-		.iter()
-		.filter(|a| a.dimension == DimensionKey::OVERWORLD)
-		.flat_map(|a| a.chunks())
-		.filter(|pos| seen.insert(*pos))
-		.collect()
+	REFERENCE_AREAS.iter().filter(|a| a.dimension == key).flat_map(|a| a.chunks()).filter(|pos| seen.insert(*pos)).collect()
 }
 
 /// The jars of the vanilla classes (the game jar and its libraries), sorted.
@@ -466,11 +485,15 @@ fn compile_tool(options: &Options, tool: &Path, name: &str, source_text: &str, c
 /// The text of the `complete` file of the structure dump: the marker, a hash of
 /// StructureDump.java, and the radius.
 fn structures_marker(radius: i32) -> String {
-	format!("{}structuredump {} radius {radius}\n", complete_marker(), sha1_hex(STRUCTURE_DUMP_JAVA.as_bytes()))
+	format!(
+		"{}structuredump {} radius {radius}\n",
+		complete_marker(),
+		sha1_hex([STRUCTURE_DUMP_JAVA, STAGE_DUMP_JAVA].concat().as_bytes())
+	)
 }
 
 /// Run StructureDump.java (no server runs): the vanilla structure tries of the chunks within
-/// `--structure-radius` of 0, 0 in the overworld and the End, in `<seed dir>/structures/`.
+/// `--structure-radius` of 0, 0 in the Overworld, Nether, and End, in `<seed dir>/structures/`.
 fn make_structures(work: &Path, dir: &Path, seed_text: &str, options: &Options) -> anyhow::Result<()> {
 	let out = dir.join("structures");
 	let complete = out.join("complete");
@@ -501,6 +524,7 @@ fn make_structures(work: &Path, dir: &Path, seed_text: &str, options: &Options) 
 		.arg(seed.to_string())
 		.arg(&radius)
 		.arg(&radius)
+		.arg(&radius)
 		.arg(out.join(STRUCTURES_FILE))
 		.stdout(Stdio::null())
 		.status()
@@ -513,78 +537,60 @@ fn make_structures(work: &Path, dir: &Path, seed_text: &str, options: &Options) 
 	Ok(())
 }
 
-/// Run StageDump.java with the classes of the vanilla server jar (no server runs). It writes the
-/// overworld stage references and the router probes to `<seed dir>/stages/`.
-fn make_stages(work: &Path, dir: &Path, seed_text: &str, options: &Options) -> anyhow::Result<()> {
-	let out = dir.join("stages");
+// The single piece of the seed 12345 fossil start at (-22, 6), from StructureDump.
+const FOSSIL_SEED: i64 = 12345;
+const FOSSIL_CHUNK: endstone::ChunkPos = endstone::ChunkPos::new(-22, 6);
+const FOSSIL_BOX: [i32; 6] = [-352, 33, 100, -352, 36, 102];
+
+fn stage_dir(dir: &Path, key: &str) -> PathBuf {
+	dir.join("stages").join(key.trim_start_matches("minecraft:"))
+}
+
+/// Run StageDump.java with the pinned vanilla server classes, without starting the server.
+fn make_stages(work: &Path, dir: &Path, seed_text: &str, key: &str, options: &Options) -> anyhow::Result<()> {
+	let out = stage_dir(dir, key);
 	let complete = out.join("complete");
 	if stages_complete(&complete) && !options.force {
 		println!("Seed `{seed_text}`: the stage references are ready ({})", out.display());
 		return Ok(());
 	}
 	let seed = parse_seed(seed_text).context("a reference seed is not empty")?;
-	let classes = work.join("classpath");
-	if !classes.exists() {
-		bail!("no vanilla classes in {}: run `fetch` again", classes.display());
-	}
-	let mut jars = Vec::new();
-	let mut stack = vec![classes];
-	while let Some(folder) = stack.pop() {
-		for entry in std::fs::read_dir(&folder)? {
-			let path = entry?.path();
-			if path.is_dir() {
-				stack.push(path);
-			} else if path.extension().is_some_and(|e| e == "jar") {
-				jars.push(path);
-			}
-		}
-	}
-	jars.sort();
-
-	// Compile StageDump.java when the source is new or changed.
+	let fossil = key == DimensionKey::THE_NETHER && seed == FOSSIL_SEED;
+	let mut classpath = vanilla_jars(work)?;
 	let tool = work.join("stagedump");
-	std::fs::create_dir_all(&tool)?;
-	let source = tool.join("StageDump.java");
-	let class = tool.join("StageDump.class");
-	if !class.exists() || std::fs::read_to_string(&source).ok().as_deref() != Some(STAGE_DUMP_JAVA) {
-		std::fs::write(&source, STAGE_DUMP_JAVA)?;
-		let classpath = std::env::join_paths(&jars)?;
-		let status = Command::new(&options.javac)
-			.args(["-encoding", "UTF-8", "-nowarn", "-cp"])
-			.arg(&classpath)
-			.arg("-d")
-			.arg(&tool)
-			.arg(&source)
-			.status()
-			.with_context(|| format!("start `{}`", options.javac))?;
-		if !status.success() {
-			let _ = std::fs::remove_file(&class);
-			bail!("javac failed for StageDump.java: {status}");
-		}
-	}
+	compile_tool(options, &tool, "StageDump", STAGE_DUMP_JAVA, &classpath)?;
+	classpath.push(tool);
 
-	let _ = std::fs::remove_dir_all(&out);
+	if complete.exists() {
+		std::fs::remove_file(&complete)?;
+	}
 	std::fs::create_dir_all(&out)?;
-	let chunks = overworld_chunks();
+	let chunks = stage_chunks(key);
 	let list = out.join("chunks.txt");
 	std::fs::write(&list, chunks.iter().map(|p| format!("{} {}\n", p.x, p.z)).collect::<String>())?;
-	println!("Seed `{seed_text}`: StageDump for {} overworld chunks", chunks.len());
-	let mut classpath = jars;
-	classpath.push(tool);
-	// The vanilla logger writes `logs/` in the current folder, so run in the output folder.
-	let status = Command::new(&options.java)
-		.current_dir(&out)
+	println!("Seed `{seed_text}`: StageDump for {} {key} chunks", chunks.len());
+	// The vanilla logger writes `logs/` in the current folder.
+	let mut java = Command::new(&options.java);
+	java.current_dir(&out)
 		.args(["-Xms1G", "-Xmx3G", "-cp"])
 		.arg(std::env::join_paths(&classpath)?)
 		.arg("StageDump")
 		.arg(seed.to_string())
+		.arg(key.trim_start_matches("minecraft:"))
 		.arg(&list)
 		.arg(&out)
-		.stdout(Stdio::null())
-		.status()
-		.with_context(|| format!("start `{}`", options.java))?;
-	if !status.success() || !out.join(STAGES_FILE).exists() || !out.join(PROBES_FILE).exists() {
-		bail!("StageDump failed for seed `{seed_text}`: {status}");
+		.stdout(Stdio::null());
+	if fossil {
+		java.args([FOSSIL_CHUNK.x, FOSSIL_CHUNK.z].into_iter().chain(FOSSIL_BOX).map(|coord| coord.to_string()));
+	}
+	let status = java.status().with_context(|| format!("start `{}`", options.java))?;
+	if !status.success()
+		|| !out.join(STAGES_FILE).exists()
+		|| !out.join(PROBES_FILE).exists()
+		|| (key == DimensionKey::THE_NETHER && !out.join(NETHER_LOOKUPS_FILE).exists())
+		|| (fossil && !out.join(FOSSIL_STAGE_FILE).exists())
+	{
+		bail!("StageDump failed for seed `{seed_text}`, {key}: {status}");
 	}
 	std::fs::write(&complete, stages_marker())?;
 	println!("  stage references: {}", out.display());
@@ -690,6 +696,7 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 		println!("No structure templates: the structures with templates do not start");
 	}
 
+	let mut nether_failed = false;
 	for seed_text in &options.seeds {
 		let dir = seed_dir(work, seed_text)?;
 		if !dir.join("complete").exists() {
@@ -702,7 +709,7 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 			level_seed: read_world_seed(&storage.level_dat())?,
 			generator: options.generator.clone(),
 			dimensions: Vec::new(),
-			probes: None,
+			probes: BTreeMap::new(),
 			spawn: None,
 		};
 		for key in [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER, DimensionKey::THE_END] {
@@ -711,21 +718,26 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 			}
 			let dimension = dimension_type(key).expect("a vanilla dimension");
 			let seed = report.level_seed.or(report.parsed_seed).context("the reference world has no seed")?;
+			if key == DimensionKey::THE_NETHER && options.generator == "vanilla" {
+				let (dimension_report, probes) = compare_nether_stages(&dir, &dimension, seed, &rules)?;
+				nether_failed |= !probes.differences.is_empty() || dimension_report.stages.iter().any(|row| !row.is_exact());
+				report.dimensions.push(dimension_report);
+				report.probes.insert(key.to_string(), probes);
+				continue;
+			}
 			let generator = candidate(&options.generator, &dimension, seed, templates.clone())?;
 			if let Candidate::Overworld(overworld) = &generator {
 				report.spawn = Some(spawn_check(overworld, &storage)?);
 			}
 			let region_dir = storage.region_dir(&DimensionKey::new(key));
 			let mut dimension_report = DimensionReport::new(key);
-			// The stage references are for the overworld only.
-			let stages = if key == DimensionKey::OVERWORLD {
-				let loaded = load_stages(&dir, &dimension, seed)?;
-				loaded.map(|(stages, probes)| {
-					report.probes = Some(probes);
+			let stages = if key == DimensionKey::THE_END {
+				None
+			} else {
+				load_stages(&dir, &dimension, seed)?.map(|(stages, probes)| {
+					report.probes.insert(key.to_string(), probes);
 					stages
 				})
-			} else {
-				None
 			};
 			let mut seen = HashSet::new();
 			for pos in REFERENCE_AREAS.iter().filter(|a| a.dimension == key).flat_map(|a| a.chunks()).filter(|pos| seen.insert(*pos)) {
@@ -780,8 +792,21 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 					}
 				}
 			}
-			if let Some((state, source)) = generator.structures() {
-				compare_structure_dump(&dir, key, state, source, &mut dimension_report)?;
+			if let Some(stages) = &stages
+				&& key == DimensionKey::THE_NETHER
+				&& seed == FOSSIL_SEED
+			{
+				let fossil = StageReference::load(&stage_dir(&dir, key).join(FOSSIL_STAGE_FILE), &dimension)?;
+				let adapted = fossil.chunk(FOSSIL_CHUNK, Stage::Noise)?.context("no adapted fossil noise record")?;
+				let plain = stages.chunk(FOSSIL_CHUNK, Stage::Noise)?.context("no unadapted fossil noise record")?;
+				let mut chunk = Chunk::new(FOSSIL_CHUNK, &dimension);
+				candidate_stage(&generator, FOSSIL_CHUNK, Stage::Noise, &mut chunk);
+				// The flat Nether candidate has no structure influence in its noise stage.
+				dimension_report.compare_fossil_noise(&plain, &adapted, &chunk, &chunk)?;
+			}
+			let structures = generator.structures();
+			if structures.is_some() || key == DimensionKey::THE_NETHER {
+				compare_structure_dump(&dir, key, structures, &mut dimension_report)?;
 			}
 			report.dimensions.push(dimension_report);
 		}
@@ -790,12 +815,47 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 		std::fs::write(&path, report.to_markdown())?;
 		print_summary(&report, &path);
 	}
+	if nether_failed {
+		bail!("Nether stage comparison differs from vanilla");
+	}
 	Ok(())
+}
+
+fn compare_nether_stages(dir: &Path, dimension: &endstone::instance::dimension::DimensionType, seed: i64, rules: &HeightmapRules) -> anyhow::Result<(DimensionReport, ProbeCheck)> {
+	let (stages, probes) = load_stages(dir, dimension, seed)?.context("Nether stage references are required (run `stages`)")?;
+	let generator = NetherGenerator::new(seed, *dimension);
+	let no_adaptation = Beardifier::default();
+	let mut report = DimensionReport::new(dimension.name);
+	for pos in stage_chunks(dimension.name) {
+		let biomes = stages.chunk(pos, Stage::Biomes)?.with_context(|| format!("missing Nether biomes at {pos:?}"))?;
+		let noise = stages.chunk(pos, Stage::Noise)?.with_context(|| format!("missing Nether noise at {pos:?}"))?;
+		let mut chunk = Chunk::new(pos, dimension);
+		generator.fill_biomes(pos, &mut chunk);
+		report.compare_stage(Stage::Biomes, &biomes, &chunk, rules);
+		generator.fill_noise(pos, &mut chunk, &no_adaptation);
+		report.compare_stage(Stage::Noise, &noise, &chunk, rules);
+		report.compared += 1;
+	}
+	let out = stage_dir(dir, dimension.name);
+	report.compare_nether_lookups(&std::fs::read_to_string(out.join(NETHER_LOOKUPS_FILE))?, &generator)?;
+	if seed == FOSSIL_SEED {
+		let fossil = StageReference::load(&out.join(FOSSIL_STAGE_FILE), dimension)?;
+		let adapted = fossil.chunk(FOSSIL_CHUNK, Stage::Noise)?.context("no adapted fossil noise record")?;
+		let plain = stages.chunk(FOSSIL_CHUNK, Stage::Noise)?.context("no unadapted fossil noise record")?;
+		let mut candidate_plain = Chunk::new(FOSSIL_CHUNK, dimension);
+		let mut candidate_adapted = Chunk::new(FOSSIL_CHUNK, dimension);
+		let [x0, y0, z0, x1, y1, z1] = FOSSIL_BOX;
+		let beardifier = Beardifier::for_rigid_piece(BoundingBox::new(x0, y0, z0, x1, y1, z1), TerrainAdaptation::BeardThin, 0);
+		generator.fill_noise(FOSSIL_CHUNK, &mut candidate_plain, &no_adaptation);
+		generator.fill_noise(FOSSIL_CHUNK, &mut candidate_adapted, &beardifier);
+		report.compare_fossil_noise(&plain, &adapted, &candidate_plain, &candidate_adapted)?;
+	}
+	Ok((report, probes))
 }
 
 /// Compare the structure tries of a vanilla generator with the structure dump of the seed, if it
 /// has one. The tries of the chunks run on several threads.
-fn compare_structure_dump(dir: &Path, key: &str, state: &StructureState, source: &dyn StructureSource, report: &mut DimensionReport) -> anyhow::Result<()> {
+fn compare_structure_dump(dir: &Path, key: &str, structures: Option<(&StructureState, &dyn StructureSource)>, report: &mut DimensionReport) -> anyhow::Result<()> {
 	let file = dir.join("structures").join(STRUCTURES_FILE);
 	let Ok(text) = std::fs::read_to_string(&file) else {
 		println!("  no structure dump ({}): run `stages` to make it", file.display());
@@ -803,6 +863,10 @@ fn compare_structure_dump(dir: &Path, key: &str, state: &StructureState, source:
 	};
 	let dump = parse_structure_dump(&text)?;
 	let Some(vanilla): Option<&StructureDumpDimension> = dump.get(key.trim_start_matches("minecraft:")) else {
+		return Ok(());
+	};
+	let Some((state, source)) = structures else {
+		report.compare_structure_dump(vanilla, &BTreeMap::new(), &HashMap::new());
 		return Ok(());
 	};
 	let started = Instant::now();
@@ -1013,7 +1077,7 @@ fn ms(duration: Duration) -> f64 {
 /// The stage references of a seed and the result of its router probes, or `None` (with a note) if
 /// StageDump has not run for it.
 fn load_stages(dir: &Path, dimension: &endstone::instance::dimension::DimensionType, seed: i64) -> anyhow::Result<Option<(StageReference, ProbeCheck)>> {
-	let out = dir.join("stages");
+	let out = stage_dir(dir, dimension.name);
 	if !stages_complete(&out.join("complete")) {
 		println!("  no stage references for the current areas and StageDump.java in {}: run `stages` or `generate`", out.display());
 		return Ok(None);
@@ -1023,14 +1087,20 @@ fn load_stages(dir: &Path, dimension: &endstone::instance::dimension::DimensionT
 	let probes = parse_probes(&probes_text)?;
 	let functions: HashSet<&str> = probes.iter().map(|p| p.function).collect();
 	let started = Instant::now();
-	let check = compare_probes(seed, &probes);
+	let check = if dimension.name == DimensionKey::THE_NETHER {
+		compare_nether_probes(seed, &probes)
+	} else {
+		compare_probes(seed, &probes)
+	};
 	println!(
-		"  stage references: {} records; router probes: {} values of {} functions, point path {} the same, volume path {} the same ({:.1} s)",
+		"  stage references: {} records; router probes: {} values of {} functions, point path {}/{}, volume path {}/{} ({:.1} s)",
 		stages.len(),
 		check.total,
 		functions.len(),
 		check.point_same,
+		check.total,
 		check.volume_same,
+		check.volume_total,
 		started.elapsed().as_secs_f64()
 	);
 	for d in check.differences.iter().take(10) {
@@ -1053,6 +1123,7 @@ fn check_data(work: &Path) -> anyhow::Result<()> {
 		check_density_function_data(&data)?,
 		check_noise_settings_data(&data)?,
 		check_material_data(&data)?,
+		check_nether_data(&data)?,
 		check_spawn_target_data(&data)?,
 		check_heightmap_tag_data(&data)?,
 		check_biome_feature_data(&data)?,
@@ -1080,7 +1151,7 @@ fn print_summary(report: &SeedReport, path: &Path) {
 	};
 	println!("\nSeed `{}` ({seed}), generator {}:", report.seed_text, report.generator);
 	for d in &report.dimensions {
-		let stages: Vec<String> = d.stages.iter().map(|s| format!("{} {:.1}%", s.name, s.percent())).collect();
+		let stages: Vec<String> = d.stages.iter().filter(|s| s.total > 0).map(|s| format!("{} {:.1}%", s.name, s.percent())).collect();
 		println!("  {} ({} chunks, {} skipped): {}", d.dimension, d.compared, d.skipped.len(), stages.join(", "));
 	}
 	println!("  report: {}", path.display());

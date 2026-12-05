@@ -27,6 +27,7 @@ use super::aquifer::{AquiferSamplers, FluidPicker, NoiseBasedAquifer};
 use super::carver::{self, CarvingMask, GenerationContext};
 use super::feature::overworld::overworld_feature_steps;
 use super::feature::{FeatureStage, TerrainChunk, TerrainSource};
+use super::fill_biomes;
 use super::noise::DensityVolume;
 use super::overworld_biomes::OverworldBiomeSource;
 use super::reference::{HeightmapRules, Stage};
@@ -402,18 +403,6 @@ pub const BIOME_CACHE_CHUNKS: usize = 256;
 struct BiomeCache {
 	chunks: HashMap<ChunkPos, Arc<[&'static str]>>,
 	order: VecDeque<ChunkPos>,
-}
-
-/// Set the biomes of a chunk from its noise biomes (the format of
-/// `OverworldBiomeSource::chunk_biomes`). The chunk must start at a multiple of 16 on Y.
-fn fill_biomes(chunk: &mut Chunk, biomes: &[&'static str], min_y: i32) {
-	let mut ids = HashMap::new();
-	for (i, name) in biomes.iter().enumerate() {
-		let i = i as i32;
-		let (qx, qz, qy) = (i & 3, (i >> 2) & 3, i >> 4);
-		let id = *ids.entry(*name).or_insert_with(|| biome_id(name));
-		chunk.set_biome((qx * 4) as u8, min_y + qy * 4, (qz * 4) as u8, id);
-	}
 }
 
 /// True if the block state has a fluid (`!getFluidState().isEmpty()`). The noise fill places only

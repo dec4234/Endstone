@@ -23,6 +23,7 @@
 //! - `carver`: the cave and canyon carvers and the carving mask (`WorldCarver`).
 //! - `overworld`: the overworld generator (`OverworldGenerator`): the vanilla biomes, the noise
 //!   fill with the aquifers, the surface, and the carvers.
+//! - `nether`: the Nether biome source, noise fill, and base columns (`NetherGenerator`).
 //! - `spawn`: the world spawn of a new world (`NoiseSpawnFinder` and `setInitialSpawn`).
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //! - `structure`: the structure sets, the structure placements, and the structure starts and
@@ -50,6 +51,7 @@ pub mod end;
 pub mod feature;
 pub mod interval;
 pub mod material;
+pub mod nether;
 pub mod noise;
 pub mod noises;
 pub mod overworld;
@@ -80,3 +82,14 @@ pub const SERVER_JAR_URL: &str = "https://piston-data.mojang.com/v1/objects/3368
 /// generation reads: noise settings, density functions, noises, biomes, features, structures, and
 /// the dimension types. It also takes the tags, because the heightmap rules use block tags.
 pub const WORLDGEN_DATA_FOLDERS: &[&str] = &["data/minecraft/worldgen/", "data/minecraft/dimension_type/", "data/minecraft/tags/"];
+
+/// Set the quart biomes in Y, Z, X order, with X changing fastest.
+fn fill_biomes(chunk: &mut endstone::Chunk, biomes: &[&'static str], min_y: i32) {
+	let mut ids = std::collections::HashMap::new();
+	for (i, name) in biomes.iter().enumerate() {
+		let i = i as i32;
+		let (qx, qz, qy) = (i & 3, (i >> 2) & 3, i >> 4);
+		let id = *ids.entry(*name).or_insert_with(|| endstone::instance::generator::biome_id(name));
+		chunk.set_biome((qx * 4) as u8, min_y + qy * 4, (qz * 4) as u8, id);
+	}
+}

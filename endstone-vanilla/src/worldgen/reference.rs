@@ -33,11 +33,11 @@
 //! structures, or fluid updates) changed it. `SpawnCheck` compares the world spawn.
 //!
 //! The reference areas have few structure starts. `StructureDump.java` runs the vanilla structure
-//! start code over a large square of chunks for the overworld and the End
+//! start code over a large square of chunks for the Overworld, Nether, and End
 //! (`StructureDumpDimension`), and `DimensionReport::compare_structure_dump` compares each try of
 //! the candidate with it in the rows `structures: ...`.
 
-use endstone::instance::block::{block_info, is_air, is_fluid};
+use endstone::instance::block::{block_info, block_name, is_air, is_fluid};
 use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::{Chunk, ChunkPos};
 use sandstone::protocol::game::info::registry::vanilla_registries::VANILLA_TAGS;
@@ -187,6 +187,78 @@ pub const REFERENCE_AREAS: &[ReferenceArea] = &[
 		center_z: 15,
 		radius: 1,
 		note: "negative X, positive Z",
+	},
+	// Biome and noise-column searches and valid StructureDump starts for seed 12345.
+	// The other seeds use these coordinates as additional terrain samples.
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: -2,
+		center_z: 2,
+		radius: 1,
+		note: "Nether wastes to crimson forest transition",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: -3,
+		center_z: 3,
+		radius: 1,
+		note: "crimson forest",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: 2,
+		center_z: -3,
+		radius: 1,
+		note: "lava shore at Y 31-32",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: 5,
+		center_z: -5,
+		radius: 1,
+		note: "warped forest",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: -16,
+		center_z: 16,
+		radius: 1,
+		note: "basalt deltas",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: -22,
+		center_z: 8,
+		radius: 1,
+		note: "soul sand valley",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: 0,
+		center_z: -18,
+		radius: 1,
+		note: "ruined Nether portal start",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: -17,
+		center_z: -8,
+		radius: 1,
+		note: "bastion remnant start",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: -22,
+		center_z: 6,
+		radius: 1,
+		note: "Nether fossil start and its terrain adaptation",
+	},
+	ReferenceArea {
+		dimension: DimensionKey::THE_NETHER,
+		center_x: 6,
+		center_z: -32,
+		radius: 1,
+		note: "Nether fortress start",
 	},
 	ReferenceArea {
 		dimension: DimensionKey::THE_END,
@@ -637,17 +709,25 @@ impl DimensionReport {
 
 		compare_biomes(&mut self.stages[STAGE_BIOMES], r, candidate);
 
-		// Heightmaps: the saved reference heightmaps against the heightmaps of the candidate blocks.
+		// Validate each saved heightmap before comparing it with candidate heights.
 		let candidate_heights = rules.heightmaps(candidate);
 		let reference_heights = rules.heightmaps(r);
 		for (i, name) in HEIGHTMAP_TYPES.iter().enumerate() {
-			let Some(saved) = reference.heightmaps.get(*name) else { continue };
-			for (column, want) in saved.iter().enumerate() {
+			let Some(saved) = reference.heightmaps.get(*name).filter(|map| map.len() == 256) else {
+				self.stages[STAGE_RULES].check(false, || format!("chunk {}, {}: missing or incomplete {name}", pos.x, pos.z));
+				continue;
+			};
+			let mut valid = true;
+			for (column, (&want, &own)) in saved.iter().zip(&reference_heights[i]).enumerate() {
 				let (x, z) = (base_x + (column % 16) as i32, base_z + (column / 16) as i32);
-				let got = candidate_heights[i][column];
-				self.stages[STAGE_HEIGHTMAPS + i].check(*want == got, || format!("column {x}, {z}: want {want}, got {got}"));
-				let own = reference_heights[i][column];
-				self.stages[STAGE_RULES].check(*want == own, || format!("{name} column {x}, {z}: saved {want}, from blocks {own}"));
+				self.stages[STAGE_RULES].check(want == own, || format!("{name} column {x}, {z}: saved {want}, from blocks {own}"));
+				valid &= want == own;
+			}
+			if valid {
+				for (column, (&want, &got)) in saved.iter().zip(&candidate_heights[i]).enumerate() {
+					let (x, z) = (base_x + (column % 16) as i32, base_z + (column / 16) as i32);
+					self.stages[STAGE_HEIGHTMAPS + i].check(want == got, || format!("column {x}, {z}: want {want}, got {got}"));
+				}
 			}
 		}
 
@@ -666,6 +746,103 @@ impl DimensionReport {
 				format!("chunk {}, {}: {side} {name}", pos.x, pos.z)
 			});
 		}
+	}
+
+	/// Compare adapted noise blocks and the changes relative to the structure-free noise.
+	pub fn compare_fossil_noise(&mut self, plain: &Chunk, adapted: &Chunk, candidate_plain: &Chunk, candidate_adapted: &Chunk) -> anyhow::Result<()> {
+		let blocks = self.row("noise stage with fossil: block states");
+		let changes = self.row("noise stage with fossil: adaptation changes");
+		let pos = adapted.pos();
+		let mut changed = 0;
+		for y in adapted.min_y()..adapted.max_y() {
+			for z in 0..16u8 {
+				for x in 0..16u8 {
+					let before = plain.block(x, y, z).unwrap_or(0);
+					let after = adapted.block(x, y, z).unwrap_or(0);
+					let got_before = candidate_plain.block(x, y, z).unwrap_or(0);
+					let got_after = candidate_adapted.block(x, y, z).unwrap_or(0);
+					let at = || format!("{}, {y}, {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32);
+					self.stages[blocks].check(after == got_after, || format!("{}: want {}, got {}", at(), state_name(after), state_name(got_after)));
+					changed += usize::from(before != after);
+					if before != after || got_before != got_after {
+						self.stages[changes].check((before, after) == (got_before, got_after), || {
+							format!(
+								"{}: want {} to {}, got {} to {}",
+								at(),
+								state_name(before),
+								state_name(after),
+								state_name(got_before),
+								state_name(got_after)
+							)
+						});
+					}
+				}
+			}
+		}
+		anyhow::ensure!(changed != 0, "the fossil fixture at {}, {} changed no blocks", pos.x, pos.z);
+		Ok(())
+	}
+
+	/// Compare the Nether lookups outside the chunk fill with the vanilla stage dump.
+	pub fn compare_nether_lookups(&mut self, text: &str, generator: &super::nether::NetherGenerator) -> anyhow::Result<()> {
+		use super::climate::TargetPoint;
+		use super::nether::{NOISE_HEIGHT, parameter_list};
+		let parameters = self.row("Nether climate preset entries");
+		let boundaries = self.row("Nether climate boundary choices");
+		let columns = self.row("Nether base column block states");
+		let zoom = self.row("Nether zoomed biome lookups");
+		let list = parameter_list();
+		let mut entries = list.values().iter();
+		let mut last = None;
+		let mut zoom_cache = HashMap::new();
+		for line in text.lines() {
+			let fields: Vec<_> = line.split_whitespace().collect();
+			match fields.as_slice() {
+				["parameter", ..] => {
+					let (point, name) = entries.next().ok_or_else(|| anyhow::anyhow!("extra Nether preset entry: {line}"))?;
+					let mut actual = format!("parameter {name}");
+					for range in point.parameter_space().iter().take(6) {
+						let _ = write!(actual, " {} {}", range.min, range.max);
+					}
+					let _ = write!(actual, " {}", point.offset);
+					self.stages[parameters].check(line == actual, || format!("want {line}, got {actual}"));
+				}
+				["boundary", temperature, humidity, expected] => {
+					let target = TargetPoint {
+						temperature: temperature.parse()?,
+						humidity: humidity.parse()?,
+						continentalness: 0,
+						erosion: 0,
+						depth: 0,
+						weirdness: 0,
+					};
+					let actual = list.find_value(&target, &mut last);
+					self.stages[boundaries].check(expected == actual, || format!("{temperature}, {humidity}: want {expected}, got {actual}"));
+				}
+				["column", x, z, states @ ..] => {
+					let (x, z) = (x.parse()?, z.parse()?);
+					let column = generator.base_column(x, z);
+					anyhow::ensure!(states.len() == NOISE_HEIGHT as usize && column.states.len() == states.len(), "wrong base column height at {x}, {z}");
+					for (index, (state, actual)) in states.iter().zip(column.states).enumerate() {
+						let expected = state.parse::<i32>()?;
+						let y = column.min_y + index as i32;
+						self.stages[columns].check(expected == actual, || format!("{x}, {y}, {z}: want {}, got {}", state_name(expected), state_name(actual)));
+					}
+				}
+				["zoom", x, y, z, expected] => {
+					let (x, y, z) = (x.parse::<i32>()?, y.parse()?, z.parse::<i32>()?);
+					let pos = ChunkPos::new(x >> 4, z >> 4);
+					let actual = zoom_cache.entry(pos).or_insert_with(|| generator.biome_zoom(pos)).biome(x, y, z);
+					self.stages[zoom].check(*expected == actual, || format!("{x}, {y}, {z}: want {expected}, got {actual}"));
+				}
+				_ => anyhow::bail!("invalid Nether lookup record: {line}"),
+			}
+		}
+		anyhow::ensure!(entries.next().is_none(), "missing Nether preset entries");
+		for row in [boundaries, columns, zoom] {
+			anyhow::ensure!(self.stages[row].total != 0, "missing {}", self.stages[row].name);
+		}
+		Ok(())
 	}
 
 	/// Compare the structure references of a reference chunk with the references of the candidate,
@@ -894,7 +1071,7 @@ impl DimensionReport {
 		let mut shape_row = std::mem::take(&mut self.stages[shape]);
 		compare_blocks(&mut shape_row, &mut self.stages[blocks], reference, candidate);
 		self.stages[shape] = shape_row;
-		if stage == Stage::Noise {
+		if stage == Stage::Noise && self.dimension == DimensionKey::OVERWORLD {
 			self.compare_noise_blocks(reference, candidate);
 		}
 	}
@@ -1055,7 +1232,7 @@ pub struct StructureDumpDimension {
 }
 
 /// Read the output of `StructureDump.java`: the data of each dimension by its short name
-/// (`overworld`, `the_end`).
+/// (`overworld`, `the_nether`, `the_end`).
 pub fn parse_structure_dump(text: &str) -> anyhow::Result<BTreeMap<String, StructureDumpDimension>> {
 	let mut out: BTreeMap<String, StructureDumpDimension> = BTreeMap::new();
 	for (number, line) in text.lines().enumerate() {
@@ -1125,7 +1302,10 @@ fn try_lines_match(vanilla: &str, candidate: &str) -> bool {
 /// The name of the stage file that `StageDump.java` writes in its output folder.
 pub const STAGES_FILE: &str = "stages.txt";
 /// The name of the probe file that `StageDump.java` writes in its output folder.
+pub const FOSSIL_STAGE_FILE: &str = "fossil.txt";
+
 pub const PROBES_FILE: &str = "probes.txt";
+pub const NETHER_LOOKUPS_FILE: &str = "nether_lookups.txt";
 
 /// The vanilla chunks of one seed after each generation stage (`stages.txt` of `StageDump.java`).
 /// It keeps the text of each record and makes a chunk only when `chunk` asks for it.
@@ -1145,6 +1325,9 @@ impl StageReference {
 	/// Read the records of a stage file: `chunk <x> <z> <stage>`, `palette ...`, and
 	/// `data <index>[*<count>] ...`.
 	pub fn parse(text: &str, dimension: &DimensionType) -> anyhow::Result<Self> {
+		if let Some(key) = text.lines().find_map(|line| line.strip_prefix("# dimension ")) {
+			anyhow::ensure!(key == dimension.name, "stage file dimension {key} does not match {}", dimension.name);
+		}
 		let mut records = HashMap::new();
 		let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
 		while let Some(head) = lines.next() {
@@ -1156,7 +1339,7 @@ impl StageReference {
 			let stage = Stage::from_name(stage).ok_or_else(|| anyhow::anyhow!("unknown stage `{stage}`"))?;
 			let palette = lines.next().and_then(|l| l.strip_prefix("palette ")).ok_or_else(|| anyhow::anyhow!("no palette for `{head}`"))?;
 			let data = lines.next().and_then(|l| l.strip_prefix("data ")).ok_or_else(|| anyhow::anyhow!("no data for `{head}`"))?;
-			records.insert((pos, stage), (palette.to_string(), data.to_string()));
+			anyhow::ensure!(records.insert((pos, stage), (palette.to_string(), data.to_string())).is_none(), "duplicate record `{head}`");
 		}
 		Ok(Self {
 			dimension: *dimension,
@@ -1258,10 +1441,10 @@ pub struct Probe<'a> {
 	pub y: i32,
 	pub z: i32,
 	pub point: f32,
-	pub volume: f32,
+	pub volume: Option<f32>,
 }
 
-/// The lines of a probe file: `probe <function> <x> <y> <z> <point bits> <volume bits>`.
+/// The lines of a probe file: `probe <function> <x> <y> <z> <point bits> <volume bits>`, or `-` outside the volume.
 pub fn parse_probes(text: &str) -> anyhow::Result<Vec<Probe<'_>>> {
 	let mut probes = Vec::new();
 	for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
@@ -1275,7 +1458,7 @@ pub fn parse_probes(text: &str) -> anyhow::Result<Vec<Probe<'_>>> {
 			y: y.parse()?,
 			z: z.parse()?,
 			point: f32::from_bits(point.parse::<i32>()? as u32),
-			volume: f32::from_bits(volume.parse::<i32>()? as u32),
+			volume: (volume != "-").then(|| volume.parse::<i32>().map(|bits| f32::from_bits(bits as u32))).transpose()?,
 		});
 	}
 	Ok(probes)
@@ -1558,6 +1741,61 @@ pub fn check_biome_feature_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	];
 	for key in pack.keys().filter(|k| !seen.contains(k.as_str()) && !NETHER.contains(&k.as_str())) {
 		check.differences.push(format!("{key}: no Rust feature list"));
+	}
+	Ok(check)
+}
+
+/// Compare ported Nether settings and pinned fixtures for later stages with the extracted data.
+pub fn check_nether_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	use super::nether;
+	use super::router::{NoiseRouter, nether_registry};
+	use serde_json::Value;
+	const FIXTURES: &str = include_str!("testdata/nether_data.json");
+	let mut check = DataCheck {
+		name: "Nether worldgen data".into(),
+		..DataCheck::default()
+	};
+	let root = worldgen_dir(data_root, "");
+	let mut fixtures: BTreeMap<String, Value> = serde_json::from_str(FIXTURES)?;
+	let settings = fixtures
+		.get_mut("noise_settings/nether")
+		.and_then(Value::as_object_mut)
+		.ok_or_else(|| anyhow::anyhow!("missing Nether noise settings fixture"))?;
+	let router = NoiseRouter::nether().fields().into_iter().map(|(name, function)| (name.to_owned(), function.to_json())).collect();
+	settings.insert("noise_router".to_string(), Value::Object(router));
+	settings.insert("noise".into(), serde_json::json!({ "min_y": nether::NOISE_MIN_Y, "height": nether::NOISE_HEIGHT }));
+	settings.insert("sea_level".into(), serde_json::json!(nether::SEA_LEVEL));
+	settings.insert("legacy_random_source".into(), serde_json::json!(nether::LEGACY_RANDOM_SOURCE));
+	settings.insert("default_block".into(), serde_json::json!(state_name(nether::DEFAULT_BLOCK)));
+	settings.insert("default_fluid".into(), serde_json::json!(block_name(nether::FLUID_PICKER.default_fluid)));
+
+	let mut density = read_json_folder(&root.join("density_function"))?;
+	density.retain(|name, _| name.starts_with("minecraft:nether/"));
+	for (name, function) in &nether_registry().functions {
+		compare_entry(&mut check, &mut density, name, function.to_json());
+	}
+	for name in density.keys() {
+		check.differences.push(format!("{name}: not in the Rust Nether registry"));
+	}
+	for (name, expected) in fixtures {
+		let path = root.join(format!("{name}.json"));
+		let contents = match std::fs::read_to_string(&path) {
+			Ok(contents) => contents,
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+				check.differences.push(format!("{name}: not in the data pack"));
+				continue;
+			}
+			Err(error) => return Err(error.into()),
+		};
+		let mut actual: Value = serde_json::from_str(&contents)?;
+		if name.starts_with("biome/") {
+			actual = serde_json::json!({ "features": actual["features"], "carvers": actual["carvers"] });
+		}
+		if actual == expected {
+			check.same += 1;
+		} else {
+			check.differences.push(format!("{name}: {}", json_difference(&actual, &expected, "")));
+		}
 	}
 	Ok(check)
 }
@@ -2293,6 +2531,8 @@ pub struct ProbeCheck {
 	pub point_same: usize,
 	/// The values of the volume path (`sampleVolume` in a `NoiseChunk`) that match.
 	pub volume_same: usize,
+	/// The number of probes within the generation volume.
+	pub volume_total: usize,
 	/// A line for each value that does not match, or each function that the Rust router does not
 	/// have.
 	pub differences: Vec<String>,
@@ -2303,39 +2543,64 @@ pub struct ProbeCheck {
 /// chunk (Y -64 to 320) in one caching context for each probe point, with the functions in the
 /// order of the file.
 pub fn compare_probes(seed: i64, probes: &[Probe<'_>]) -> ProbeCheck {
-	use super::noise::DensityVolume;
 	use super::router::{OverworldNoise, OverworldPreset};
-	use super::sampler::SamplerContext;
 	let mut noise = OverworldNoise::new(seed, OverworldPreset::Default);
+	compare_router_probes(probes, -64, 384, |name| {
+		let function = noise.probe_function(name)?;
+		Some(noise.sampler(&function))
+	})
+}
+
+pub fn compare_nether_probes(seed: i64, probes: &[Probe<'_>]) -> ProbeCheck {
+	use super::nether::{NOISE_HEIGHT, NOISE_MIN_Y};
+	use super::router::{NoiseRouter, nether_compiler, nether_registry};
+	let router = NoiseRouter::nether();
+	let mut compiler = nether_compiler(seed);
+	compare_router_probes(probes, NOISE_MIN_Y, NOISE_HEIGHT, |name| {
+		let function = if let Some(field) = name.strip_prefix("router/") {
+			router.fields().into_iter().find(|(key, _)| *key == field)?.1
+		} else {
+			nether_registry().functions.get(name)?
+		};
+		Some(compiler.sampler(function))
+	})
+}
+
+fn compare_router_probes(probes: &[Probe<'_>], min_y: i32, height: i32, mut sampler: impl FnMut(&str) -> Option<std::sync::Arc<super::sampler::Sampler>>) -> ProbeCheck {
+	use super::noise::DensityVolume;
+	use super::sampler::SamplerContext;
 	let mut check = ProbeCheck::default();
-	let mut current: Option<((i32, i32, i32), SamplerContext)> = None;
+	let mut previous = None;
+	let mut context = SamplerContext::cached();
 	for probe in probes {
 		check.total += 1;
+		check.volume_total += usize::from(probe.volume.is_some());
 		let point = (probe.x, probe.y, probe.z);
-		if current.as_ref().is_none_or(|(p, _)| *p != point) {
-			current = Some((point, SamplerContext::cached()));
+		if previous != Some(point) {
+			context = SamplerContext::cached();
+			previous = Some(point);
 		}
-		let (_, context) = current.as_mut().expect("a context");
-		let Some(function) = noise.probe_function(probe.function) else {
+		let Some(sampler) = sampler(probe.function) else {
 			check.differences.push(format!("{}: not in the Rust router", probe.function));
 			continue;
 		};
-		let sampler = noise.sampler(&function);
-		let point_value = sampler.sample(&mut super::sampler::SamplerContext::uncached(), probe.x, probe.y, probe.z);
-		let volume = DensityVolume::new(16, 384, 16, probe.x.div_euclid(16) * 16, -64, probe.z.div_euclid(16) * 16);
-		let mut buffer = vec![0.0f32; volume.size()];
-		sampler.sample_volume(context, &mut buffer, &volume);
-		let volume_value = volume.index_of_block(probe.x, probe.y, probe.z).map_or(f32::NAN, |i| buffer[i]);
 		let at = format!("{} at {} {} {}", probe.function, probe.x, probe.y, probe.z);
+		let point_value = sampler.sample(&mut SamplerContext::uncached(), probe.x, probe.y, probe.z);
 		if point_value.to_bits() == probe.point.to_bits() {
 			check.point_same += 1;
 		} else {
 			check.differences.push(format!("{at}: point vanilla {}, Rust {point_value}", probe.point));
 		}
-		if volume_value.to_bits() == probe.volume.to_bits() {
-			check.volume_same += 1;
-		} else {
-			check.differences.push(format!("{at}: volume vanilla {}, Rust {volume_value}", probe.volume));
+		if let Some(expected) = probe.volume {
+			let volume = DensityVolume::new(16, height, 16, probe.x.div_euclid(16) * 16, min_y, probe.z.div_euclid(16) * 16);
+			let mut buffer = vec![0.0f32; volume.size()];
+			sampler.sample_volume(&mut context, &mut buffer, &volume);
+			let volume_value = volume.index_of_block(probe.x, probe.y, probe.z).map_or(f32::NAN, |i| buffer[i]);
+			if volume_value.to_bits() == expected.to_bits() {
+				check.volume_same += 1;
+			} else {
+				check.differences.push(format!("{at}: volume vanilla {expected}, Rust {volume_value}"));
+			}
 		}
 	}
 	check
@@ -2353,8 +2618,8 @@ pub struct SeedReport {
 	/// The name of the candidate generator.
 	pub generator: String,
 	pub dimensions: Vec<DimensionReport>,
-	/// The router probes of the overworld, if the stage references exist.
-	pub probes: Option<ProbeCheck>,
+	/// Router probes by dimension key.
+	pub probes: BTreeMap<String, ProbeCheck>,
 	/// The world spawn of the reference world and of the candidate, if the candidate has the
 	/// vanilla spawn search.
 	pub spawn: Option<SpawnCheck>,
@@ -2413,9 +2678,9 @@ impl SeedReport {
 			let _ = writeln!(out, "- Overworld spawn: {}", spawn.describe());
 		}
 		let _ = writeln!(out);
-		if let Some(p) = &self.probes {
-			let _ = writeln!(out, "## Overworld router probes\n");
-			let _ = writeln!(out, "{} values: point path {} the same, volume path {} the same (by bits).\n", p.total, p.point_same, p.volume_same);
+		for (dimension, p) in &self.probes {
+			let _ = writeln!(out, "## {dimension} router probes\n");
+			let _ = writeln!(out, "Point path {}/{} and volume path {}/{} matched (by bits).\n", p.point_same, p.total, p.volume_same, p.volume_total);
 			for d in p.differences.iter().take(40) {
 				let _ = writeln!(out, "- {d}");
 			}
@@ -2429,7 +2694,7 @@ impl SeedReport {
 			let _ = writeln!(out, "{} chunks compared, {} skipped.\n", d.compared, d.skipped.len());
 			let _ = writeln!(out, "| Stage | Matched | Total | Percent |");
 			let _ = writeln!(out, "|---|---:|---:|---:|");
-			for s in &d.stages {
+			for s in d.stages.iter().filter(|s| s.total > 0) {
 				let _ = writeln!(out, "| {} | {} | {} | {:.2}% |", s.name, s.matched, s.total, s.percent());
 			}
 			for s in d.stages.iter().filter(|s| !s.examples.is_empty()) {
@@ -2574,13 +2839,21 @@ mod tests {
 		assert_eq!((stage("structure starts").matched, stage("structure starts").total), (0, 1));
 		assert!(stage("structure starts").examples[0].contains("missing minecraft:village_plains"));
 
+		let mut bad_reference = reference;
+		bad_reference.heightmaps.get_mut("WORLD_SURFACE").unwrap()[0] += 1;
+		let mut report = DimensionReport::new(DimensionKey::OVERWORLD);
+		report.compare(&bad_reference, &candidate, &BTreeSet::new(), &rules);
+		assert_eq!(report.stages[STAGE_HEIGHTMAPS].total, 0);
+		assert_eq!(report.stages[STAGE_HEIGHTMAPS + 1].total, 256);
+		assert!(!report.stages[STAGE_RULES].is_exact());
+
 		let text = SeedReport {
 			seed_text: "1".into(),
 			parsed_seed: Some(1),
 			level_seed: Some(1),
 			generator: "flat".into(),
 			dimensions: vec![report],
-			probes: None,
+			probes: BTreeMap::new(),
 			spawn: None,
 		}
 		.to_markdown();
@@ -2669,9 +2942,11 @@ mod tests {
 				y: 63,
 				z: -1,
 				point: 1.0,
-				volume: -1.0,
+				volume: Some(-1.0),
 			}]
 		);
+		let roof = parse_probes("probe router/temperature 4 128 0 0 -\n").unwrap();
+		assert_eq!(roof[0].volume, None);
 		assert!(parse_probes("probe x 1 2\n").is_err());
 	}
 
