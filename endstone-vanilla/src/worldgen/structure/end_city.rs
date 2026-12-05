@@ -35,9 +35,9 @@ impl Context<'_> {
 		let settings = PlaceSettings {
 			rotation,
 			processors: vec![if overwrite {
-				IGNORE_STRUCTURE_BLOCK.clone()
+				IGNORE_STRUCTURE_BLOCK
 			} else {
-				IGNORE_STRUCTURE_AND_AIR.clone()
+				IGNORE_STRUCTURE_AND_AIR
 			}],
 			..PlaceSettings::default()
 		};

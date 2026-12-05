@@ -11,6 +11,8 @@ A feature type, modifier, or provider that the Rust code does not have yet gives
 """
 import json, os, sys
 
+import processors
+
 D = sys.argv[1]  # .../datapack/data/minecraft/worldgen
 OUT = sys.argv[2]
 NETHER = {'nether_wastes','soul_sand_valley','crimson_forest','warped_forest','basalt_deltas'}
@@ -130,6 +132,10 @@ def pred(p):
     if t == 'minecraft:all_of': return 'BlockPredicate::AllOf(vec![' + ', '.join(pred(x) for x in p['predicates']) + '])'
     if t == 'minecraft:any_of': return 'BlockPredicate::AnyOf(vec![' + ', '.join(pred(x) for x in p['predicates']) + '])'
     if t == 'minecraft:not': return f'BlockPredicate::Not(Box::new({pred(p["predicate"])}))'
+    if t == 'minecraft:volume_match':
+        lo, hi = p['min'], p['max']
+        return (f'BlockPredicate::VolumeMatch {{ min: ({lo[0]}, {lo[1]}, {lo[2]}), max: ({hi[0]}, {hi[1]}, {hi[2]}), '
+                f'predicate: Box::new({pred(p["match"])}) }}')
     raise Unsupported('block predicate ' + t)
 
 HEIGHTMAPS = {'WORLD_SURFACE_WG': 'WorldSurfaceWg', 'WORLD_SURFACE': 'WorldSurface', 'OCEAN_FLOOR_WG': 'OceanFloorWg', 'OCEAN_FLOOR': 'OceanFloor', 'MOTION_BLOCKING': 'MotionBlocking', 'MOTION_BLOCKING_NO_LEAVES': 'MotionBlockingNoLeaves'}
@@ -483,7 +489,56 @@ def feature(f):
     if t in ('minecraft:random_selector', 'minecraft:weighted_random_selector', 'minecraft:simple_random_selector',
              'minecraft:random_boolean_selector', 'minecraft:sequence'):
         return f'Feature::Selector({selector(f, t.split(":")[1])})'
+    if t in ('minecraft:fossil', 'minecraft:template', 'minecraft:overlay'):
+        return template_feature(f, t)
     raise Unsupported(t)
+
+ROTATIONS = {'none': 'Rotation::None', 'clockwise_90': 'Rotation::Clockwise90', '180': 'Rotation::Clockwise180',
+             'counterclockwise_90': 'Rotation::Counterclockwise90'}
+template_lists = []  # the inline processor lists of the template features
+
+
+def template_processors(p):
+    """A processor list of a template feature: a name in the data pack, or an inline list in
+    the module `template_processors` of the output."""
+    if p is None:
+        return '&[]'
+    if isinstance(p, str):
+        return f'processor_list({rs(processors.full(p))})'
+    procs = p['processors'] if isinstance(p, dict) else p
+    name = f'FEATURE_{len(template_lists) + 1}'
+    try:
+        body = ', '.join(processors.processor(x) for x in procs)
+    except ValueError as e:
+        raise Unsupported('processor ' + str(e))
+    template_lists.append(f'pub(super) static {name}: [Processor; {len(procs)}] = [{body}];')
+    return f'&template_processors::{name}'
+
+
+def template_entry(e):
+    data, weight = (e['data'], e['weight']) if 'data' in e else (e, 1)
+    rotations = ', '.join(ROTATIONS[r] for r in data.get('rotations', list(ROTATIONS)))
+    return f'TemplateEntry {{ location: {rs(processors.full(data["id"]))}, rotations: vec![{rotations}], weight: {weight} }}'
+
+
+def template_feature(f, t):
+    if t == 'minecraft:fossil':
+        fossils = ', '.join(rs(processors.full(x)) for x in f['fossil_structures'])
+        overlays = ', '.join(rs(processors.full(x)) for x in f['overlay_structures'])
+        return (f'Feature::Fossil(Box::new(Fossil {{ fossils: vec![{fossils}], overlays: vec![{overlays}], '
+                f'fossil_processors: {template_processors(f["fossil_processors"])}, '
+                f'overlay_processors: {template_processors(f["overlay_processors"])}, '
+                f'max_empty_corners: {f["max_empty_corners_allowed"]} }}))')
+    if t == 'minecraft:template':
+        entries = ', '.join(template_entry(e) for e in f['templates'])
+        return f'Feature::Template(Template {{ templates: vec![{entries}], processors: {template_processors(f.get("processors"))} }})'
+    features = f['features']
+    if isinstance(features, str):
+        if features.startswith('#'):
+            raise Unsupported('overlay tag')
+        features = [features]
+    return 'Feature::Overlay(vec![' + ', '.join(placed_feature(x) for x in features) + '])'
+
 
 def feature_type(f):
     if isinstance(f, str):
@@ -518,6 +573,27 @@ body = chr(10).join(out)
 uses_pred = 'BlockPredicate::' in body
 uses_hm = 'HeightmapType::' in body
 uses_fluids = 'fluids(' in body
+template_imports = ', '.join(n for n, used in [('Fossil', 'Feature::Fossil' in body), ('Template', 'Feature::Template' in body),
+                                                ('TemplateEntry', 'TemplateEntry' in body), ('processor_list', 'processor_list(' in body)] if used)
+template_use = f'use super::template::{{{template_imports}}};\n' if template_imports else ''
+rotation_use = 'use crate::worldgen::structure::Rotation;\n' if 'Rotation::' in body else ''
+unsupported_fn = """
+fn unsupported(key: &'static str, kind: &'static str) -> PlacedFeature {
+	PlacedFeature {
+		key,
+		feature: Feature::Unsupported(kind),
+		placement: Vec::new(),
+	}
+}
+""" if 'unsupported(' in body else ''
+template_module = ''
+if template_lists:
+    inner = processors.statics + template_lists
+    names = ', '.join(n for n in ('PosTest', 'Processor', 'Rule', 'RuleTest') if any(n + '::' in x or n + ' ' in x or n + ';' in x for x in inner))
+    hm = '\tuse crate::worldgen::feature::HeightmapType;\n' if any('HeightmapType::' in x for x in inner) else ''
+    template_module = ('\n/// The inline processor lists of the template features.\nmod template_processors {\n'
+                       f'\tuse crate::worldgen::structure::processor::{{{names}}};\n{hm}\n'
+                       + ''.join('\t' + x.replace('\n', '\n\t') + '\n' for x in inner) + '}\n')
 pred_imports = ', '.join(n for n, used in [('BlockPredicate', uses_pred), ('BlockSet', True), ('Fluid', uses_fluids), ('RuleTest', True)] if used)
 fluids_fn = """
 fn fluids(names: &[&str]) -> Vec<Fluid> {
@@ -547,7 +623,7 @@ use super::provider::{PlantStateProvider, ProviderNoise};
 use super::sculk::SculkPatch;
 use super::simple::{BlockBlob, Disk, Spring, StateProvider, UnderwaterMagma};
 use super::sorter::{BiomeFeatureList, FeatureSteps};
-use super::tree::{Clearance, Decorator, FallenTree, Foliage, FoliageKind, HugeMushroom, MangroveRoots, Tree, Trunk};
+%suse super::tree::{Clearance, Decorator, FallenTree, Foliage, FoliageKind, HugeMushroom, MangroveRoots, Tree, Trunk};
 use super::vegetation::{BlockColumn, Selector};
 use super::vegetation_patch::{RootSystem, VegetationPatch};
 use super::%s;
@@ -555,25 +631,18 @@ use crate::worldgen::carver::UniformHeight;
 use crate::worldgen::material::VerticalAnchor;
 use crate::worldgen::noise::{NoiseParameters, Normalization};
 use crate::worldgen::overworld_biomes::overworld_parameters;
-use sandstone::protocol::packets::packet_parts::block::BlockFace;
+%suse sandstone::protocol::packets::packet_parts::block::BlockFace;
 use std::sync::OnceLock;
 
 fn s(text: &str) -> i32 {
 	endstone::instance::block::parse_state(text).unwrap_or(0)
 }
-%s
-fn unsupported(key: &'static str, kind: &'static str) -> PlacedFeature {
-	PlacedFeature {
-		key,
-		feature: Feature::Unsupported(kind),
-		placement: Vec::new(),
-	}
-}
-
+%s%s%s
 /// The feature lists of the overworld biomes (`features` of `worldgen/biome`), in the order of the
 /// biome keys.
 pub const OVERWORLD_BIOME_FEATURES: [BiomeFeatureList; %d] = [
-''' % (pred_imports, '{Feature, HeightmapType}' if uses_hm else 'Feature', fluids_fn, len(lists)))
+''' % (pred_imports, template_use, '{Feature, HeightmapType}' if uses_hm else 'Feature', rotation_use, fluids_fn, template_module,
+       unsupported_fn, len(lists)))
     for b, steps in lists:
         inner = ', '.join('&[' + ', '.join(rs(k) for k in step) + ']' for step in steps)
         w.write(f'\t("minecraft:{b}", &[{inner}]),\n')

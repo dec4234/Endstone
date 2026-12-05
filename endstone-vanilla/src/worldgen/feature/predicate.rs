@@ -157,6 +157,13 @@ pub enum BlockPredicate {
 	AnyOf(Vec<BlockPredicate>),
 	/// `minecraft:not`.
 	Not(Box<BlockPredicate>),
+	/// `minecraft:volume_match`: the predicate is true at each offset from `min` to `max`
+	/// (inclusive).
+	VolumeMatch {
+		min: (i32, i32, i32),
+		max: (i32, i32, i32),
+		predicate: Box<BlockPredicate>,
+	},
 }
 
 impl BlockPredicate {
@@ -211,6 +218,11 @@ impl BlockPredicate {
 			Self::AllOf(predicates) => predicates.iter().all(|p| p.test(region, pos)),
 			Self::AnyOf(predicates) => predicates.iter().any(|p| p.test(region, pos)),
 			Self::Not(predicate) => !predicate.test(region, pos),
+			Self::VolumeMatch {
+				min,
+				max,
+				predicate,
+			} => (min.0..=max.0).all(|dx| (min.2..=max.2).all(|dz| (min.1..=max.1).all(|dy| predicate.test(region, (pos.0 + dx, pos.1 + dy, pos.2 + dz))))),
 		}
 	}
 }

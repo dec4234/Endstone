@@ -8,4 +8,6 @@
 /endstone-vanilla/src/worldgen/testdata/*
 !/endstone-vanilla/src/worldgen/testdata/features.py
 !/endstone-vanilla/src/worldgen/testdata/structures.py
+!/endstone-vanilla/src/worldgen/testdata/pools.py
+!/endstone-vanilla/src/worldgen/testdata/processors.py
 !/endstone-vanilla/src/worldgen/testdata/StructureDump.java

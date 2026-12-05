@@ -513,7 +513,7 @@ pub fn process_blocks<R: RandomSource>(region: &mut Region, position: (i32, i32,
 		});
 		for processor in &settings.processors {
 			let Some(b) = block else { break };
-			block = processor.process(region, position, reference, info.pos, b, shared.as_mut().map(|r| &mut **r));
+			block = processor.process(region, position, reference, info.pos, b, shared.as_deref_mut());
 		}
 		if let Some(b) = block {
 			processed.push(b);

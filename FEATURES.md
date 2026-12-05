@@ -277,7 +277,8 @@ Status: implemented. Finished-chunk differences remain.
 `monster_room`, `fossil` (with templates, F7), `sculk` features of the deep dark, and the lush
 cave features.
 
-Status: implemented for non-template features. Finished-chunk differences remain.
+Status: implemented. The fossils came with the template features of F7. Finished-chunk
+differences remain.
 
 - The cave features place amethyst geode shells, cracks, and buds, ice spikes, and monster-room
   walls, floors, chests, and spawners. The speleothem ports cover individual formations and
@@ -306,7 +307,7 @@ Status: implemented for non-template features. Finished-chunk differences remain
   structure start. The ancient city contributes terrain and sculk of its own. Other differences,
   including some moss and pointed dripstone placements, remain unisolated. Decoration order can
   change the ground available to overlapping features.
-- Fossils and ancient-city placement use the structure template work in F7. Monster-room loot
+- The fossils and the ancient cities use the structure templates of F7. Monster-room loot
   and spawner configuration, geode fluid ticks, and sculk vein and speleothem postprocessing
   depend on F8.
 
@@ -318,7 +319,7 @@ Status: implemented for non-template features. Finished-chunk differences remain
    the overworld and the End.
 3. The structure references in a radius of 8 chunks.
 
-Status: done for the starts and the placements. The pieces of most structures are F7.
+Status: done for the starts and the placements. F7 adds the pieces.
 
 - `worldgen::structure` ports `StructurePlacement` (`placement`): `random_spread` with the linear
   and triangular spread types, the four frequency reducers (with the salt order of
@@ -362,11 +363,8 @@ Status: done for the starts and the placements. The pieces of most structures ar
 - The tries of 160,801 chunks with the ring positions take less than 0.5 s (release, all
   threads).
 - Not done:
-  - A start knows the box of its pieces only for the mineshafts, the desert and jungle temples,
-    the swamp huts, the ocean monuments, the buried treasures, and the ruined portals. The
-    references of the other structures need their pieces (F7).
-  - The starts are not in the finished chunks yet, and they do not change the terrain (the
-    beardifier, F7). The chunks do not save starts or references (F8).
+  - F7 adds the pieces of the other structures, the pieces in the finished chunks, and the
+    beardifier. The chunks do not save starts or references (F8).
   - The nether structures are not ported (`TryResult::Unsupported`). In the Overworld,
     `ruined_portal_nether` is in the ruined portal set and always fails its biome check, as in
     vanilla.
@@ -385,6 +383,72 @@ Status: done for the starts and the placements. The pieces of most structures ar
 4. Jigsaw structures: villages, pillager outposts, ancient cities, trail ruins, trial chambers,
    and abandoned camps.
 5. The beardifier: the terrain adaptation of the jigsaw structures in the noise fill.
+
+Status: implemented, except the woodland mansions. Finished-chunk differences remain.
+
+- Structures in code: `structure::mineshaft`, `stronghold`, `monument`, and `scattered` place
+  the mineshafts, the strongholds, the ocean monuments, the desert pyramids (with the
+  suspicious sand), the jungle temples, the swamp huts, and the buried treasure during
+  decoration.
+- Templates: `structure::template` reads the full templates from the vanilla server jar.
+  `structure::processor` ports `StructureTemplate.placeInWorld` with the processors, the
+  waterlogging, the data markers, and the final states of the jigsaw blocks. A template can use
+  the random of the feature that places it (`setRandom`).
+- Template structures: `structure::templates` and `end_city` place the igloos, the shipwrecks,
+  the ocean ruins (with the clusters), the ruined portals (with the netherrack, the vines, and
+  the leaves), and the end cities.
+- Jigsaw structures: `testdata/pools.py` writes `structure/pools.rs` from the data pack: 245
+  template pools, 40 processor lists, and the pool aliases. `testdata/processors.py` has the
+  processor code that `pools.py` and `features.py` share. `structure::jigsaw` follows vanilla,
+  with the free-space check, the placement priorities, the expansion hack, the feature
+  elements, and the junctions.
+- Template features: `feature::template` ports `fossil`, `template`, and `overlay`, and
+  `feature::predicate` adds `volume_match`. These give the fossils and the desert well. The
+  decoration region gets the templates from the generator (`TerrainSource::structure_templates`).
+  Without the jar, these features draw their first random values and place nothing. All 171
+  top-level placed features of the Overworld now have an implemented feature. Some child
+  features (the coral shapes and some simple blocks) are not ported yet.
+- Beardifier: `structure::beardifier` changes the noise fill around the nearby structures with
+  their terrain adaptation. It is off for the stage comparisons, because the vanilla stage dumps
+  have no structures.
+- Placement: the structure starts place their pieces in each decoration step in the vanilla
+  order. A start keeps its pieces after its first chunk, because a piece changes when it is
+  placed.
+- `check-data` has a new group for `structure/pools.rs`: all 286 entries are the same as the
+  data pack (40 processor lists, 245 pools, and the aliases of 1 structure). The pools include
+  the processors of each element in full.
+- An isolated 26.3 comparison (`TemplateOracle.java`, the harness of the F5 oracle with a
+  structure template manager) matched the result, the changed blocks, and the next random value
+  in all 9 cases of `fossil_coal`, `fossil_diamonds`, and `desert_well`. The test
+  `template_features_match_vanilla` checks these vectors. It needs the vanilla jar, so it runs
+  only with `--ignored`. The test `start_boxes_match_the_dump` (also `--ignored`) compares the
+  boxes of the starts with the structure dump.
+- `compare --generator vanilla`, 133 finished Overworld chunks per seed:
+
+  | Row | `12345` | `-8712331004995642117` | `Endstone` |
+  | --- | --- | --- | --- |
+  | block states | 99.85% | 99.94% | 99.88% |
+  | different blocks | 19,221 | 8,014 | 15,076 |
+  | fewer different blocks than F5 | 57,047 | 21,365 | 35,101 |
+  | heightmap WORLD_SURFACE | 96.50% | 99.40% | 98.56% |
+  | heightmap MOTION_BLOCKING_NO_LEAVES | 99.74% | 99.95% | 99.83% |
+  | start boxes in a radius of 200 chunks | 1,227 of 1,227 | 1,298 of 1,298 | 1,323 of 1,323 |
+  | structure references (known boxes) | 98 of 98 | 59 of 59 | 65 of 65 |
+
+  The start boxes include the villages, the ancient cities, the trial chambers, and the
+  strongholds. All three Overworld spawn positions match, and the Overworld terrain stages
+  still match at 100%. The report has a new table of the different blocks by the structures
+  that reference each chunk.
+- The reference chunks have no fossils and no desert wells, so the rows above did not change
+  with the template features.
+- Most of the remaining differences are not structure blocks: leaf distances, vegetation, ores,
+  sculk, and fluid updates. For seed `12345`, 10,941 different blocks are in chunks that only a
+  mineshaft references, and 2,139 are in chunks with no structure reference.
+- Not done:
+  - The woodland mansions are not ported. They are not in the list above.
+  - The shape updates after a template is placed (fences, stairs, and other blocks that
+    connect to their neighbors) are F8. The block entities and the entities of the templates
+    are also F8.
 
 ### F8. Integration
 

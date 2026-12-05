@@ -20,6 +20,8 @@
 //! - `placement` has the placed features and the placement modifiers (`FeaturePlacer`), and
 //!   `sorter` has the order of the features in each step (`FeatureSorter`).
 //! - `end` has the End features.
+//! - `template` has the features that place structure templates: fossils and the templates of
+//!   the desert well.
 //!
 //! The result of a block where the features of two chunks overlap depends on the order in which
 //! the chunks are decorated, as in vanilla. `FeatureStage` decorates the 8 neighbors of a chunk in
@@ -39,6 +41,7 @@ pub mod provider;
 pub mod sculk;
 pub mod simple;
 pub mod sorter;
+pub mod template;
 pub mod tree;
 pub mod vegetation;
 pub mod vegetation_patch;
@@ -46,6 +49,7 @@ pub mod vegetation_patch;
 use super::carver::GenerationContext;
 use super::random::{Random, WorldgenRandom, XoroshiroRandom};
 use super::reference::HeightmapRules;
+use super::structure::template::StructureTemplates;
 use super::structure::{BoundingBox, StructureStart};
 use super::surface::zoom_biome;
 use endstone::instance::dimension::DimensionType;
@@ -260,9 +264,17 @@ pub struct Region<'a> {
 	context: GenerationContext,
 	uncached_biome: UncachedBiome<'a>,
 	random: Option<Random>,
+	/// The structure templates for the template features, if the generator has them.
+	templates: Option<&'a StructureTemplates>,
 }
 
 impl Region<'_> {
+	/// The structure templates of the generator (`getStructureTemplateManager`), or `None` if it
+	/// has no templates.
+	pub fn templates(&self) -> Option<&StructureTemplates> {
+		self.templates
+	}
+
 	pub fn center(&self) -> ChunkPos {
 		self.center
 	}
@@ -377,6 +389,12 @@ pub trait TerrainSource {
 	/// the order of the structure registry. A generator with no structures gives none.
 	fn structure_starts(&self, _pos: ChunkPos) -> Vec<StructureStart> {
 		Vec::new()
+	}
+
+	/// The structure templates for the template features (fossils and desert wells). A generator
+	/// with no templates gives `None`, and these features place nothing.
+	fn structure_templates(&self) -> Option<&StructureTemplates> {
+		None
 	}
 }
 
@@ -762,6 +780,7 @@ impl FeatureStage {
 			context: self.context,
 			uncached_biome: &uncached,
 			random: None,
+			templates: source.structure_templates(),
 		};
 		let starts = source.structure_starts(pos);
 		self.apply_biome_decoration(&mut region, &starts);
@@ -884,6 +903,12 @@ pub enum Feature {
 	Tree(Box<tree::Tree>),
 	FallenTree(tree::FallenTree),
 	HugeMushroom(tree::HugeMushroom),
+	/// `fossil`.
+	Fossil(Box<template::Fossil>),
+	/// `template`.
+	Template(template::Template),
+	/// `overlay`: each placed feature at the origin, in order.
+	Overlay(Vec<placement::PlacedFeature>),
 	/// A feature type that is not ported yet. It places nothing.
 	Unsupported(&'static str),
 }
@@ -928,6 +953,9 @@ impl Feature {
 			Self::Tree(tree) => tree.place(region, random, origin),
 			Self::FallenTree(tree) => tree.place(region, random, origin),
 			Self::HugeMushroom(mushroom) => mushroom.place(region, random, origin),
+			Self::Fossil(fossil) => fossil.place(region, random, origin),
+			Self::Template(template) => template.place(region, random, origin),
+			Self::Overlay(features) => features.iter().fold(false, |placed, f| placement::place_nested(f, region, random, origin) | placed),
 			Self::Unsupported(_) => false,
 		}
 	}

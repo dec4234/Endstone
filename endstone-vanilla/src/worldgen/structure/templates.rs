@@ -365,7 +365,7 @@ pub fn igloo_pieces(templates: Option<&StructureTemplates>, random: &mut impl Ra
 		let settings = PlaceSettings {
 			rotation,
 			pivot,
-			processors: vec![IGNORE_STRUCTURE_BLOCK.clone()],
+			processors: vec![IGNORE_STRUCTURE_BLOCK],
 			waterlogging: false,
 			..PlaceSettings::default()
 		};
@@ -434,7 +434,7 @@ pub fn shipwreck_piece(templates: Option<&StructureTemplates>, random: &mut impl
 	let settings = PlaceSettings {
 		rotation,
 		pivot: (4, 0, 15),
-		processors: vec![IGNORE_STRUCTURE_AND_AIR.clone()],
+		processors: vec![IGNORE_STRUCTURE_AND_AIR],
 		..PlaceSettings::default()
 	};
 	Ok(TemplatePiece::new(
@@ -552,7 +552,7 @@ fn add_ruin(
 					tag: None,
 					integrity,
 				},
-				IGNORE_STRUCTURE_AND_AIR.clone(),
+				IGNORE_STRUCTURE_AND_AIR,
 				Processor::Capped {
 					delegate: if warm {
 						&WARM_ARCHAEOLOGY
@@ -675,9 +675,9 @@ pub fn ruined_portal_piece(
 	let rules = PORTAL_RULES[lava][usize::from(!properties.cold)];
 	let mut processors = vec![
 		if air_pocket {
-			IGNORE_STRUCTURE_BLOCK.clone()
+			IGNORE_STRUCTURE_BLOCK
 		} else {
-			IGNORE_STRUCTURE_AND_AIR.clone()
+			IGNORE_STRUCTURE_AND_AIR
 		},
 		Processor::Rule(rules),
 		Processor::Age(mossiness),

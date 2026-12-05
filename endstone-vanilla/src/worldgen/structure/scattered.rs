@@ -310,7 +310,7 @@ impl DesertPyramid {
 		}
 		p.place_block(region, blue, 10, 0, 10, c);
 		let mut x = 0;
-		while x <= w - 1 {
+		while x < w {
 			let column = [
 				(2, 1, cut),
 				(2, 2, orange),

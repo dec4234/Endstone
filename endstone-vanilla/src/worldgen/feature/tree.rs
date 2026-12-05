@@ -643,6 +643,7 @@ mod tests {
 			},
 			uncached_biome: &|_, _, _| 0,
 			random: None,
+			templates: None,
 		};
 		region.set_block(8, 63, 8, dirt);
 		let mut random = WorldgenRandom::new(Random::Xoroshiro(XoroshiroRandom::new(12345)));

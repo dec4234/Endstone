@@ -542,6 +542,7 @@ mod tests {
 					},
 					uncached_biome: &|_, _, _| 0,
 					random: None,
+					templates: None,
 				};
 				let result = feature.feature.place(&mut region, &mut random, (8, y, 8));
 				let mut hash = 0xcbf29ce484222325u64;

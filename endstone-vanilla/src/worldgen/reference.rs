@@ -1744,6 +1744,343 @@ pub fn check_structure_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	Ok(check)
 }
 
+/// A resource name with the `minecraft:` namespace.
+fn full_name(name: &str) -> String {
+	if name.contains(':') {
+		name.to_string()
+	} else {
+		format!("minecraft:{name}")
+	}
+}
+
+/// A block state of the data pack (a name, or `Name` and `Properties`) as `name[key=value,...]`
+/// with the properties in order, as `testdata/processors.py` writes it.
+fn pack_state(value: &serde_json::Value) -> String {
+	if let Some(name) = value.as_str() {
+		return full_name(name);
+	}
+	let name = value.get("Name").or_else(|| value.get("id")).and_then(serde_json::Value::as_str).unwrap_or_default();
+	let mut out = full_name(name);
+	if let Some(props) = value.get("Properties").or_else(|| value.get("properties")).and_then(serde_json::Value::as_object)
+		&& !props.is_empty()
+	{
+		let mut pairs: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default())).collect();
+		pairs.sort();
+		out = format!("{out}[{}]", pairs.join(","));
+	}
+	out
+}
+
+/// A float of a processor, rounded so that `f32` and the JSON values compare.
+fn round6(v: f64) -> serde_json::Value {
+	serde_json::json!((v * 1e6).round() / 1e6)
+}
+
+/// The JSON of a Rust structure processor, in the form of `pack_processor`.
+fn rust_processor(p: &super::structure::processor::Processor) -> serde_json::Value {
+	use super::feature::HeightmapType;
+	use super::structure::processor::{PosTest, Processor, RuleTest};
+	use serde_json::json;
+	let rule_test = |t: &RuleTest| match *t {
+		RuleTest::AlwaysTrue => json!(["always_true"]),
+		RuleTest::Block(b) => json!(["block_match", b]),
+		RuleTest::State(s) => json!(["blockstate_match", s]),
+		RuleTest::Tag(t) => json!(["tag_match", t]),
+		RuleTest::RandomBlock(b, p) => json!(["random_block_match", b, round6(p as f64)]),
+		RuleTest::RandomState(s, p) => json!(["random_blockstate_match", s, round6(p as f64)]),
+	};
+	let pos_test = |t: &PosTest| match *t {
+		PosTest::AlwaysTrue => json!(["always_true"]),
+		PosTest::Linear {
+			min_chance,
+			max_chance,
+			min_dist,
+			max_dist,
+		} => json!(["linear_pos", round6(min_chance as f64), round6(max_chance as f64), min_dist, max_dist]),
+		PosTest::AxisAligned {
+			min_chance,
+			max_chance,
+			min_dist,
+			max_dist,
+			axis,
+		} => json!(["axis_aligned_linear_pos", round6(min_chance as f64), round6(max_chance as f64), min_dist, max_dist, axis.to_string()]),
+	};
+	match p {
+		Processor::Ignore(blocks) => json!({ "type": "block_ignore", "blocks": blocks }),
+		Processor::Rot {
+			tag,
+			integrity,
+		} => json!({ "type": "block_rot", "tag": tag, "integrity": round6(*integrity as f64) }),
+		Processor::Rule(rules) => json!({
+			"type": "rule",
+			"rules": rules.iter().map(|r| json!([rule_test(&r.input), rule_test(&r.location), pos_test(&r.position), r.output, r.append_loot])).collect::<Vec<_>>(),
+		}),
+		Processor::Capped {
+			delegate,
+			min,
+			max,
+		} => json!({ "type": "capped", "delegate": rust_processor(delegate), "limit": [min, max] }),
+		Processor::Gravity {
+			heightmap,
+			offset,
+		} => {
+			let name = match heightmap {
+				HeightmapType::WorldSurfaceWg => "WORLD_SURFACE_WG",
+				HeightmapType::WorldSurface => "WORLD_SURFACE",
+				HeightmapType::OceanFloorWg => "OCEAN_FLOOR_WG",
+				HeightmapType::OceanFloor => "OCEAN_FLOOR",
+				HeightmapType::MotionBlocking => "MOTION_BLOCKING",
+				HeightmapType::MotionBlockingNoLeaves => "MOTION_BLOCKING_NO_LEAVES",
+			};
+			json!({ "type": "gravity", "heightmap": name, "offset": offset })
+		}
+		Processor::JigsawReplacement => json!({ "type": "jigsaw_replacement" }),
+		Processor::Protected(tag) => json!({ "type": "protected_blocks", "value": tag }),
+		Processor::Age(mossiness) => json!({ "type": "block_age", "mossiness": round6(*mossiness as f64) }),
+		Processor::Blackstone => json!({ "type": "blackstone_replace" }),
+		Processor::LavaSubmerged => json!({ "type": "lava_submerged_block" }),
+		Processor::Nop => json!({ "type": "nop" }),
+	}
+}
+
+/// The JSON of a processor of the data pack, in the form of `rust_processor`.
+fn pack_processor(p: &serde_json::Value) -> serde_json::Value {
+	use serde_json::{Value, json};
+	let text = |v: &Value| v.as_str().map(full_name).unwrap_or_default();
+	let float = |v: Option<&Value>| round6(v.and_then(Value::as_f64).unwrap_or(0.0));
+	let rule_test = |t: &Value| {
+		let kind = t["predicate_type"].as_str().unwrap_or_default().trim_start_matches("minecraft:");
+		match kind {
+			"block_match" => json!([kind, text(&t["block"])]),
+			"blockstate_match" => json!([kind, pack_state(&t["block_state"])]),
+			"tag_match" => json!([kind, text(&t["tag"])]),
+			"random_block_match" => json!([kind, text(&t["block"]), float(t.get("probability"))]),
+			"random_blockstate_match" => json!([kind, pack_state(&t["block_state"]), float(t.get("probability"))]),
+			_ => json!([kind]),
+		}
+	};
+	let pos_test = |t: Option<&Value>| {
+		let Some(t) = t else { return json!(["always_true"]) };
+		let kind = t["predicate_type"].as_str().unwrap_or_default().trim_start_matches("minecraft:");
+		let dist = |key: &str| t.get(key).and_then(Value::as_i64).unwrap_or(0);
+		match kind {
+			"linear_pos" => json!([kind, float(t.get("min_chance")), float(t.get("max_chance")), dist("min_dist"), dist("max_dist")]),
+			"axis_aligned_linear_pos" => json!([
+				kind,
+				float(t.get("min_chance")),
+				float(t.get("max_chance")),
+				dist("min_dist"),
+				dist("max_dist"),
+				t.get("axis").and_then(Value::as_str).unwrap_or("y")
+			]),
+			_ => json!([kind]),
+		}
+	};
+	let kind = p["processor_type"].as_str().unwrap_or_default().trim_start_matches("minecraft:");
+	match kind {
+		"block_ignore" => json!({
+			"type": kind,
+			"blocks": p["blocks"].as_array().into_iter().flatten().map(|b| pack_state(b).split('[').next().unwrap_or_default().to_string()).collect::<Vec<_>>(),
+		}),
+		"block_rot" => {
+			// Rust has only a tag (or all blocks). A list of blocks stays as it is, so it differs.
+			let tag = match p.get("rottable_blocks") {
+				None => Value::Null,
+				Some(Value::String(t)) if t.starts_with('#') => json!(full_name(&t[1..])),
+				Some(other) => other.clone(),
+			};
+			json!({ "type": kind, "tag": tag, "integrity": float(p.get("integrity")) })
+		}
+		"rule" => json!({
+			"type": kind,
+			"rules": p["rules"]
+				.as_array()
+				.into_iter()
+				.flatten()
+				.map(|r| {
+					let loot = r.get("block_entity_modifier").and_then(|m| m["type"].as_str()) == Some("minecraft:append_loot");
+					json!([rule_test(&r["input_predicate"]), rule_test(&r["location_predicate"]), pos_test(r.get("position_predicate")), pack_state(&r["output_state"]), loot])
+				})
+				.collect::<Vec<_>>(),
+		}),
+		"capped" => {
+			let limit = &p["limit"];
+			let (min, max) = match limit.as_i64() {
+				Some(v) => (v, v),
+				None => match limit["type"].as_str() {
+					Some("minecraft:constant") => (limit["value"].as_i64().unwrap_or(0), limit["value"].as_i64().unwrap_or(0)),
+					_ => (limit["min_inclusive"].as_i64().unwrap_or(0), limit["max_inclusive"].as_i64().unwrap_or(0)),
+				},
+			};
+			json!({ "type": kind, "delegate": pack_processor(&p["delegate"]), "limit": [min, max] })
+		}
+		"gravity" => json!({
+			"type": kind,
+			"heightmap": p.get("heightmap").and_then(Value::as_str).unwrap_or("WORLD_SURFACE_WG"),
+			"offset": p.get("offset").and_then(Value::as_i64).unwrap_or(0),
+		}),
+		"protected_blocks" => json!({ "type": kind, "value": p["value"].as_str().map(|v| full_name(v.trim_start_matches('#'))) }),
+		"block_age" => json!({ "type": kind, "mossiness": float(p.get("mossiness")) }),
+		_ => json!({ "type": kind }),
+	}
+}
+
+/// Compare `structure::pools` (written by `testdata/pools.py`) with `worldgen/processor_list`,
+/// `worldgen/template_pool`, and the pool aliases of `worldgen/structure` in an extracted data
+/// pack: each processor list, each pool with its fallback and its elements (with the processors
+/// of each element in full), and the aliases of each structure.
+pub fn check_pool_data(data_root: &Path) -> anyhow::Result<DataCheck> {
+	use super::structure::jigsaw::{Alias, Element, Projection};
+	use super::structure::pools::{POOL_ALIASES, POOLS, PROCESSOR_LISTS};
+	use serde_json::{Value, json};
+	let mut check = DataCheck {
+		name: "worldgen/processor_list, worldgen/template_pool, and the pool aliases (structure::pools)".into(),
+		..DataCheck::default()
+	};
+	let compare = |check: &mut DataCheck, key: &str, ours: Value, theirs: Value| {
+		if ours == theirs {
+			check.same += 1;
+		} else {
+			check.differences.push(format!("{key}: data pack {theirs}, Rust {ours}"));
+		}
+	};
+
+	let lists = read_json_folder(&worldgen_dir(data_root, "processor_list"))?;
+	let pack_list = |value: &Value| -> Value {
+		let processors = match value {
+			Value::String(name) => lists.get(&full_name(name)).map(|l| &l["processors"]).cloned().unwrap_or(Value::Null),
+			Value::Array(_) => value.clone(),
+			_ => value["processors"].clone(),
+		};
+		json!(processors.as_array().into_iter().flatten().map(pack_processor).collect::<Vec<_>>())
+	};
+	let rust_list = |list: &[super::structure::processor::Processor]| json!(list.iter().map(rust_processor).collect::<Vec<_>>());
+	for (name, list) in PROCESSOR_LISTS {
+		match lists.get(*name) {
+			Some(theirs) => compare(&mut check, name, rust_list(list), pack_list(theirs)),
+			None => check.differences.push(format!("{name}: not in the data pack")),
+		}
+	}
+	for key in lists.keys().filter(|k| !PROCESSOR_LISTS.iter().any(|(n, _)| n == k)) {
+		check.differences.push(format!("{key}: no Rust processor list"));
+	}
+
+	let projection = |p: Projection| match p {
+		Projection::Rigid => "rigid",
+		Projection::TerrainMatching => "terrain_matching",
+	};
+	fn rust_element(e: &Element, projection: &dyn Fn(Projection) -> &'static str, list: &dyn Fn(&[super::structure::processor::Processor]) -> Value) -> Value {
+		match e {
+			Element::Empty => json!({ "type": "empty_pool_element" }),
+			Element::Single {
+				location,
+				processors,
+				projection: p,
+				legacy,
+				waterlogging,
+			} => json!({
+				"type": if *legacy { "legacy_single_pool_element" } else { "single_pool_element" },
+				"location": location,
+				"processors": list(processors),
+				"projection": projection(*p),
+				"liquid": waterlogging.map(|w| if w { "apply_waterlogging" } else { "ignore_waterlogging" }),
+			}),
+			Element::Feature {
+				feature,
+				projection: p,
+			} => json!({ "type": "feature_pool_element", "feature": feature, "projection": projection(*p) }),
+			Element::List {
+				elements,
+				projection: p,
+			} => json!({
+				"type": "list_pool_element",
+				"elements": elements.iter().map(|e| rust_element(e, projection, list)).collect::<Vec<_>>(),
+				"projection": projection(*p),
+			}),
+		}
+	}
+	fn pack_element(e: &Value, projection: Option<&Value>, list: &dyn Fn(&Value) -> Value) -> Value {
+		let kind = e["element_type"].as_str().unwrap_or_default().trim_start_matches("minecraft:");
+		let projection = projection.unwrap_or(&e["projection"]).clone();
+		match kind {
+			"single_pool_element" | "legacy_single_pool_element" => json!({
+				"type": kind,
+				"location": e["location"].as_str().map(full_name),
+				"processors": list(&e["processors"]),
+				"projection": projection,
+				"liquid": e.get("override_liquid_settings"),
+			}),
+			"feature_pool_element" => json!({ "type": kind, "feature": e["feature"].as_str().map(full_name), "projection": projection }),
+			"list_pool_element" => json!({
+				"type": kind,
+				"elements": e["elements"].as_array().into_iter().flatten().map(|x| pack_element(x, Some(&projection), list)).collect::<Vec<_>>(),
+				"projection": projection,
+			}),
+			_ => json!({ "type": kind }),
+		}
+	}
+	let pools = read_json_folder(&worldgen_dir(data_root, "template_pool"))?;
+	for pool in POOLS {
+		let Some(theirs) = pools.get(pool.name) else {
+			check.differences.push(format!("{}: not in the data pack", pool.name));
+			continue;
+		};
+		let ours = json!({
+			"fallback": pool.fallback,
+			"elements": pool.elements.iter().map(|(e, w)| json!([rust_element(e, &projection, &rust_list), w])).collect::<Vec<_>>(),
+		});
+		let pack = json!({
+			"fallback": theirs["fallback"].as_str().map(full_name),
+			"elements": theirs["elements"].as_array().into_iter().flatten().map(|e| json!([pack_element(&e["element"], None, &pack_list), e["weight"]])).collect::<Vec<_>>(),
+		});
+		compare(&mut check, pool.name, ours, pack);
+	}
+	for key in pools.keys().filter(|k| !POOLS.iter().any(|p| p.name == k.as_str())) {
+		check.differences.push(format!("{key}: no Rust pool"));
+	}
+
+	fn rust_alias(a: &Alias) -> Value {
+		match a {
+			Alias::Direct(alias, target) => json!(["direct", alias, target]),
+			Alias::Random(alias, targets) => json!(["random", alias, targets.iter().map(|(t, w)| json!([t, w])).collect::<Vec<_>>()]),
+			Alias::RandomGroup(groups) => json!(["random_group", groups.iter().map(|(g, w)| json!([g.iter().map(rust_alias).collect::<Vec<_>>(), w])).collect::<Vec<_>>()]),
+		}
+	}
+	fn pack_alias(b: &Value) -> Value {
+		let name = |v: &Value| v.as_str().map(full_name);
+		match b["type"].as_str().unwrap_or_default() {
+			"minecraft:direct" => json!(["direct", name(&b["alias"]), name(&b["target"])]),
+			"minecraft:random" => json!([
+				"random",
+				name(&b["alias"]),
+				b["targets"].as_array().into_iter().flatten().map(|t| json!([name(&t["data"]), t["weight"]])).collect::<Vec<_>>()
+			]),
+			"minecraft:random_group" => json!([
+				"random_group",
+				b["groups"]
+					.as_array()
+					.into_iter()
+					.flatten()
+					.map(|g| json!([g["data"].as_array().into_iter().flatten().map(pack_alias).collect::<Vec<_>>(), g["weight"]]))
+					.collect::<Vec<_>>()
+			]),
+			other => json!([other]),
+		}
+	}
+	let structures = read_json_folder(&worldgen_dir(data_root, "structure"))?;
+	for (key, theirs) in structures.iter().filter(|(_, s)| s.get("pool_aliases").and_then(Value::as_array).is_some_and(|a| !a.is_empty())) {
+		let pack = json!(theirs["pool_aliases"].as_array().into_iter().flatten().map(pack_alias).collect::<Vec<_>>());
+		match POOL_ALIASES.iter().find(|(name, _)| name == key) {
+			Some((_, ours)) => compare(&mut check, key, json!(ours.iter().map(rust_alias).collect::<Vec<_>>()), pack),
+			None => check.differences.push(format!("{key}: no Rust pool aliases")),
+		}
+	}
+	for (name, _) in POOL_ALIASES.iter().filter(|(name, _)| !structures.contains_key(*name)) {
+		check.differences.push(format!("{name}: pool aliases of a structure that is not in the data pack"));
+	}
+	Ok(check)
+}
+
 /// The material rules that `material` does not port: the nether and End rules.
 const UNPORTED_MATERIAL_RULES: [&str; 2] = ["minecraft:nether", "minecraft:end"];
 

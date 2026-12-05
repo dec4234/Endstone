@@ -450,9 +450,9 @@ impl Piece {
 	fn wing(&self, region: &mut Region, cb: &BoundingBox, is_flipped: bool, xoff: i32) {
 		let (gray, light, _, _) = materials();
 		if self.chunk_intersects(cb, xoff, 0, xoff + 23, 20) {
-			self.generate_box(region, cb, xoff + 0, 0, 0, xoff + 24, 0, 20, gray, gray, false);
-			self.water_box(region, cb, xoff + 0, 1, 0, xoff + 24, 10, 20);
-			for i in (0)..(4) {
+			self.generate_box(region, cb, xoff, 0, 0, xoff + 24, 0, 20, gray, gray, false);
+			self.water_box(region, cb, xoff, 1, 0, xoff + 24, 10, 20);
+			for i in 0..4 {
 				self.generate_box(region, cb, xoff + i, i + 1, i, xoff + i, i + 1, 20, light, light, false);
 				self.generate_box(region, cb, xoff + i + 7, i + 5, i + 7, xoff + i + 7, i + 5, 20, light, light, false);
 				self.generate_box(region, cb, xoff + 17 - i, i + 5, i + 7, xoff + 17 - i, i + 5, 20, light, light, false);
@@ -479,13 +479,13 @@ impl Piece {
 				} else {
 					19
 				};
-			for z in ((5)..=(20)).rev().step_by(3) {
+			for z in (5..=20).rev().step_by(3) {
 				self.place_block(region, light, left_pos, 5, z, cb);
 			}
-			for z in ((7)..=(19)).rev().step_by(3) {
+			for z in (7..=19).rev().step_by(3) {
 				self.place_block(region, light, right_pos, 5, z, cb);
 			}
-			for i in (0)..(4) {
+			for i in 0..4 {
 				let pos = if is_flipped {
 					xoff + 24 - (17 - i * 3)
 				} else {
@@ -503,7 +503,7 @@ impl Piece {
 		let (gray, light, _, lamp) = materials();
 		if self.chunk_intersects(cb, 22, 5, 35, 17) {
 			self.water_box(region, cb, 25, 0, 0, 32, 8, 20);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, 24, 2, 5 + i * 4, 24, 4, 5 + i * 4, light, light, false);
 				self.generate_box(region, cb, 22, 4, 5 + i * 4, 23, 4, 5 + i * 4, light, light, false);
 				self.place_block(region, light, 25, 5, 5 + i * 4, cb);
@@ -542,17 +542,17 @@ impl Piece {
 			self.place_block(region, light, 31, 2, 21, cb);
 			self.place_block(region, light, 25, 1, 21, cb);
 			self.place_block(region, light, 32, 1, 21, cb);
-			for i in (0)..(7) {
+			for i in 0..7 {
 				self.place_block(region, black, 28 - i, 6 + i, 21, cb);
 				self.place_block(region, black, 29 + i, 6 + i, 21, cb);
 			}
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.place_block(region, black, 28 - i, 9 + i, 21, cb);
 				self.place_block(region, black, 29 + i, 9 + i, 21, cb);
 			}
 			self.place_block(region, black, 28, 12, 21, cb);
 			self.place_block(region, black, 29, 12, 21, cb);
-			for i in (0)..(3) {
+			for i in 0..3 {
 				self.place_block(region, black, 22 - i * 2, 8, 21, cb);
 				self.place_block(region, black, 22 - i * 2, 9, 21, cb);
 				self.place_block(region, black, 35 + i * 2, 8, 21, cb);
@@ -579,7 +579,7 @@ impl Piece {
 		if self.chunk_intersects(cb, 21, 21, 36, 36) {
 			self.generate_box(region, cb, 21, 0, 22, 36, 0, 36, gray, gray, false);
 			self.water_box(region, cb, 21, 1, 22, 36, 23, 36);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, 21 + i, 13 + i, 21 + i, 36 - i, 13 + i, 21 + i, light, light, false);
 				self.generate_box(region, cb, 21 + i, 13 + i, 36 - i, 36 - i, 13 + i, 36 - i, light, light, false);
 				self.generate_box(region, cb, 21 + i, 13 + i, 22 + i, 21 + i, 13 + i, 35 - i, light, light, false);
@@ -615,14 +615,14 @@ impl Piece {
 			self.generate_box(region, cb, 0, 0, 21, 6, 0, 57, gray, gray, false);
 			self.water_box(region, cb, 0, 1, 21, 6, 7, 57);
 			self.generate_box(region, cb, 4, 4, 21, 6, 4, 53, gray, gray, false);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, i, i + 1, 21, i, i + 1, 57 - i, light, light, false);
 			}
-			for z in ((23)..(53)).step_by(3) {
+			for z in (23..53).step_by(3) {
 				self.place_block(region, light, 5, 5, z, cb);
 			}
 			self.place_block(region, light, 5, 5, 52, cb);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, i, i + 1, 21, i, i + 1, 57 - i, light, light, false);
 			}
 			self.generate_box(region, cb, 4, 1, 52, 6, 3, 52, gray, gray, false);
@@ -632,10 +632,10 @@ impl Piece {
 			self.generate_box(region, cb, 51, 0, 21, 57, 0, 57, gray, gray, false);
 			self.water_box(region, cb, 51, 1, 21, 57, 7, 57);
 			self.generate_box(region, cb, 51, 4, 21, 53, 4, 53, gray, gray, false);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, 57 - i, i + 1, 21, 57 - i, i + 1, 57 - i, light, light, false);
 			}
-			for z in ((23)..(53)).step_by(3) {
+			for z in (23..53).step_by(3) {
 				self.place_block(region, light, 52, 5, z, cb);
 			}
 			self.place_block(region, light, 52, 5, 52, cb);
@@ -645,7 +645,7 @@ impl Piece {
 		if self.chunk_intersects(cb, 0, 51, 57, 57) {
 			self.generate_box(region, cb, 7, 0, 51, 50, 0, 57, gray, gray, false);
 			self.water_box(region, cb, 7, 1, 51, 50, 10, 57);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, i + 1, i + 1, 57 - i, 56 - i, i + 1, 57 - i, light, light, false);
 			}
 		}
@@ -657,10 +657,10 @@ impl Piece {
 			self.generate_box(region, cb, 7, 0, 21, 13, 0, 50, gray, gray, false);
 			self.water_box(region, cb, 7, 1, 21, 13, 10, 50);
 			self.generate_box(region, cb, 11, 8, 21, 13, 8, 53, gray, gray, false);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, i + 7, i + 5, 21, i + 7, i + 5, 54, light, light, false);
 			}
-			for z in ((21)..=(45)).step_by(3) {
+			for z in (21..=45).step_by(3) {
 				self.place_block(region, light, 12, 9, z, cb);
 			}
 		}
@@ -668,17 +668,17 @@ impl Piece {
 			self.generate_box(region, cb, 44, 0, 21, 50, 0, 50, gray, gray, false);
 			self.water_box(region, cb, 44, 1, 21, 50, 10, 50);
 			self.generate_box(region, cb, 44, 8, 21, 46, 8, 53, gray, gray, false);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, 50 - i, i + 5, 21, 50 - i, i + 5, 54, light, light, false);
 			}
-			for z in ((21)..=(45)).step_by(3) {
+			for z in (21..=45).step_by(3) {
 				self.place_block(region, light, 45, 9, z, cb);
 			}
 		}
 		if self.chunk_intersects(cb, 8, 44, 49, 54) {
 			self.generate_box(region, cb, 14, 0, 44, 43, 0, 50, gray, gray, false);
 			self.water_box(region, cb, 14, 1, 44, 43, 10, 50);
-			for x in ((12)..=(45)).step_by(3) {
+			for x in (12..=45).step_by(3) {
 				self.place_block(region, light, x, 9, 45, cb);
 				self.place_block(region, light, x, 9, 52, cb);
 				if x == 12 || x == 18 || x == 24 || x == 33 || x == 39 || x == 45 {
@@ -694,7 +694,7 @@ impl Piece {
 					self.place_block(region, light, x, 12, 49, cb);
 				}
 			}
-			for i in (0)..(3) {
+			for i in 0..3 {
 				self.generate_box(region, cb, 8 + i, 5 + i, 54, 49 - i, 5 + i, 54, gray, gray, false);
 			}
 			self.generate_box(region, cb, 11, 8, 54, 46, 8, 54, light, light, false);
@@ -709,10 +709,10 @@ impl Piece {
 			self.water_box(region, cb, 14, 1, 22, 20, 14, 43);
 			self.generate_box(region, cb, 18, 12, 22, 20, 12, 39, gray, gray, false);
 			self.generate_box(region, cb, 18, 12, 21, 20, 12, 21, light, light, false);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, i + 14, i + 9, 21, i + 14, i + 9, 43 - i, light, light, false);
 			}
-			for z in ((23)..=(39)).step_by(3) {
+			for z in (23..=39).step_by(3) {
 				self.place_block(region, light, 19, 13, z, cb);
 			}
 		}
@@ -721,10 +721,10 @@ impl Piece {
 			self.water_box(region, cb, 37, 1, 22, 43, 14, 43);
 			self.generate_box(region, cb, 37, 12, 22, 39, 12, 39, gray, gray, false);
 			self.generate_box(region, cb, 37, 12, 21, 39, 12, 21, light, light, false);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, 43 - i, i + 9, 21, 43 - i, i + 9, 43 - i, light, light, false);
 			}
-			for z in ((23)..=(39)).step_by(3) {
+			for z in (23..=39).step_by(3) {
 				self.place_block(region, light, 38, 13, z, cb);
 			}
 		}
@@ -732,10 +732,10 @@ impl Piece {
 			self.generate_box(region, cb, 21, 0, 37, 36, 0, 43, gray, gray, false);
 			self.water_box(region, cb, 21, 1, 37, 36, 14, 43);
 			self.generate_box(region, cb, 21, 12, 37, 36, 12, 39, gray, gray, false);
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, 15 + i, i + 9, 43 - i, 42 - i, i + 9, 43 - i, light, light, false);
 			}
-			for x in ((21)..=(36)).step_by(3) {
+			for x in (21..=36).step_by(3) {
 				self.place_block(region, light, x, 13, 38, cb);
 			}
 		}
@@ -958,8 +958,8 @@ impl Piece {
 		if self.room().connections[UP].is_none() {
 			self.box_on_fill_only(region, cb, 1, 4, 1, 6, 4, 6, gray);
 		}
-		for x in (1)..=(6) {
-			for z in (1)..=(6) {
+		for x in 1..=6 {
+			for z in 1..=6 {
 				if random.next_int_bounded(3) != 0 {
 					let y0 = 2 + if random.next_int_bounded(4) == 0 {
 						0
@@ -1014,7 +1014,7 @@ impl Piece {
 		self.generate_box(region, cb, 5, 4, 5, 5, 4, 6, light, light, false);
 		self.generate_box(region, cb, 6, 4, 5, 6, 4, 5, light, light, false);
 		let mut definition = self.room();
-		for y in ((1)..=(5)).step_by(4) {
+		for y in (1..=5).step_by(4) {
 			let mut z = 0;
 			if definition.has_opening[SOUTH] {
 				self.generate_box(region, cb, 2, y, z, 2, y + 2, z, light, light, false);
@@ -1192,7 +1192,7 @@ impl Piece {
 		if east_up.connections[UP].is_none() {
 			self.box_on_fill_only(region, cb, 8, 8, 1, 14, 8, 6, gray);
 		}
-		for y in (1)..=(7) {
+		for y in 1..=7 {
 			let mut block = light;
 			if y == 2 || y == 6 {
 				block = gray;
@@ -1279,7 +1279,7 @@ impl Piece {
 		if north_up.connections[UP].is_none() {
 			self.box_on_fill_only(region, cb, 1, 8, 8, 6, 8, 14, gray);
 		}
-		for y in (1)..=(7) {
+		for y in 1..=7 {
 			let mut block = light;
 			if y == 2 || y == 6 {
 				block = gray;
@@ -1289,7 +1289,7 @@ impl Piece {
 			self.generate_box(region, cb, 1, y, 0, 6, y, 0, block, block, false);
 			self.generate_box(region, cb, 1, y, 15, 6, y, 15, block, block, false);
 		}
-		for y in (1)..=(7) {
+		for y in 1..=7 {
 			let mut block = black;
 			if y == 2 || y == 6 {
 				block = lamp;
@@ -1354,12 +1354,12 @@ impl Piece {
 		self.generate_box(region, cb, 15, 7, 0, 15, 7, 15, block, block, false);
 		self.generate_box(region, cb, 1, 7, 0, 15, 7, 0, block, block, false);
 		self.generate_box(region, cb, 1, 7, 15, 14, 7, 15, block, block, false);
-		for y in (1)..=(6) {
+		for y in 1..=6 {
 			block = light;
 			if y == 2 || y == 6 {
 				block = gray;
 			}
-			for x in ((0)..=(15)).step_by(15) {
+			for x in (0..=15).step_by(15) {
 				self.generate_box(region, cb, x, y, 0, x, y, 1, block, block, false);
 				self.generate_box(region, cb, x, y, 6, x, y, 9, block, block, false);
 				self.generate_box(region, cb, x, y, 14, x, y, 15, block, block, false);
@@ -1371,8 +1371,8 @@ impl Piece {
 		}
 		self.generate_box(region, cb, 6, 3, 6, 9, 6, 9, black, black, false);
 		self.generate_box(region, cb, 7, 4, 7, 8, 5, 8, st("minecraft:gold_block"), st("minecraft:gold_block"), false);
-		for y in ((3)..=(6)).step_by(3) {
-			for x in ((6)..=(9)).step_by(3) {
+		for y in (3..=6).step_by(3) {
+			for x in (6..=9).step_by(3) {
 				self.place_block(region, lamp, x, y, 6, cb);
 				self.place_block(region, lamp, x, y, 9, cb);
 			}
@@ -1410,7 +1410,7 @@ impl Piece {
 	fn wing_room<R: RandomSource>(&self, region: &mut Region, cb: &BoundingBox, _random: &mut R) {
 		let (_, light, black, lamp) = materials();
 		if self.main_design == 0 {
-			for i in (0)..(4) {
+			for i in 0..4 {
 				self.generate_box(region, cb, 10 - i, 3 - i, 20 - i, 12 + i, 3 - i, 20, light, light, false);
 			}
 			self.generate_box(region, cb, 7, 0, 6, 15, 0, 16, light, light, false);
@@ -1426,7 +1426,7 @@ impl Piece {
 			self.generate_box(region, cb, 10, 0, 7, 12, 0, 7, black, black, false);
 			self.generate_box(region, cb, 8, 0, 10, 8, 0, 12, black, black, false);
 			self.generate_box(region, cb, 14, 0, 10, 14, 0, 12, black, black, false);
-			for z in ((7)..=(18)).rev().step_by(3) {
+			for z in (7..=18).rev().step_by(3) {
 				self.place_block(region, lamp, 6, 3, z, cb);
 				self.place_block(region, lamp, 16, 3, z, cb);
 			}
@@ -1458,7 +1458,7 @@ impl Piece {
 			self.generate_box(region, cb, 9, 0, 18, 9, 2, 18, light, light, false);
 			self.generate_box(region, cb, 13, 0, 18, 13, 2, 18, light, light, false);
 			let mut x = 9;
-			for _i in (0)..(2) {
+			for _i in 0..2 {
 				self.place_block(region, light, x, 6, 20, cb);
 				self.place_block(region, lamp, x, 5, 20, cb);
 				self.place_block(region, light, x, 4, 20, cb);
@@ -1466,7 +1466,7 @@ impl Piece {
 			}
 			self.generate_box(region, cb, 7, 3, 7, 15, 3, 14, light, light, false);
 			x = 10;
-			for _i in (0)..(2) {
+			for _i in 0..2 {
 				self.generate_box(region, cb, x, 0, 10, x, 6, 10, light, light, false);
 				self.generate_box(region, cb, x, 0, 12, x, 6, 12, light, light, false);
 				self.place_block(region, lamp, x, 0, 10, cb);
@@ -1476,7 +1476,7 @@ impl Piece {
 				x = 12;
 			}
 			x = 8;
-			for _i in (0)..(2) {
+			for _i in 0..2 {
 				self.generate_box(region, cb, x, 0, 7, x, 2, 7, light, light, false);
 				self.generate_box(region, cb, x, 0, 14, x, 2, 14, light, light, false);
 				x = 14;
@@ -1498,7 +1498,7 @@ impl Piece {
 		self.generate_box(region, cb, 13, 0, 0, 13, 0, 13, light, light, false);
 		self.generate_box(region, cb, 1, 0, 0, 12, 0, 0, light, light, false);
 		self.generate_box(region, cb, 1, 0, 13, 12, 0, 13, light, light, false);
-		for i in ((2)..=(11)).step_by(3) {
+		for i in (2..=11).step_by(3) {
 			self.place_block(region, lamp, 0, 0, i, cb);
 			self.place_block(region, lamp, 13, 0, i, cb);
 			self.place_block(region, lamp, i, 0, 0, cb);
@@ -1514,8 +1514,8 @@ impl Piece {
 		self.generate_box(region, cb, 10, 0, 3, 10, 0, 7, black, black, false);
 		self.generate_box(region, cb, 6, 0, 10, 7, 0, 10, black, black, false);
 		let mut x = 3;
-		for _i in (0)..(2) {
-			for z in ((2)..=(8)).step_by(3) {
+		for _i in 0..2 {
+			for z in (2..=8).step_by(3) {
 				self.generate_box(region, cb, x, 0, z, x, 2, z, light, light, false);
 			}
 			x = 10;

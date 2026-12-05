@@ -27,8 +27,9 @@
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- stages
 //! # 5. Compare the data that the Rust code makes (the noises, the density functions, the
 //! #    overworld noise routers, the spawn targets, the material rules, the heightmap and feature
-//! #    block tags, the feature lists of the overworld and End biomes, and the structure sets,
-//! #    structures, and start pools) with the extracted data pack.
+//! #    block tags, the feature lists of the overworld and End biomes, the structure sets,
+//! #    structures, and start pools, and the template pools, processor lists, and pool aliases)
+//! #    with the extracted data pack.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- check-data
 //! # 6. Measure the overworld generator in release mode (no reference data needed): the time of
 //! #    each stage, the spawn search, and the finished chunks with different worker counts and
@@ -51,7 +52,7 @@ use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::reference::{
 	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, STRUCTURE_DUMP_JAVA,
 	STRUCTURES_FILE, SeedReport, SpawnCheck, Stage, StageReference, StructureDumpDimension, check_biome_feature_data, check_density_function_data, check_heightmap_tag_data, check_material_data,
-	check_noise_data, check_noise_settings_data, check_spawn_target_data, check_structure_data, compare_probes, dimension_type, parse_probes, parse_structure_dump, try_line,
+	check_noise_data, check_noise_settings_data, check_pool_data, check_spawn_target_data, check_structure_data, compare_probes, dimension_type, parse_probes, parse_structure_dump, try_line,
 };
 use endstone_vanilla::worldgen::seed::parse_seed;
 use endstone_vanilla::worldgen::structure::template::StructureTemplates;
@@ -945,8 +946,8 @@ fn bench(options: &Options) -> anyhow::Result<()> {
 		let mut report = DimensionReport::new(dimension.name);
 		for chunk in candidates.iter().flatten() {
 			if let Some(reference) = baseline.get(&chunk.pos()) {
-				report.compare_stage(Stage::Biomes, reference, chunk, &rules);
-				report.compare_stage(Stage::Carvers, reference, chunk, &rules);
+				report.compare_stage(Stage::Biomes, reference, chunk, rules);
+				report.compare_stage(Stage::Carvers, reference, chunk, rules);
 			}
 		}
 		println!("  {workers} worker(s), {order} request order: {:.2} ms per finished chunk", ms(elapsed) / requests.len() as f64);
@@ -1009,6 +1010,7 @@ fn check_data(work: &Path) -> anyhow::Result<()> {
 		check_heightmap_tag_data(&data)?,
 		check_biome_feature_data(&data)?,
 		check_structure_data(&data)?,
+		check_pool_data(&data)?,
 	];
 	let mut failed = false;
 	for check in &checks {

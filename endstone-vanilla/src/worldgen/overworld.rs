@@ -500,6 +500,10 @@ impl TerrainSource for OverworldGenerator {
 	fn structure_starts(&self, pos: ChunkPos) -> Vec<StructureStart> {
 		self.structures.starts_for_chunk(self, pos)
 	}
+
+	fn structure_templates(&self) -> Option<&StructureTemplates> {
+		self.structures.templates()
+	}
 }
 
 impl ChunkGenerator for OverworldGenerator {
