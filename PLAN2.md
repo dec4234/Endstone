@@ -143,11 +143,16 @@ End; the nether is not part of it) and the status of each part.
 - F7 is done, except the woodland mansions. The structures place their pieces (in code, from
   templates, and from jigsaw pools), the beardifier changes the terrain around them, and the
   fossils and the desert well use the template features. Finished Overworld block states match
-  at 99.85%, 99.94%, and 99.88% for the three reference seeds. The shape updates after a
-  template is placed are F8.
+  at 99.85%, 99.94%, and 99.88% for the three reference seeds.
+- F8 is done. Generated chunks keep block entities (loot tables, spawners, bees, gateway exits)
+  and entities (end crystals, structure mobs, minecarts), which the game loop spawns once. A
+  finished chunk runs one vanilla postprocessing pass (fluid ticks, bubble columns, and shape
+  updates). Finished Overworld block states match at 99.86%, 99.94%, and 99.89%, and the loot
+  tables and spawners of the reference areas all match. A finished chunk takes 26.9 ms with
+  one worker (seed `Endstone`), approximately 3% more than before F8.
 - `EndGenerator` and `OverworldGenerator` now give finished chunks. A chunk is finished when it
   and its 8 neighbors are decorated, as in vanilla. A finished overworld chunk takes
-  approximately 20 ms (8.3 ms for the terrain alone), so 16.4 is more important now.
+  approximately 27 ms (8.7 ms for the terrain alone), so 16.4 is more important now.
 
 ### 16.4 Generation and pre-generation
 

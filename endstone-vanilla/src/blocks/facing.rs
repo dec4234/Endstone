@@ -3,8 +3,7 @@
 //! clicked face.
 
 use super::attached::{Support, attach_to, supported};
-use super::{facing, get, is_true, looking_directions, same_block, set, set_bool, set_facing, short_name, waterlog};
-use endstone::Instance;
+use super::{BlockReader, facing, get, is_true, looking_directions, same_block, set, set_bool, set_facing, short_name, waterlog};
 use endstone::instance::block::{BlockPos, face_name, horizontal_facing, is_horizontal, nearest_looking, opposite, property, rotate_clockwise};
 use endstone::instance::placement::{BlockPlacementRule, PlacementRules, PlacementState, UpdateState, UseState, can_support_center, is_face_sturdy};
 use sandstone::protocol::game::world::block_state_table::BlockInfo;
@@ -198,7 +197,7 @@ fn bell_toward(state: i32) -> Option<BlockFace> {
 }
 
 /// True if the block in the direction `toward` from `pos` holds a bell.
-fn holds_bell(instance: &Instance, pos: BlockPos, toward: BlockFace) -> bool {
+fn holds_bell(instance: &dyn BlockReader, pos: BlockPos, toward: BlockFace) -> bool {
 	if toward == BlockFace::Top {
 		can_support_center(get(instance, pos.relative(toward)), BlockFace::Bottom)
 	} else {

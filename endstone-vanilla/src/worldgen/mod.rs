@@ -27,6 +27,8 @@
 //! - `end`: the End terrain and biomes (`EndGenerator`).
 //! - `structure`: the structure sets, the structure placements, and the structure starts and
 //!   references (milestone F6 of `FEATURES.md`).
+//! - `block_entity`: the block entity type of each block, and the data of generated block
+//!   entities (loot tables and spawners).
 //! - `feature`: the feature stage (`applyBiomeDecoration`): the region of a chunk and its
 //!   neighbors, the placed features and the placement modifiers, the feature order, and the End
 //!   and overworld features (milestone 16.3).
@@ -40,6 +42,7 @@
 
 pub mod aquifer;
 mod biome_search;
+pub mod block_entity;
 pub mod carver;
 pub mod climate;
 pub mod density;

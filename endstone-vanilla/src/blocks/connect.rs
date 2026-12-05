@@ -1,7 +1,6 @@
 //! Blocks that connect to their neighbors: fences, walls, glass panes, bars and stairs.
 
-use super::{facing, get, is_true, set, set_bool, set_facing, short_name, waterlog};
-use endstone::Instance;
+use super::{BlockReader, facing, get, is_true, set, set_bool, set_facing, short_name, waterlog};
 use endstone::instance::block::{BlockPos, HORIZONTAL_FACES, block_info, face_name, horizontal_facing, opposite, property, rotate_clockwise, rotate_counter_clockwise};
 use endstone::instance::placement::{BlockPlacementRule, PlacementState, UpdateState, face_covers, is_face_sturdy};
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
@@ -42,12 +41,12 @@ fn gate_connects(gate: i32, side: BlockFace) -> bool {
 }
 
 /// The neighbor on `side` and true if its face to this block is sturdy and connects.
-fn neighbor(instance: &Instance, pos: BlockPos, side: BlockFace) -> (i32, bool) {
+fn neighbor(instance: &dyn BlockReader, pos: BlockPos, side: BlockFace) -> (i32, bool) {
 	let state = get(instance, pos.relative(side));
 	(state, !is_exception(state) && is_face_sturdy(state, opposite(side)))
 }
 
-fn fence_state(instance: &Instance, pos: BlockPos, mut state: i32) -> i32 {
+fn fence_state(instance: &dyn BlockReader, pos: BlockPos, mut state: i32) -> i32 {
 	let wooden = short_name(state) != "nether_brick_fence";
 	for side in HORIZONTAL_FACES {
 		let (n, sturdy) = neighbor(instance, pos, side);
@@ -71,7 +70,7 @@ impl BlockPlacementRule for FenceRule {
 	}
 }
 
-fn pane_state(instance: &Instance, pos: BlockPos, mut state: i32) -> i32 {
+fn pane_state(instance: &dyn BlockReader, pos: BlockPos, mut state: i32) -> i32 {
 	for side in HORIZONTAL_FACES {
 		let (n, sturdy) = neighbor(instance, pos, side);
 		state = set_bool(state, face_name(side), sturdy || is_pane(n) || is_wall(n));
@@ -112,7 +111,7 @@ fn is_post_override(state: i32) -> bool {
 	!wall && (name.ends_with("torch") || name.ends_with("_sign") || name.ends_with("_banner") || name.ends_with("_pressure_plate") || name == "tripwire")
 }
 
-fn wall_state(instance: &Instance, pos: BlockPos, mut state: i32) -> i32 {
+fn wall_state(instance: &dyn BlockReader, pos: BlockPos, mut state: i32) -> i32 {
 	let above = get(instance, pos.offset(0, 1, 0));
 	let mut sides = ["none"; 4];
 	for (i, side) in HORIZONTAL_FACES.into_iter().enumerate() {
@@ -168,13 +167,13 @@ fn is_stairs(state: i32) -> bool {
 }
 
 /// True if the stairs at `pos.relative(side)` do not stop a corner (vanilla `canTakeShape`).
-fn can_take_shape(instance: &Instance, pos: BlockPos, state: i32, side: BlockFace) -> bool {
+fn can_take_shape(instance: &dyn BlockReader, pos: BlockPos, state: i32, side: BlockFace) -> bool {
 	let n = get(instance, pos.relative(side));
 	!is_stairs(n) || facing(n) != facing(state) || property(n, "half") != property(state, "half")
 }
 
 /// Vanilla `StairBlock.getStairsShape`.
-fn stairs_shape(instance: &Instance, pos: BlockPos, state: i32) -> &'static str {
+fn stairs_shape(instance: &dyn BlockReader, pos: BlockPos, state: i32) -> &'static str {
 	let Some(face) = facing(state) else { return "straight" };
 	let half = property(state, "half");
 	let behind = get(instance, pos.relative(face));
@@ -229,5 +228,21 @@ impl BlockPlacementRule for StairsRule {
 
 	fn block_update(&self, state: &UpdateState) -> i32 {
 		set(state.block, "shape", stairs_shape(state.instance, state.position, state.block))
+	}
+}
+
+/// The state of a fence, pane, bar, wall or stairs block after its neighbors changed (vanilla
+/// `updateShape` for each side), or `None` for another block.
+pub(crate) fn neighbor_update(reader: &dyn BlockReader, pos: BlockPos, state: i32) -> Option<i32> {
+	if is_fence(state) {
+		Some(fence_state(reader, pos, state))
+	} else if is_pane(state) {
+		Some(pane_state(reader, pos, state))
+	} else if is_wall(state) {
+		Some(wall_state(reader, pos, state))
+	} else if is_stairs(state) {
+		Some(set(state, "shape", stairs_shape(reader, pos, state)))
+	} else {
+		None
 	}
 }

@@ -89,9 +89,30 @@ pub fn register(rules: &mut PlacementRules) -> usize {
 	count
 }
 
+/// Where the rules read the blocks next to a block: an instance, or a region of the world
+/// generation (the shape updates of generated blocks use the same rules).
+pub trait BlockReader {
+	/// The block at `pos`, or air if it is not loaded.
+	fn block_at(&self, pos: BlockPos) -> i32;
+}
+
+impl BlockReader for Instance {
+	fn block_at(&self, pos: BlockPos) -> i32 {
+		self.get_block(pos).unwrap_or(AIR)
+	}
+}
+
+/// The state of a block after a change of its neighbors, for the blocks that connect to their
+/// neighbors (fences, walls, panes, bars, stairs) or hang on another block (torches, signs,
+/// banners, ladders, buttons, levers, lanterns): vanilla `Block.updateFromNeighbourShapes` for
+/// these blocks. `None` for another block. Air means that the block breaks.
+pub fn neighbor_update(reader: &dyn BlockReader, pos: BlockPos, state: i32) -> Option<i32> {
+	connect::neighbor_update(reader, pos, state).or_else(|| attached::neighbor_update(reader, pos, state))
+}
+
 /// The block at `pos`, or air if the chunk is not loaded.
-pub(crate) fn get(instance: &Instance, pos: BlockPos) -> i32 {
-	instance.get_block(pos).unwrap_or(AIR)
+pub(crate) fn get(reader: &dyn BlockReader, pos: BlockPos) -> i32 {
+	reader.block_at(pos)
 }
 
 /// The block name with no namespace, for example `oak_fence`.

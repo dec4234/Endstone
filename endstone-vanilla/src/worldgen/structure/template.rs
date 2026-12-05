@@ -75,6 +75,19 @@ pub struct StructureTemplate {
 	pub jigsaws: Vec<JigsawBlock>,
 	/// The jigsaw blocks of each palette.
 	pub palette_jigsaws: Vec<Vec<JigsawBlock>>,
+	/// The entities (`entityInfoList`).
+	pub entities: Vec<EntityInfo>,
+}
+
+/// An entity of a template (`StructureEntityInfo`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityInfo {
+	/// The exact position in the template.
+	pub pos: (f64, f64, f64),
+	/// The block of the entity in the template.
+	pub block_pos: (i32, i32, i32),
+	/// The entity data, with its `id`.
+	pub nbt: Arc<NbtCompound>,
 }
 
 /// The block names that the data fixers of the vanilla jar rename for its older templates.
@@ -211,8 +224,23 @@ impl StructureTemplate {
 					.collect()
 			})
 			.collect();
+		let mut entities = Vec::new();
+		if let Some(NbtTag::List(list)) = nbt.get("entities") {
+			for entity in &list.list {
+				let NbtTag::Compound(entity) = entity else { continue };
+				let (Some(pos), Some(block_pos), Some(NbtTag::Compound(data))) = (double_triple(entity.get("pos")), int_triple(entity.get("blockPos")), entity.get("nbt")) else {
+					continue;
+				};
+				entities.push(EntityInfo {
+					pos,
+					block_pos,
+					nbt: Arc::new(data.clone()),
+				});
+			}
+		}
 		Ok(Self {
 			size,
+			entities,
 			palettes: blocks.len(),
 			blocks,
 			jigsaws: palette_jigsaws.first().cloned().unwrap_or_default(),
@@ -227,6 +255,17 @@ impl StructureTemplate {
 		let mut deserializer = McDeserializer::new(&raw);
 		let nbt = NbtCompound::from_root(&mut deserializer).map_err(|e| anyhow::anyhow!("invalid template NBT: {e}"))?;
 		Self::from_nbt(&nbt)
+	}
+}
+
+/// A list of three doubles (an exact position).
+pub(crate) fn double_triple(tag: Option<&NbtTag>) -> Option<(f64, f64, f64)> {
+	match tag? {
+		NbtTag::List(list) => match list.list.as_slice() {
+			[NbtTag::Double(x), NbtTag::Double(y), NbtTag::Double(z)] => Some((*x, *y, *z)),
+			_ => None,
+		},
+		_ => None,
 	}
 }
 

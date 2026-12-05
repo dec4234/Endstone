@@ -127,8 +127,7 @@ Status: done.
 - `compare --generator vanilla --dimension the_end`, 43 chunks for each seed: biomes, the four
   heightmaps, terrain shape, and block states are 100% (2,818,048 of 2,818,048 blocks) for the
   three seeds. The reference areas have no end city.
-- Not done: the end crystal entities and the exit of the return gateways (block entities).
-  Endstone chunks do not keep entities and block entities from generation yet (F8).
+- F8 adds the end crystal entities and the exit of the return gateways (block entities).
 
 ### F2. Overworld feature lists and simple features
 
@@ -160,8 +159,8 @@ Status: done.
   (`feature::predicate`). `feature::simple` ports `SnowAndFreezeFeature` with `shouldFreeze`,
   `shouldSnow`, and the survival rule of snow layers. The remaining ports cover all five disks,
   both lava lakes, all three springs, forest boulders, underwater magma, blue ice, and both
-  icebergs. Disks and lakes use constant or rule-based state providers. Fluid ticks and shape
-  updates for disks, lakes, and springs are tracked in F8.
+  icebergs. Disks and lakes use constant or rule-based state providers. F8 adds the postprocessing
+  marks of disks and lakes and the fluid tick of springs.
 - `feature::placement` ports all the modifiers of the overworld placed features:
   `block_predicate_filter`, `surface_water_depth_filter`, `surface_relative_threshold_filter`,
   `environment_scan`, `noise_threshold_count`, and `noise_based_count`, and the height providers
@@ -188,8 +187,8 @@ Status: done.
   ancient city of the deep dark area), the lush cave blocks (moss, clay, cave vines), sculk, the
   geodes (calcite, smooth basalt, amethyst), trees, kelp and seagrass, and grass. The largest
   packed-ice differences for seed `-8712331004995642117` occur in the ice spikes area (F5).
-  Finished chunks also include fluid and shape updates (F8), and overlapping features can differ
-  with decoration order.
+  Finished chunks also include fluid and shape updates (F8, one pass only), and overlapping
+  features can differ with decoration order.
 - Some ore blocks still differ (for the seed 12345, 637 coal ore blocks where vanilla has stone,
   and 630 the other way). They are in two groups of chunks: the deep dark area (an ancient city)
   and the sulfur caves area. `ore_coal_lower` has `discard_chance_on_air_exposure` 0.5, so the
@@ -277,8 +276,8 @@ Status: implemented. Finished-chunk differences remain.
   End chunks per seed still match at 100% on the reference rows for blocks and heightmaps.
 - The finished comparisons still show missing cave features (F5), structure pieces (F7), and
   differences in leaves and vegetation. Leaf distances during decoration can differ from those
-  after vanilla's scheduled leaf ticks. Tree edge shape updates, fallen-log postprocessing, and
-  beehive occupants are tracked in F8. Overlapping trees and their decorators are sensitive to
+  after vanilla's scheduled leaf ticks. F8 adds the fallen-log postprocessing marks and the
+  beehive occupants. Overlapping trees and their decorators are sensitive to
   chunk order. Position sets follow Java's list bucket order and can differ when Java treeifies
   a bucket.
 
@@ -318,9 +317,8 @@ differences remain.
   structure start. The ancient city contributes terrain and sculk of its own. Other differences,
   including some moss and pointed dripstone placements, remain unisolated. Decoration order can
   change the ground available to overlapping features.
-- The fossils and the ancient cities use the structure templates of F7. Monster-room loot
-  and spawner configuration, geode fluid ticks, and sculk vein and speleothem postprocessing
-  depend on F8.
+- The fossils and the ancient cities use the structure templates of F7. F8 adds the monster-room loot and spawner
+  data, the geode fluid ticks, and the multiface (sculk vein, glow lichen) postprocessing marks.
 
 ### F6. Structure placement and starts
 
@@ -375,7 +373,7 @@ Status: done for the starts and the placements. F7 adds the pieces.
   threads).
 - Not done:
   - F7 adds the pieces of the other structures, the pieces in the finished chunks, and the
-    beardifier. The chunks do not save starts or references (F8).
+    beardifier. The chunks do not save starts or references (not done in F8).
   - The nether structures are not ported (`TryResult::Unsupported`). In the Overworld,
     `ruined_portal_nether` is in the ruined portal set and always fails its biome check, as in
     vanilla.
@@ -457,8 +455,9 @@ Status: implemented. Finished-chunk differences remain.
   mineshaft references, and 2,139 are in chunks with no structure reference.
 - Woodland mansions: `structure::mansion` ports `WoodlandMansionPieces` (the grid of the three
   floors, the corridors, the room IDs, the outer walls, the roofs, and the rooms of each floor)
-  and `afterPlace` (the cobblestone below the pieces). The chest markers set the chest and draw
-  the loot seed. The mob markers become air (the evokers, the vindicators, and the allays are F8).
+  and `afterPlace` (the cobblestone below the pieces). The chest markers set the chest with its
+  loot table. The mob markers become air and add the evokers, the vindicators, and the allays
+  (F8).
   The one mansion of the dumps (seed `-8712331004995642117`, chunk -122, -144) matches the stub
   and the box of all pieces (`the_mansion_start_matches_vanilla`). The reference areas have no
   mansion, so the blocks of a mansion are not compared with vanilla yet.
@@ -466,9 +465,8 @@ Status: implemented. Finished-chunk differences remain.
   (`template_features_match_vanilla`) now run in `cargo test`, and the start tests check the
   boxes of an igloo, a shipwreck, a village, and an end city.
 - Not done:
-  - The shape updates after a template is placed (fences, stairs, and other blocks that
-    connect to their neighbors) are F8. The block entities and the entities of the templates
-    are also F8.
+  - F8 adds the shape updates after a template is placed, and the block entities and the
+    entities of the templates.
 
 ### F8. Integration
 
@@ -479,6 +477,70 @@ Status: implemented. Finished-chunk differences remain.
    these blocks.
 5. Speed, with the baseline of 16.2 (83 ms of generation for each tick at 9 chunks for each
    tick).
+
+Status: done, with the limits below.
+
+- Block entities. `Chunk` (engine) now keeps block entities (`BlockEntity`: the type and the
+  saved data) and sends them in the chunk packets and in `BlockEntityData` updates. The Anvil
+  storage loads and saves them. A world generation `Region` sets the default block entity of
+  each block that has one (`worldgen::block_entity`, 191 blocks from the 26.3 registry), and
+  keeps a block entity that a feature already filled when the same block type goes there again,
+  as vanilla does. The sources:
+  - loot tables with their seeds: monster rooms, desert pyramids, jungle temples (with the
+    dispensers), strongholds, buried treasure, igloos, shipwrecks, ocean ruins, end cities, and
+    mansions;
+  - spawners: monster rooms, mineshaft cave spiders, and the stronghold silverfish;
+  - template block entities (the data of the template, `LootTableSeed` for containers), and the
+    `append_loot` rules of the processors (trail ruins, ocean ruins, the desert well);
+  - suspicious sand of the desert pyramids (the seed is the packed position), beehive bees, and
+    the exit of the End return gateways.
+- Entities. A chunk keeps `GeneratedEntity` values (type, position, rotation, data). The game
+  loop spawns them once for each chunk position and fires `GeneratedEntitySpawn`. The sources:
+  the end crystals, the chest minecarts of mineshafts (with the loot table), the elder guardians,
+  the witch and the black cat of the swamp huts, drowned (ocean ruins), shulkers and the elytra
+  item frame (end cities), the mansion mobs, and the entities of the templates (villagers, golems,
+  piglins, cushions, and others). Not done: `finalizeSpawn` (random equipment and variants), the
+  `SPAWN` stage (the first animals), and the save of entities (milestone 25). Vanilla takes the
+  allay count of a mansion from the random of the level; Endstone takes it from the position.
+- Postprocessing (`feature::postprocess`). The terrain, the features, and the structures mark
+  blocks as vanilla does (aquifer and carver fluids, mushrooms, soul sand and magma, lakes,
+  disks, fallen trees, multiface growth, the shape check blocks and the fluids of structure
+  pieces). Scheduled fluid ticks of the generation (springs, geode cracks) are marks too. When a
+  chunk is finished, each mark gets one `postProcessGeneration` step: a fluid tick
+  (`FlowingFluid.tick`, water and lava), the bubble column tick of water sources, or the shape
+  update from the neighbors (fences, walls, panes, bars, stairs, blocks that hang on others,
+  multiface blocks, and plants that lose their ground). The step writes only to the finished
+  chunk. Templates without `knownShape` get their shape updates after the placement. The block
+  rules of `endstone-vanilla::blocks` now read blocks through `BlockReader`, so the game and the
+  generation use the same rules. Not done: the later scheduled ticks (vanilla ran the reference
+  chunks for some time, so its fluids flowed further and its leaves updated), the block updates
+  of new fluid blocks, and the light check of mushrooms.
+- `compare --generator vanilla` now has the rows `block entities: type`, `block entities: loot
+  table`, `block entities: spawner entity`, `entities: count by type`, and `entities: block
+  position` (the entity types of `GENERATED_ENTITY_TYPES`).
+  - Overworld block states: 99.86%, 99.94%, and 99.89% (seed `12345`: 18,524 different blocks,
+    from 19,221). The bubble columns now match. Water where Endstone has air is 612 blocks for
+    `12345` (628 before): vanilla ticked these fluids again and again.
+  - Loot tables: 6 of 6, 9 of 9, and 17 of 17. Spawner entities: 3 of 3, 2 of 2, and 10 of 10.
+  - Block entity types: 33 of 80 for `12345` (the first differences are sculk sensors and
+    catalysts of the deep dark area, the sculk differences of F5), 22 of 23 for
+    `-8712331004995642117` (a beehive of a different tree), and 40 of 40 for `Endstone`.
+  - Entities: all match (the end crystals of the three End areas, 5 for each seed, and the
+    Overworld types of the list). The End stays at 100% on block states.
+  - The Nether uses flat terrain, so its rows do not count.
+- World spawn: `initial_spawn` uses the finished chunks, so the postprocessing is part of it. All
+  three seeds spawn at the vanilla position (seed `12345`: 96, 145, -32).
+- Order check (`bench`, 8 x 8 chunks, seed `12345`): the same request order again gives the same
+  chunks (0 different blocks, block entities, and entities). The reverse order gives 11,177
+  different blocks in 61 of 64 chunks, 4 different block entities, and 0 different entities.
+  Four workers give 10,765 blocks in 59 chunks. For the seed `Endstone`: 12,135 blocks (one
+  worker) and 9,798 blocks (four workers). These are the overlapping features (16.3).
+- Speed (`bench --seed Endstone`, release): 26.9 ms for each finished chunk with one worker
+  (242 ms for 9 chunks), and 11.9 ms with four workers (107 ms for 9 chunks). The commit before
+  F8 takes 26.1 ms and 12.2 ms on the same computer, so F8 costs approximately 3%. The
+  postprocessing takes 0.1 to 0.2 ms for each chunk. This is slower than the 16.2 baseline of
+  83 ms for each tick at 9 chunks, because the features and structures (F2 to F7) take most of
+  the time. The speed work is 16.4.
 
 ## Risks
 

@@ -1,5 +1,6 @@
 //! `OceanMonumentPieces` of vanilla 26.3: the room graph of `MonumentBuilding`, the room fitters,
-//! and the blocks of the building and of each room. The guardians are entities (milestone F8).
+//! and the blocks of the building and of each room, with the 3 elder guardians. The other
+//! guardians come from the mob spawning of the structure, not from the generation.
 
 use super::piece::{PieceBase, PieceOps, st};
 use super::{BoundingBox, Direction};
@@ -386,6 +387,14 @@ impl Piece {
 			Kind::Core => self.core_room(region, cb, random),
 			Kind::Wing => self.wing_room(region, cb, random),
 			Kind::Penthouse => self.penthouse(region, cb, random),
+		}
+	}
+
+	/// `spawnElder`: an elder guardian at the bottom center of a local block in the chunk box.
+	fn spawn_elder(&self, region: &mut Region, cb: &BoundingBox, x: i32, y: i32, z: i32) {
+		let (wx, wy, wz) = self.base().world_pos(x, y, z);
+		if cb.is_inside(wx, wy, wz) {
+			region.add_entity_of("minecraft:elder_guardian", f64::from(wx) + 0.5, f64::from(wy), f64::from(wz) + 0.5, false);
 		}
 	}
 
@@ -1452,7 +1461,7 @@ impl Piece {
 			self.place_block(region, light, 13, 7, 20, cb);
 			self.generate_box(region, cb, 6, 0, 21, 7, 4, 21, light, light, false);
 			self.generate_box(region, cb, 15, 0, 21, 16, 4, 21, light, light, false);
-			// The elder guardian is an entity (milestone F8).
+			self.spawn_elder(region, cb, 11, 2, 16);
 		} else if self.main_design == 1 {
 			self.generate_box(region, cb, 9, 3, 18, 13, 3, 20, light, light, false);
 			self.generate_box(region, cb, 9, 0, 18, 9, 2, 18, light, light, false);
@@ -1483,7 +1492,7 @@ impl Piece {
 			}
 			self.generate_box(region, cb, 8, 3, 8, 8, 3, 13, black, black, false);
 			self.generate_box(region, cb, 14, 3, 8, 14, 3, 13, black, black, false);
-			// The elder guardian is an entity (milestone F8).
+			self.spawn_elder(region, cb, 11, 5, 13);
 		}
 	}
 
@@ -1524,6 +1533,6 @@ impl Piece {
 		self.generate_box(region, cb, 8, 0, 10, 8, 2, 10, light, light, false);
 		self.generate_box(region, cb, 6, -1, 7, 7, -1, 8, black, black, false);
 		self.water_box(region, cb, 6, -1, 3, 7, -1, 4);
-		// The elder guardian is an entity (milestone F8).
+		self.spawn_elder(region, cb, 6, 1, 6);
 	}
 }

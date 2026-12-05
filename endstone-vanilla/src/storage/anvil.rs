@@ -4,10 +4,10 @@
 //! (`sandstone::protocol::game::world::anvil`). This loader changes an Anvil chunk to an
 //! Endstone `Chunk` through the chunk packet form, and back.
 //!
-//! The Endstone block model has blocks and biomes only. A save keeps the other data of a vanilla
-//! chunk that is already in the file: the unknown tags, and the block entities whose block did
-//! not change. A save writes no light and no heightmaps, and sets `isLightOn` to false, so vanilla
-//! calculates them again when it loads the chunk.
+//! The Endstone block model has blocks, biomes and block entities. A save keeps the other data of
+//! a vanilla chunk that is already in the file (the unknown tags, for example the entities of old
+//! formats and the structure starts). A save writes no light and no heightmaps, and sets
+//! `isLightOn` to false, so vanilla calculates them again when it loads the chunk.
 //!
 //! A region file is not written to a temporary file and renamed: that would write the full file
 //! (up to 1024 chunks) for each save. The sandstone writer gives the same safety: it writes the new
@@ -19,7 +19,7 @@ use endstone::ChunkLoader;
 use endstone::ChunkPos;
 use endstone::instance::dimension::DimensionType;
 use log::debug;
-use sandstone::protocol::game::world::anvil::{self, BLOCK_MIN_BITS, Compression, Dimension, RegionFile, region_file_name, vanilla_biomes};
+use sandstone::protocol::game::world::anvil::{self, Compression, Dimension, RegionFile, region_file_name, vanilla_biomes};
 use sandstone::protocol::game::world::chunk::LightData;
 use sandstone::protocol::packets::ChunkDataUpdateLightPacket;
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
@@ -134,40 +134,10 @@ fn no_light(dimension: &DimensionType) -> LightData {
 	}
 }
 
-/// The block state IDs of each section of an Anvil chunk, by section Y. Sections that do not
-/// read are not in the map.
-fn section_states(chunk: &anvil::Chunk) -> HashMap<i32, Vec<i32>> {
-	let mut out = HashMap::new();
-	for section in &chunk.sections {
-		let Some(states) = &section.block_states else { continue };
-		let Ok(indices) = states.indices(4096, BLOCK_MIN_BITS) else { continue };
-		let Ok(ids) = states.palette.iter().map(|s| s.to_id()).collect::<Result<Vec<_>, _>>() else {
-			continue;
-		};
-		out.insert(section.y as i32, indices.iter().map(|i| ids[*i as usize]).collect());
-	}
-	out
-}
-
-/// Keep the data of the old chunk that the new chunk does not have: the unknown tags, and the
-/// block entities whose block did not change.
-fn keep_old_data(old: anvil::Chunk, new: &mut anvil::Chunk, chunk: &Chunk) {
-	let old_states = section_states(&old);
+/// Keep the data of the old chunk that the new chunk does not have: the unknown tags. The block
+/// entities come from the new chunk.
+fn keep_old_data(old: anvil::Chunk, new: &mut anvil::Chunk) {
 	new.other = old.other;
-	new.block_entities = old
-		.block_entities
-		.into_iter()
-		.filter(|entity| {
-			let int = |name: &str| match entity.get(name) {
-				Some(NbtTag::Int(v)) => Some(*v),
-				_ => None,
-			};
-			let (Some(x), Some(y), Some(z)) = (int("x"), int("y"), int("z")) else { return false };
-			let index = (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize;
-			let old_state = old_states.get(&(y >> 4)).map(|s| s[index]);
-			old_state.is_some() && old_state == chunk.block((x & 15) as u8, y, (z & 15) as u8)
-		})
-		.collect();
 }
 
 impl ChunkLoader for AnvilChunkLoader {
@@ -215,7 +185,7 @@ impl ChunkLoader for AnvilChunkLoader {
 		self.with_region(pos, true, |region| {
 			// An old chunk that does not read is replaced.
 			if let Ok(Some(old)) = region.read_chunk(pos.x, pos.z) {
-				keep_old_data(old, &mut new, chunk);
+				keep_old_data(old, &mut new);
 			}
 			Ok(region.write_chunk(&new, compression)?)
 		})?;
@@ -294,7 +264,7 @@ mod tests {
 	}
 
 	#[test]
-	fn save_keeps_old_tags_and_unchanged_block_entities() {
+	fn save_keeps_old_tags_and_the_block_entities() {
 		let dir = temp_dir("keep");
 		std::fs::create_dir_all(&dir).unwrap();
 		let pos = ChunkPos::new(0, 0);
@@ -332,6 +302,7 @@ mod tests {
 
 		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
 		let mut loaded = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
+		assert_eq!(loaded.block_entities().count(), 2, "the load keeps the block entities");
 		loaded.set_block(2, -60, 1, AIR);
 		loader.save(&loaded).unwrap();
 		assert_eq!(loader.structure_starts(pos).unwrap(), Some(vec!["minecraft:village_plains".to_owned()]));

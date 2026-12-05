@@ -690,6 +690,7 @@ impl GameContext {
 		ctx.sync_commands();
 		ctx.sync_blocks();
 		ctx.send_chunks();
+		ctx.spawn_generated_entities();
 		ctx.sync_inventories();
 		ctx.sync_entities();
 		ctx.sync_ui();

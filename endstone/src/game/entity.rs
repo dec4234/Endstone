@@ -110,6 +110,32 @@ impl GameContext {
 		Some(id)
 	}
 
+	/// Spawn the entities of the chunks that the generators made since the last call, and fire
+	/// `GeneratedEntitySpawn` for each one.
+	pub(crate) fn spawn_generated_entities(&mut self) {
+		let mut spawned = Vec::new();
+		let ids: Vec<InstanceId> = self.instances.iter().map(|(id, _)| id).collect();
+		for instance in ids {
+			let Some(pending) = self.instances.get_mut(instance).map(|i| i.take_generated_entities()) else { continue };
+			for (chunk, entities) in pending {
+				for generated in entities {
+					let entity = Entity::new(generated.kind, generated.position).with_rotation(generated.yaw, generated.pitch);
+					if let Some(id) = self.spawn_entity(instance, entity) {
+						spawned.push(crate::event::GeneratedEntitySpawn {
+							entity: id,
+							instance,
+							chunk,
+							data: generated.data,
+						});
+					}
+				}
+			}
+		}
+		for mut event in spawned {
+			self.fire(&mut event);
+		}
+	}
+
 	/// Remove an entity. Its viewers remove it at the end of the tick. Its passengers get off.
 	pub fn remove_entity(&mut self, id: EntityId) -> Option<Entity> {
 		self.unmount_all(id.into());
@@ -867,6 +893,42 @@ mod tests {
 
 	fn zombie(x: f64, z: f64) -> Entity {
 		Entity::new(EntityType::from_name("zombie").unwrap(), Vec3::new(x, -60.0, z))
+	}
+
+	#[test]
+	fn generated_entities_spawn_with_an_event() {
+		use crate::instance::chunk::{Chunk, GeneratedEntity};
+		use crate::instance::generator::ChunkGenerator;
+
+		struct CrystalGenerator;
+		impl ChunkGenerator for CrystalGenerator {
+			fn generate(&self, _pos: ChunkPos, chunk: &mut Chunk) {
+				let mut crystal = GeneratedEntity::new(EntityType::from_name("end_crystal").unwrap(), Vec3::new(3.5, 70.0, 4.5));
+				crystal.yaw = 90.0;
+				chunk.add_generated_entity(crystal);
+			}
+
+			fn surface_y(&self, _x: i32, _z: i32) -> i32 {
+				0
+			}
+		}
+
+		let mut ctx = GameContext::new(crate::config::ServerConfig::default());
+		let instance = ctx.instances.add(crate::Instance::new(crate::instance::dimension::DimensionType::THE_END, CrystalGenerator));
+		let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+		let seen = events.clone();
+		ctx.events.on(move |_: &mut GameContext, e: &mut crate::event::GeneratedEntitySpawn| seen.lock().unwrap().push((e.entity, e.chunk)));
+		ctx.instances.get_mut(instance).unwrap().load_chunk(ChunkPos::new(0, 0));
+		ctx.spawn_generated_entities();
+		ctx.spawn_generated_entities();
+
+		let events = events.lock().unwrap();
+		assert_eq!(events.len(), 1);
+		assert_eq!(events[0].1, ChunkPos::new(0, 0));
+		let spawned = ctx.entities.get(events[0].0).unwrap();
+		assert_eq!(spawned.entity_type(), EntityType::from_name("end_crystal").unwrap());
+		assert_eq!(spawned.position(), Vec3::new(3.5, 70.0, 4.5));
+		assert_eq!(spawned.yaw(), 90.0);
 	}
 
 	#[test]

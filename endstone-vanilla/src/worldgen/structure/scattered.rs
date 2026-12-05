@@ -122,7 +122,7 @@ impl BuriedTreasure {
 					}
 				}
 				self.base.bounding_box = BoundingBox::of_block(x, y, z);
-				create_chest_at(region, chunk_box, random, (x, y, z), None);
+				create_chest_at(region, chunk_box, random, (x, y, z), None, "minecraft:chests/buried_treasure");
 				return;
 			}
 			y -= 1;
@@ -130,7 +130,7 @@ impl BuriedTreasure {
 	}
 }
 
-/// `SwampHutPiece`. The witch and the cat are entities (milestone F8).
+/// `SwampHutPiece`, with its witch and its black cat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwampHut {
 	pub piece: Scattered,
@@ -188,6 +188,20 @@ impl SwampHut {
 		for z in [2, 7] {
 			for x in [1, 5] {
 				p.fill_column_down(region, log, x, -1, z, c);
+			}
+		}
+		// The witch and the cat. Only one chunk box has their position, so the `spawnedWitch`
+		// and `spawnedCat` flags change nothing.
+		let (x, y, z) = p.base.world_pos(2, 2, 5);
+		if c.is_inside(x, y, z) {
+			let (fx, fy, fz) = (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+			region.add_entity_of("minecraft:witch", fx, fy, fz, true);
+			if let Some(kind) = endstone::EntityType::from_name("minecraft:cat") {
+				let mut cat = endstone::instance::chunk::GeneratedEntity::new(kind, endstone::Vec3::new(fx, fy, fz));
+				// `Cat.finalizeSpawn` in a swamp hut.
+				cat.data.add("PersistenceRequired", sandstone::protocol_types::datatypes::nbt::NbtTag::Byte(1));
+				cat.data.add("variant", "minecraft:all_black");
+				region.add_entity(cat);
 			}
 		}
 	}
@@ -402,7 +416,7 @@ impl DesertPyramid {
 			let index = direction.data_2d();
 			if !self.has_placed_chest[index] {
 				let (sx, sz) = direction.step();
-				self.has_placed_chest[index] = self.piece.create_chest(region, c, random, 10 + sx * 2, -11, 10 + sz * 2);
+				self.has_placed_chest[index] = self.piece.create_chest(region, c, random, 10 + sx * 2, -11, 10 + sz * 2, "minecraft:chests/desert_pyramid");
 			}
 		}
 		self.add_cellar(region, c);
@@ -523,16 +537,24 @@ impl DesertPyramid {
 	}
 }
 
+/// `placeSuspiciousSand`: the loot seed is the packed position.
+fn place_suspicious_sand(region: &mut Region, (x, y, z): (i32, i32, i32)) {
+	region.set_block(x, y, z, st("minecraft:suspicious_sand"));
+	if let Some(entity) = region.block_entity_mut(x, y, z) {
+		let seed = crate::worldgen::block_entity::block_pos_as_long(x, y, z);
+		crate::worldgen::block_entity::add_loot(&mut entity.data, "minecraft:archaeology/desert_pyramid", seed);
+	}
+}
+
 /// `DesertPyramidStructure.afterPlace`: suspicious sand at the collapsed roof and at 5 to 7 of
-/// the sand positions of the cellar. The loot of the suspicious sand is milestone F8.
+/// the sand positions of the cellar.
 pub fn desert_pyramid_after_place(region: &mut Region, chunk_box: &BoundingBox, pyramids: &[&DesertPyramid], pieces_box: BoundingBox) {
-	let suspicious = st("minecraft:suspicious_sand");
 	let mut unique: Vec<(i32, i32, i32)> = Vec::new();
 	for pyramid in pyramids {
 		unique.extend(pyramid.suspicious_sand.iter().copied());
 		let (x, y, z) = pyramid.collapsed_roof;
 		if chunk_box.is_inside(x, y, z) {
-			region.set_block(x, y, z, suspicious);
+			place_suspicious_sand(region, (x, y, z));
 		}
 	}
 	// `SortedArraySet` with `Vec3i.compareTo`: Y, then Z, then X.
@@ -550,7 +572,7 @@ pub fn desert_pyramid_after_place(region: &mut Region, chunk_box: &BoundingBox, 
 		if to_place > 0 {
 			to_place -= 1;
 			if chunk_box.is_inside(x, y, z) {
-				region.set_block(x, y, z, suspicious);
+				place_suspicious_sand(region, (x, y, z));
 			}
 		} else if chunk_box.is_inside(x, y, z) {
 			region.set_block(x, y, z, st("minecraft:sand"));
@@ -705,7 +727,7 @@ impl JungleTemple {
 		p.place_block(region, mossy, 3, -3, 1, c);
 		let _ = p;
 		if !self.placed_trap_1 {
-			self.placed_trap_1 = self.piece.create_dispenser(region, c, random, 3, -2, 1, Direction::North);
+			self.placed_trap_1 = self.piece.create_dispenser(region, c, random, 3, -2, 1, Direction::North, "minecraft:chests/jungle_temple_dispenser");
 		}
 		let p = &self.piece;
 		p.place_block(region, with(st("minecraft:vine"), "south", "true"), 3, -2, 2, c);
@@ -720,13 +742,13 @@ impl JungleTemple {
 		p.place_block(region, mossy, 9, -3, 4, c);
 		p.place_block(region, ns, 9, -2, 4, c);
 		if !self.placed_trap_2 {
-			self.placed_trap_2 = self.piece.create_dispenser(region, c, random, 9, -2, 3, Direction::West);
+			self.placed_trap_2 = self.piece.create_dispenser(region, c, random, 9, -2, 3, Direction::West, "minecraft:chests/jungle_temple_dispenser");
 		}
 		let p = &self.piece;
 		p.place_block(region, with(st("minecraft:vine"), "east", "true"), 8, -1, 3, c);
 		p.place_block(region, with(st("minecraft:vine"), "east", "true"), 8, -2, 3, c);
 		if !self.placed_main_chest {
-			self.placed_main_chest = self.piece.create_chest(region, c, random, 8, -3, 3);
+			self.placed_main_chest = self.piece.create_chest(region, c, random, 8, -3, 3, "minecraft:chests/jungle_temple");
 		}
 		let p = &self.piece;
 		for (x, y, z) in [(9, -3, 2), (8, -3, 1), (4, -3, 5), (5, -2, 5), (5, -1, 5), (6, -3, 5), (7, -2, 5), (7, -1, 5), (8, -3, 5)] {
@@ -753,7 +775,7 @@ impl JungleTemple {
 		p.place_block(region, st("minecraft:sticky_piston[facing=west]"), 10, -1, 8, c);
 		p.place_block(region, st("minecraft:repeater[facing=north]"), 10, -2, 10, c);
 		if !self.placed_hidden_chest {
-			self.placed_hidden_chest = self.piece.create_chest(region, c, random, 9, -3, 10);
+			self.placed_hidden_chest = self.piece.create_chest(region, c, random, 9, -3, 10, "minecraft:chests/jungle_temple");
 		}
 	}
 }

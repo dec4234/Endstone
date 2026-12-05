@@ -201,10 +201,15 @@ impl Decorator {
 				if let Some(pos) = placements.into_iter().find(|&pos| ctx.air(pos) && ctx.air(relative(pos, South))) {
 					if let Some(state) = default_state("minecraft:bee_nest") {
 						ctx.set(pos, with_property(state, "facing", "south").unwrap_or(state));
-						// Consume the occupant draws. Saving the nest's block entity is tracked in F8.
+						// `storeBee(Occupant.create(random.nextInt(599)))` for 2 or 3 bees.
 						let count = 2 + ctx.random.next_int_bounded(2);
+						let mut bees = sandstone::protocol_types::datatypes::nbt::NbtList::new();
 						for _ in 0..count {
-							ctx.random.next_int_bounded(599);
+							let ticks = ctx.random.next_int_bounded(599);
+							let _ = bees.add(crate::worldgen::block_entity::bee_occupant(ticks));
+						}
+						if let Some(nest) = ctx.region.block_entity_mut(pos.0, pos.1, pos.2) {
+							nest.data.add("bees", sandstone::protocol_types::datatypes::nbt::NbtTag::List(bees));
 						}
 					}
 				}

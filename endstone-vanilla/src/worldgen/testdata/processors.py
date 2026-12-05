@@ -64,10 +64,11 @@ def processor(p):
         name = f'RULES_{counter[0]}'
         rules = []
         for r in p['rules']:
-            loot = 'block_entity_modifier' in r and r['block_entity_modifier']['type'] == 'minecraft:append_loot'
+            modifier = r.get('block_entity_modifier') or {}
+            loot = f'Some({rs(full(modifier["loot_table"]))})' if modifier.get('type') == 'minecraft:append_loot' else 'None'
             rules.append(
                 f'Rule {{ input: {rule_test(r["input_predicate"])}, location: {rule_test(r["location_predicate"])}, '
-                f'position: {pos_test(r.get("position_predicate"))}, output: {rs(state(r["output_state"]))}, append_loot: {str(loot).lower()} }}'
+                f'position: {pos_test(r.get("position_predicate"))}, output: {rs(state(r["output_state"]))}, append_loot: {loot} }}'
             )
         statics.append(f'static {name}: [Rule; {len(rules)}] = [\n\t' + ',\n\t'.join(rules) + ',\n];')
         return f'Processor::Rule(&{name})'

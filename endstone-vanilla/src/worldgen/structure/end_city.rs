@@ -5,7 +5,7 @@
 use super::processor::{IGNORE_STRUCTURE_AND_AIR, IGNORE_STRUCTURE_BLOCK, PlaceSettings};
 use super::template::StructureTemplates;
 use super::templates::{Kind, TemplatePiece};
-use super::{BoundingBox, Rotation, transform};
+use super::{BoundingBox, Direction, Rotation, transform};
 use crate::worldgen::feature::Region;
 use crate::worldgen::random::RandomSource;
 use endstone::instance::block::block_name;
@@ -51,6 +51,7 @@ impl Context<'_> {
 					palettes: 0,
 					jigsaws: Vec::new(),
 					palette_jigsaws: Vec::new(),
+					entities: Vec::new(),
 				})
 			}
 		};
@@ -254,14 +255,51 @@ pub fn generate(templates: Option<&StructureTemplates>, origin: (i32, i32, i32),
 	}
 }
 
-/// `EndCityPiece.handleDataMarker`: the loot seed of a chest in the chunk box.
-pub fn handle_data_marker(marker: &str, (x, y, z): (i32, i32, i32), region: &mut Region, random: &mut impl RandomSource, chunk_box: &BoundingBox) {
-	if marker.starts_with("Chest")
-		&& chunk_box.is_inside(x, y - 1, z)
-		&& matches!(
-			block_name(region.block(x, y - 1, z)),
-			Some("minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" | "minecraft:shulker_box")
-		) {
-		random.next_long();
+/// `EndCityPiece.handleDataMarker`: the loot table of a chest in the chunk box, the shulkers,
+/// and the item frame with the elytra.
+pub fn handle_data_marker(marker: &str, (x, y, z): (i32, i32, i32), rotation: Rotation, region: &mut Region, random: &mut impl RandomSource, chunk_box: &BoundingBox) {
+	if marker.starts_with("Chest") {
+		if chunk_box.is_inside(x, y - 1, z)
+			&& matches!(
+				block_name(region.block(x, y - 1, z)),
+				Some("minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" | "minecraft:shulker_box")
+			) {
+			region.set_loot_table(x, y - 1, z, random, "minecraft:chests/end_city_treasure");
+		}
+	} else if chunk_box.is_inside(x, y, z) {
+		if marker.starts_with("Sentry") {
+			region.add_entity_of("minecraft:shulker", f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5, false);
+		} else if marker.starts_with("Elytra")
+			&& let Some(frame) = elytra_frame((x, y, z), rotation.rotate(Direction::South))
+		{
+			region.add_entity(frame);
+		}
 	}
+}
+
+/// `new ItemFrame(level, pos, facing)` with an elytra: the frame hangs on the block behind it, at
+/// the center of the block face.
+fn elytra_frame((x, y, z): (i32, i32, i32), facing: Direction) -> Option<endstone::instance::chunk::GeneratedEntity> {
+	use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtIntArray, NbtTag};
+	let (dx, dz) = facing.step();
+	// `HangingEntity.recalculateBoundingBox`: the center moves 0.5 toward the wall, less half of
+	// the depth of the frame (1/16).
+	let offset = 0.5 - 1.0 / 32.0;
+	let position = endstone::Vec3::new(f64::from(x) + 0.5 - f64::from(dx) * offset, f64::from(y) + 0.5, f64::from(z) + 0.5 - f64::from(dz) * offset);
+	let mut entity = endstone::instance::chunk::GeneratedEntity::new(endstone::EntityType::from_name("minecraft:item_frame")?, position);
+	// `Direction.toYRot` and `Direction.get3DDataValue`.
+	let (yaw, data_3d) = match facing {
+		Direction::South => (0.0, 3),
+		Direction::West => (90.0, 4),
+		Direction::North => (180.0, 2),
+		Direction::East => (270.0, 5),
+	};
+	entity.yaw = yaw;
+	let mut item = NbtCompound::new_no_name();
+	item.add("id", "minecraft:elytra");
+	item.add("count", NbtTag::Int(1));
+	entity.data.add("Item", item);
+	entity.data.add("Facing", NbtTag::Byte(data_3d));
+	entity.data.add("block_pos", NbtTag::IntArray(NbtIntArray::new(vec![x, y, z])));
+	Some(entity)
 }

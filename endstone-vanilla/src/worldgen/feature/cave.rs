@@ -182,8 +182,13 @@ impl Geode {
 					let provider = if shell >= filling {
 						&self.filling
 					} else if crack_points.is_some_and(|points| points.into_iter().map(|p| contribution(p, self.crack_point_offset)).sum::<f64>() >= crack) {
-						// Adjacent fluid ticks are handled with the other postprocessing work in F8.
 						set_unless_protected(region, pos, AIR, &self.protected);
+						for face in ALL_FACES {
+							let (x, y, z) = relative(pos, face);
+							if Fluid::of(region.block(x, y, z)) != Fluid::Empty {
+								region.schedule_fluid_tick(x, y, z);
+							}
+						}
 						continue;
 					} else if shell >= inner {
 						let use_alternate = f64::from(random.next_float()) < self.alternate_chance;
@@ -290,13 +295,15 @@ pub(super) fn place_monster_room(region: &mut Region, random: &mut impl RandomSo
 			let facing = chest_facing(region, pos);
 			let chest = with_property(CHEST, "facing", face_name(facing)).unwrap_or(CHEST);
 			if set_unless_protected(region, pos, chest, protected) {
-				random.next_long(); // Loot table seed. The generated block entity is tracked in F8.
+				region.set_loot_table(pos.0, pos.1, pos.2, random, "minecraft:chests/simple_dungeon");
 			}
 			break;
 		}
 	}
 	if set_unless_protected(region, origin, SPAWNER, protected) {
-		random.next_int_bounded(4); // The spawner's entity type.
+		const MOBS: [&str; 4] = ["minecraft:skeleton", "minecraft:zombie", "minecraft:zombie", "minecraft:spider"];
+		let mob = MOBS[random.next_int_bounded(4) as usize];
+		region.set_spawner_entity(origin.0, origin.1, origin.2, mob);
 	}
 	true
 }

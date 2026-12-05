@@ -1,15 +1,94 @@
 //! The block model of a chunk column. An instance keeps its loaded chunks as `Chunk` values,
 //! and makes the chunk packets from them.
+//!
+//! A chunk also has the block entities of its blocks (the data of a chest, a sign or a spawner),
+//! and the entities that a generator made with it (`GeneratedEntity`). The instance spawns these
+//! entities when it puts the generated chunk into memory.
 
-use crate::instance::block::{is_air, is_fluid, is_valid_state};
+use crate::entity::EntityType;
+use crate::instance::block::{self, is_air, is_fluid, is_valid_state};
 use crate::instance::dimension::DimensionType;
-use sandstone::protocol::game::world::block_state_table::{STATE_LIGHT, STATE_LIGHT_OCCLUSION};
+use crate::player::Vec3;
+use sandstone::protocol::game::world::block_state_table::{BLOCK_ENTITY_TYPES, STATE_LIGHT, STATE_LIGHT_OCCLUSION};
 use sandstone::protocol::game::world::block_states::AIR;
-use sandstone::protocol::game::world::chunk::{ChunkByteData, ChunkData, ChunkSection, PaletteFormatType, PalletedContainer};
+use sandstone::protocol::game::world::chunk::{self as packet, ChunkByteData, ChunkData, ChunkSection, PackedXZ, PaletteFormatType, PalletedContainer};
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
+use sandstone::protocol_types::datatypes::nbt::NbtCompound;
 use sandstone::protocol_types::datatypes::var_types::VarInt;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+
+/// The data of a block entity: its type and its NBT data. The data has no `id`, `x`, `y` and `z`
+/// tags (the chunk keeps the position, and `kind` is the type), the same as the chunk packet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockEntity {
+	kind: u16,
+	/// The data, as vanilla saves it (for example `LootTable` and `LootTableSeed` of a chest).
+	pub data: NbtCompound,
+}
+
+impl BlockEntity {
+	/// A block entity of a type of the `minecraft:block_entity_type` registry (`minecraft:chest`
+	/// or `chest`), or `None` for an unknown type.
+	pub fn new(kind: &str, data: NbtCompound) -> Option<Self> {
+		let id = block_entity_type_id(kind)?;
+		Some(Self {
+			kind: id,
+			data,
+		})
+	}
+
+	/// A block entity of a type with no data.
+	pub fn empty(kind: &str) -> Option<Self> {
+		Self::new(kind, NbtCompound::new_no_name())
+	}
+
+	/// The type, for example `minecraft:chest`.
+	pub fn kind(&self) -> &'static str {
+		BLOCK_ENTITY_TYPES[self.kind as usize]
+	}
+
+	/// The protocol ID of the type.
+	pub fn kind_id(&self) -> i32 {
+		self.kind as i32
+	}
+}
+
+/// The protocol ID of a block entity type, with or without the `minecraft:` prefix.
+fn block_entity_type_id(kind: &str) -> Option<u16> {
+	let name = kind.strip_prefix("minecraft:").unwrap_or(kind);
+	BLOCK_ENTITY_TYPES.iter().position(|t| t.strip_prefix("minecraft:") == Some(name)).map(|i| i as u16)
+}
+
+/// An entity that a generator made with a chunk, for example an end crystal or a mob of a
+/// structure. The instance spawns it (as an `Entity` of the type) when it puts the generated
+/// chunk into memory, and fires `GeneratedEntitySpawn`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeneratedEntity {
+	pub kind: EntityType,
+	pub position: Vec3,
+	pub yaw: f32,
+	pub pitch: f32,
+	/// The other data, as vanilla saves the entity (for example `LootTable` of a chest minecart
+	/// or `PersistenceRequired` of a mob). It has no `id`, `Pos` and `Rotation` tags.
+	pub data: NbtCompound,
+}
+
+impl GeneratedEntity {
+	pub fn new(kind: EntityType, position: Vec3) -> Self {
+		Self {
+			kind,
+			position,
+			yaw: 0.0,
+			pitch: 0.0,
+			data: NbtCompound::new_no_name(),
+		}
+	}
+}
+
+/// The key of a block entity in a chunk: world Y, then local Z, then local X, so that the order is
+/// the block order of the chunk.
+type BlockEntityKey = (i32, u8, u8);
 
 /// The position of a chunk column, in chunks (block coordinate `>> 4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -238,24 +317,20 @@ pub struct Chunk {
 	/// The block stamp of the instance when the chunk was loaded or last sent its block changes
 	/// (see `Instance::block_stamp`). The path cache uses it to find changed chunks.
 	pub(crate) stamp: u64,
+	/// The block entities, by position.
+	block_entities: BTreeMap<BlockEntityKey, BlockEntity>,
+	/// The block entities that changed since the last sync pass (only kept while `track` is true).
+	/// A removed block entity is not in the list: the block change removes it on the client.
+	block_entity_changes: Vec<BlockEntityKey>,
+	/// The entities that the generator made with the chunk, until the instance spawns them.
+	generated_entities: Vec<GeneratedEntity>,
 }
 
 impl Chunk {
 	/// A chunk of air with biome 0.
 	pub fn new(pos: ChunkPos, dimension: &DimensionType) -> Self {
 		let count = dimension.section_count();
-		Self {
-			pos,
-			min_y: dimension.min_y,
-			sections: vec![Section::filled(AIR); count],
-			changes: vec![Vec::new(); count],
-			track: false,
-			needs_save: false,
-			unstored: true,
-			save_blocked: false,
-			light_changes: Vec::new(),
-			stamp: 0,
-		}
+		Self::from_sections(pos, dimension.min_y, vec![Section::filled(AIR); count])
 	}
 
 	/// A chunk from the chunk data of a Chunk Data and Update Light packet (for example, from a
@@ -269,6 +344,23 @@ impl Chunk {
 		let mut chunk = Self::new(pos, dimension);
 		for (i, section) in sections.iter().enumerate() {
 			chunk.sections[i] = Section::from_packet(section).map_err(|e| anyhow::anyhow!("section {i}: {e:#}"))?;
+		}
+		for entity in data.block_entities.slice() {
+			let kind = u16::try_from(entity.typ.0).ok().filter(|k| (*k as usize) < BLOCK_ENTITY_TYPES.len());
+			let Some(kind) = kind else { anyhow::bail!("unknown block entity type ID {}", entity.typ.0) };
+			let y = entity.y as i32;
+			if y < chunk.min_y || y >= chunk.max_y() {
+				anyhow::bail!("a block entity at Y {y} is outside the dimension");
+			}
+			let mut data = entity.data.clone();
+			data.root_name = None;
+			chunk.block_entities.insert(
+				(y, entity.packed_xz.z(), entity.packed_xz.x()),
+				BlockEntity {
+					kind,
+					data,
+				},
+			);
 		}
 		Ok(chunk)
 	}
@@ -303,6 +395,9 @@ impl Chunk {
 			save_blocked: false,
 			light_changes: Vec::new(),
 			stamp: 0,
+			block_entities: BTreeMap::new(),
+			block_entity_changes: Vec::new(),
+			generated_entities: Vec::new(),
 		}
 	}
 
@@ -337,6 +432,12 @@ impl Chunk {
 			// Share the arrays of the base again, so that the next reset is fast.
 			section.clone_from(from);
 		}
+		if self.block_entities != base.block_entities {
+			if self.track {
+				self.block_entity_changes.extend(base.block_entities.keys().copied());
+			}
+			self.block_entities.clone_from(&base.block_entities);
+		}
 		self.needs_save = false;
 		changed
 	}
@@ -355,20 +456,88 @@ impl Chunk {
 		Some(self.sections[section].get(index))
 	}
 
-	/// Set a block and return the old state, or `None` if `y` is outside the dimension.
+	/// Set a block and return the old state, or `None` if `y` is outside the dimension. If the
+	/// block changes to another block (not only another state of the same block), its block entity
+	/// is removed, as vanilla does.
 	///
 	/// This does not check that `state` is a valid state ID. `Instance::set_block` does.
 	pub fn set_block(&mut self, x: u8, y: i32, z: u8, state: i32) -> Option<i32> {
 		let (section, index) = self.locate(x, y, z)?;
 		let old = self.sections[section].set(index, state);
-		if old != state && self.track {
-			self.changes[section].push(index as u16);
-			self.needs_save = true;
-			if light_differs(old, state) {
-				self.light_changes.push((section as u32) << 12 | index as u32);
+		if old != state {
+			if !self.block_entities.is_empty() && block::block_index(old) != block::block_index(state) {
+				self.block_entities.remove(&(y, z, x));
+			}
+			if self.track {
+				self.changes[section].push(index as u16);
+				self.needs_save = true;
+				if light_differs(old, state) {
+					self.light_changes.push((section as u32) << 12 | index as u32);
+				}
 			}
 		}
 		Some(old)
+	}
+
+	/// The block entity at a local position.
+	pub fn block_entity(&self, x: u8, y: i32, z: u8) -> Option<&BlockEntity> {
+		self.block_entities.get(&(y, z, x))
+	}
+
+	/// The block entity at a local position, to change its data. The change is not sent to the
+	/// clients and does not mark the chunk for a save: use `set_block_entity` for that.
+	pub fn block_entity_mut(&mut self, x: u8, y: i32, z: u8) -> Option<&mut BlockEntity> {
+		self.block_entities.get_mut(&(y, z, x))
+	}
+
+	/// Set the block entity at a local position, and return the old one. Nothing is set if the
+	/// position is outside the chunk. The chunk does not check that the block has this type of
+	/// block entity.
+	pub fn set_block_entity(&mut self, x: u8, y: i32, z: u8, entity: BlockEntity) -> Option<BlockEntity> {
+		self.locate(x, y, z)?;
+		if self.track {
+			self.block_entity_changes.push((y, z, x));
+			self.needs_save = true;
+		}
+		self.block_entities.insert((y, z, x), entity)
+	}
+
+	/// Remove the block entity at a local position, and return it.
+	pub fn remove_block_entity(&mut self, x: u8, y: i32, z: u8) -> Option<BlockEntity> {
+		let removed = self.block_entities.remove(&(y, z, x));
+		if removed.is_some() && self.track {
+			self.needs_save = true;
+		}
+		removed
+	}
+
+	/// The block entities, with their local positions `(x, y, z)`, in block order (Y, then Z,
+	/// then X).
+	pub fn block_entities(&self) -> impl Iterator<Item = ((u8, i32, u8), &BlockEntity)> {
+		self.block_entities.iter().map(|((y, z, x), e)| ((*x, *y, *z), e))
+	}
+
+	/// The block entities that changed since the last call, with their local positions.
+	pub(crate) fn take_block_entity_changes(&mut self) -> Vec<((u8, i32, u8), BlockEntity)> {
+		let mut keys = std::mem::take(&mut self.block_entity_changes);
+		keys.sort_unstable();
+		keys.dedup();
+		keys.into_iter().filter_map(|k| self.block_entities.get(&k).map(|e| ((k.2, k.0, k.1), e.clone()))).collect()
+	}
+
+	/// Add an entity that the generator made with this chunk.
+	pub fn add_generated_entity(&mut self, entity: GeneratedEntity) {
+		self.generated_entities.push(entity);
+	}
+
+	/// The entities that the generator made with this chunk and the instance did not spawn yet.
+	pub fn generated_entities(&self) -> &[GeneratedEntity] {
+		&self.generated_entities
+	}
+
+	/// Take the entities that the generator made with this chunk.
+	pub fn take_generated_entities(&mut self) -> Vec<GeneratedEntity> {
+		std::mem::take(&mut self.generated_entities)
 	}
 
 	/// Fill one section (index 0 is the bottom section) with one state. This is fast and does not
@@ -406,12 +575,15 @@ impl Chunk {
 		Some(self.sections[section].biomes[cell] as i32)
 	}
 
-	/// Copy the blocks and biomes of another chunk of the same height (a template). Changes
-	/// are not recorded.
+	/// Copy the blocks, biomes, block entities and generated entities of another chunk of the same
+	/// height (a template). Changes are not recorded.
 	pub fn copy_from(&mut self, other: &Chunk) {
 		self.min_y = other.min_y;
 		self.sections.clone_from(&other.sections);
 		self.changes = vec![Vec::new(); self.sections.len()];
+		self.block_entities.clone_from(&other.block_entities);
+		self.block_entity_changes.clear();
+		self.generated_entities.clone_from(&other.generated_entities);
 	}
 
 	/// True if a block changed after the last save (or after the load).
@@ -437,20 +609,13 @@ impl Chunk {
 		self.save_blocked
 	}
 
-	/// A copy for a save: the blocks and biomes only, with no recorded changes.
+	/// A copy for a save: the blocks, biomes and block entities, with no recorded changes and no
+	/// generated entities.
 	pub(crate) fn save_copy(&self) -> Chunk {
-		Chunk {
-			pos: self.pos,
-			min_y: self.min_y,
-			sections: self.sections.clone(),
-			changes: vec![Vec::new(); self.sections.len()],
-			track: false,
-			needs_save: false,
-			unstored: self.unstored,
-			save_blocked: false,
-			light_changes: Vec::new(),
-			stamp: 0,
-		}
+		let mut copy = Chunk::from_sections(self.pos, self.min_y, self.sections.clone());
+		copy.unstored = self.unstored;
+		copy.block_entities.clone_from(&self.block_entities);
+		copy
 	}
 
 	/// Start to record block changes for the sync pass. The instance calls this after the chunk
@@ -477,7 +642,7 @@ impl Chunk {
 	}
 
 	pub(crate) fn has_changes(&self) -> bool {
-		self.changes.iter().any(|c| !c.is_empty())
+		self.changes.iter().any(|c| !c.is_empty()) || !self.block_entity_changes.is_empty()
 	}
 
 	/// The changed blocks since the last call, for each section index: `(local x, local y,
@@ -508,14 +673,27 @@ impl Chunk {
 		(self.min_y >> 4) + section as i32
 	}
 
-	/// The chunk data of the Chunk Data and Update Light packet.
+	/// The chunk data of the Chunk Data and Update Light packet. The block entities have all
+	/// their data.
 	pub fn to_packet_data(&self) -> ChunkData {
+		let block_entities = self
+			.block_entities
+			.iter()
+			.filter_map(|(&(y, z, x), entity)| {
+				Some(packet::BlockEntity {
+					packed_xz: PackedXZ::new(x, z).ok()?,
+					y: i16::try_from(y).ok()?,
+					typ: VarInt(entity.kind as i32),
+					data: entity.data.clone(),
+				})
+			})
+			.collect();
 		ChunkData {
 			heightmaps: PrefixedArray::new(vec![]),
 			data: ChunkByteData {
 				data: self.sections.iter().map(Section::to_packet).collect(),
 			},
-			block_entities: PrefixedArray::new(vec![]),
+			block_entities: PrefixedArray::new(block_entities),
 		}
 	}
 }
@@ -631,6 +809,67 @@ mod tests {
 		assert_eq!(changes, vec![(4, vec![(1, 0, 0, AIR)]), (10, vec![(2, 4, 0, AIR)])]);
 		assert!(copy.sections().iter().zip(base.sections()).all(|(a, b)| a.same_blocks(b)));
 		assert_eq!(copy.reset_to(&base), 0);
+	}
+
+	fn chest_data(table: &str) -> NbtCompound {
+		let mut data = NbtCompound::new_no_name();
+		data.add("LootTable", table);
+		data
+	}
+
+	#[test]
+	fn block_entities_go_with_the_blocks() {
+		let chest = crate::instance::block::default_state("chest").unwrap();
+		let east_chest = crate::instance::block::with_property(chest, "facing", "east").unwrap();
+		let mut c = chunk();
+		c.set_block(1, 70, 2, chest);
+		c.set_block_entity(1, 70, 2, BlockEntity::new("minecraft:chest", chest_data("minecraft:chests/simple_dungeon")).unwrap());
+		c.set_block_entity(3, 70, 2, BlockEntity::empty("chest").unwrap());
+		assert!(BlockEntity::empty("minecraft:no_such_type").is_none());
+		assert!(c.set_block_entity(0, 400, 0, BlockEntity::empty("chest").unwrap()).is_none());
+		assert_eq!(c.block_entities().count(), 2, "the Y outside the dimension is not set");
+
+		let back = Chunk::from_packet_data(c.pos(), &DimensionType::OVERWORLD, &c.to_packet_data()).unwrap();
+		let entity = back.block_entity(1, 70, 2).unwrap();
+		assert_eq!(entity.kind(), "minecraft:chest");
+		assert_eq!(entity.data, chest_data("minecraft:chests/simple_dungeon"));
+		let copy = c.save_copy();
+		assert_eq!(copy.block_entity(1, 70, 2), c.block_entity(1, 70, 2));
+
+		c.set_block(1, 70, 2, east_chest);
+		assert!(c.block_entity(1, 70, 2).is_some(), "another state of the same block keeps it");
+		c.set_block(1, 70, 2, STONE);
+		assert!(c.block_entity(1, 70, 2).is_none(), "another block removes it");
+		assert_eq!(c.remove_block_entity(3, 70, 2).map(|e| e.kind()), Some("minecraft:chest"));
+	}
+
+	#[test]
+	fn block_entity_changes_are_tracked() {
+		let mut c = chunk();
+		c.set_block_entity(0, 0, 0, BlockEntity::empty("chest").unwrap());
+		assert!(!c.has_changes(), "a generator change is not tracked");
+		c.start_tracking();
+		c.set_block_entity(4, 1, 5, BlockEntity::new("chest", chest_data("a")).unwrap());
+		c.set_block_entity(4, 1, 5, BlockEntity::new("chest", chest_data("b")).unwrap());
+		assert!(c.has_changes() && c.needs_save());
+		let changes = c.take_block_entity_changes();
+		assert_eq!(changes.len(), 1);
+		assert_eq!(changes[0].0, (4, 1, 5));
+		assert_eq!(changes[0].1.data, chest_data("b"));
+		assert!(!c.has_changes());
+	}
+
+	#[test]
+	fn generated_entities_are_taken_once() {
+		let mut c = chunk();
+		let crystal = EntityType::from_name("end_crystal").unwrap();
+		c.add_generated_entity(GeneratedEntity::new(crystal, Vec3::new(1.5, 70.0, 2.5)));
+		let mut copy = chunk();
+		copy.copy_from(&c);
+		assert_eq!(copy.generated_entities().len(), 1, "a generator copy keeps them");
+		assert!(c.save_copy().generated_entities().is_empty(), "a save does not");
+		assert_eq!(copy.take_generated_entities()[0].kind, crystal);
+		assert!(copy.generated_entities().is_empty());
 	}
 
 	#[test]

@@ -738,7 +738,7 @@ impl Piece {
 					self.kind = Kind::ChestCorridor {
 						has_placed_chest: true,
 					};
-					self.create_chest(region, c, random, 3, 2, 3);
+					self.create_chest(region, c, random, 3, 2, 3, "minecraft:chests/stronghold_corridor");
 				}
 			}
 			Kind::StraightStairsDown => {
@@ -895,7 +895,7 @@ impl Piece {
 				for y in 1..=3 {
 					self.place_block(region, ladder, 9, y, 3, c);
 				}
-				self.create_chest(region, c, random, 3, 4, 8);
+				self.create_chest(region, c, random, 3, 4, 8, "minecraft:chests/stronghold_crossing");
 			}
 			_ => {}
 		}
@@ -1017,10 +1017,10 @@ impl Piece {
 				self.place_block(region, torch, x, 8, z, c);
 			}
 		}
-		self.create_chest(region, c, random, 3, 3, 5);
+		self.create_chest(region, c, random, 3, 3, 5, "minecraft:chests/stronghold_library");
 		if is_tall {
 			self.place_block(region, CAVE_AIR, 12, 9, 1, c);
-			self.create_chest(region, c, random, 12, 8, 1);
+			self.create_chest(region, c, random, 12, 8, 1, "minecraft:chests/stronghold_library");
 		}
 	}
 
@@ -1106,8 +1106,8 @@ impl Piece {
 		if !has_placed_spawner {
 			let (wx, wy, wz) = self.base.world_pos(5, 3, 6);
 			if c.is_inside(wx, wy, wz) {
-				// `setEntityId(SILVERFISH, random)` draws nothing. The spawner data is milestone F8.
 				region.set_block(wx, wy, wz, st("minecraft:spawner"));
+				region.set_spawner_entity(wx, wy, wz, "minecraft:silverfish");
 				return true;
 			}
 		}

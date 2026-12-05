@@ -473,6 +473,7 @@ impl FallenTree {
 		if let Some(state) = self.log.sample(region, random, pos) {
 			set(region, pos, with_property(state, "axis", axis).unwrap_or(state));
 		}
+		region.mark_above_for_post_processing(pos.0, pos.1, pos.2);
 	}
 }
 

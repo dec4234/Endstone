@@ -400,10 +400,10 @@ impl StructureSource for EndGenerator {
 }
 
 impl TerrainSource for EndGenerator {
-	fn terrain(&self, pos: ChunkPos) -> Chunk {
+	fn terrain(&self, pos: ChunkPos) -> super::feature::TerrainChunk {
 		let mut chunk = Chunk::new(pos, &self.dimension);
 		self.terrain_chunk(pos, &mut chunk);
-		chunk
+		chunk.into()
 	}
 
 	/// `TheEndBiomeSource.getNoiseBiome`: the biome of the chunk of the quart.

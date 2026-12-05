@@ -560,6 +560,26 @@ impl Event for InstanceSaved {
 	}
 }
 
+/// The game loop spawned an entity that a generator made with a chunk (see
+/// `instance::chunk::GeneratedEntity`), for example an end crystal or a mob of a structure. The
+/// entity is a plain `Entity` of its type, with no behavior. A listener can give it a behavior,
+/// change it or remove it.
+#[derive(Debug, Clone)]
+pub struct GeneratedEntitySpawn {
+	pub entity: EntityId,
+	pub instance: InstanceId,
+	/// The chunk that the generator made the entity with.
+	pub chunk: crate::instance::chunk::ChunkPos,
+	/// The other data of the generated entity (see `GeneratedEntity::data`).
+	pub data: sandstone::protocol_types::datatypes::nbt::NbtCompound,
+}
+
+impl Event for GeneratedEntitySpawn {
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+}
+
 /// A player or an entity came into the view of a player: the client got its spawn packets at the
 /// end of the tick.
 #[derive(Debug, Clone, Copy)]

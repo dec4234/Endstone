@@ -26,7 +26,7 @@
 use super::aquifer::{AquiferSamplers, FluidPicker, NoiseBasedAquifer};
 use super::carver::{self, CarvingMask, GenerationContext};
 use super::feature::overworld::overworld_feature_steps;
-use super::feature::{FeatureStage, TerrainSource};
+use super::feature::{FeatureStage, TerrainChunk, TerrainSource};
 use super::noise::DensityVolume;
 use super::overworld_biomes::OverworldBiomeSource;
 use super::reference::{HeightmapRules, Stage};
@@ -87,21 +87,13 @@ pub struct OverworldGenerator {
 	structures: StructureState,
 }
 
-/// A block of the noise fill that vanilla marks for postprocessing
-/// (`ChunkAccess.markPosForPostProcessing`): a fluid that the aquifer gives a fluid update. `x`
-/// and `z` are local to the chunk, and `y` is the world Y.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PostProcessPos {
-	pub x: u8,
-	pub y: i32,
-	pub z: u8,
-}
+pub use super::feature::PostProcessPos;
 
 /// The result of `OverworldGenerator::build_terrain`.
 #[derive(Debug, Clone, Default)]
 pub struct Terrain {
-	/// The fluids that vanilla marks for postprocessing. Endstone does not run these fluid
-	/// updates yet.
+	/// The fluids that vanilla marks for postprocessing. The feature stage runs their fluid
+	/// updates when the chunk is finished.
 	pub post_processing: Vec<PostProcessPos>,
 	/// The carving mask of the carvers stage, or `None` if the stage did not run. Vanilla 26.3
 	/// does not keep the mask in the chunk after the stage.
@@ -273,8 +265,7 @@ impl OverworldGenerator {
 	/// `NoiseBasedChunkGenerator.doFill`: set the block of each position in the chunk from its
 	/// density and the aquifer. Air is not set.
 	///
-	/// The result is the list of the fluids that vanilla marks for postprocessing. Endstone does
-	/// not run these fluid updates yet.
+	/// The result is the list of the fluids that vanilla marks for postprocessing.
 	pub fn fill_noise(&self, pos: ChunkPos, chunk: &mut Chunk) -> Vec<PostProcessPos> {
 		self.build_terrain(pos, chunk, Stage::Noise).post_processing
 	}
@@ -485,13 +476,16 @@ impl StructureSource for OverworldGenerator {
 impl TerrainSource for OverworldGenerator {
 	/// The biomes, the noise fill with the beardifier of the structures, the surface, and the
 	/// carvers.
-	fn terrain(&self, pos: ChunkPos) -> Chunk {
+	fn terrain(&self, pos: ChunkPos) -> TerrainChunk {
 		let mut chunk = Chunk::new(pos, &self.dimension);
 		fill_biomes(&mut chunk, &self.chunk_biomes(pos), self.dimension.min_y);
 		let starts = self.structures.starts_for_chunk(self, pos);
 		let beardifier = Beardifier::for_chunk(&starts, pos.x, pos.z);
-		self.build_terrain_with(pos, &mut chunk, Stage::Carvers, &beardifier);
-		chunk
+		let terrain = self.build_terrain_with(pos, &mut chunk, Stage::Carvers, &beardifier);
+		TerrainChunk {
+			chunk,
+			post_processing: terrain.post_processing,
+		}
 	}
 
 	fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> i32 {
@@ -517,7 +511,7 @@ impl ChunkGenerator for OverworldGenerator {
 	}
 
 	/// The terrain (`TerrainSource::terrain`), then the features of the chunk and of its 8
-	/// neighbors (`FeatureStage`). The postprocessing list is not kept yet.
+	/// neighbors (`FeatureStage`), then the postprocessing of the chunk.
 	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
 		self.features.generate(self, pos, chunk);
 	}

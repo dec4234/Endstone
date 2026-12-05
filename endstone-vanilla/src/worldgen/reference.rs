@@ -388,6 +388,66 @@ pub struct ReferenceChunk {
 	pub structure_references: BTreeMap<String, BTreeSet<ChunkPos>>,
 }
 
+/// The entity types that the Endstone generation makes: the end crystals of the spikes, the
+/// chest minecarts of the mineshafts, and the mobs and other entities of the structures. The
+/// cats and the animals of the villages are not here: the vanilla `SPAWN` stage and the cat
+/// spawner also make them.
+pub const GENERATED_ENTITY_TYPES: [&str; 18] = [
+	"minecraft:end_crystal",
+	"minecraft:chest_minecart",
+	"minecraft:elder_guardian",
+	"minecraft:witch",
+	"minecraft:drowned",
+	"minecraft:shulker",
+	"minecraft:item_frame",
+	"minecraft:evoker",
+	"minecraft:vindicator",
+	"minecraft:allay",
+	"minecraft:villager",
+	"minecraft:zombie_villager",
+	"minecraft:iron_golem",
+	"minecraft:piglin",
+	"minecraft:piglin_brute",
+	"minecraft:hoglin",
+	"minecraft:armor_stand",
+	"minecraft:cushion",
+];
+
+/// An entity of a reference world.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReferenceEntity {
+	pub id: String,
+	pub pos: (f64, f64, f64),
+}
+
+/// The entities of one chunk in the entity files of a reference dimension (`entities/` next to
+/// `region/`). Empty if the file or the chunk is not there.
+pub fn read_reference_entities(entities_dir: &Path, pos: ChunkPos) -> anyhow::Result<Vec<ReferenceEntity>> {
+	let path = entities_dir.join(anvil::region_file_name(pos.x, pos.z));
+	if !path.exists() {
+		return Ok(Vec::new());
+	}
+	let mut region = anvil::RegionFile::open(&path)?;
+	let Some(nbt) = region.read_chunk_nbt(pos.x, pos.z)? else {
+		return Ok(Vec::new());
+	};
+	let Some(NbtTag::List(list)) = nbt.get("Entities") else {
+		return Ok(Vec::new());
+	};
+	let mut entities = Vec::new();
+	for entity in &list.list {
+		let NbtTag::Compound(entity) = entity else { continue };
+		let Some(NbtTag::String(id)) = entity.get("id") else { continue };
+		let Some(NbtTag::List(position)) = entity.get("Pos") else { continue };
+		let [NbtTag::Double(x), NbtTag::Double(y), NbtTag::Double(z)] = position.list.as_slice() else { continue };
+		entities.push(ReferenceEntity {
+			id: id.clone(),
+			pos: (*x, *y, *z),
+		});
+	}
+	Ok(entities)
+}
+
 /// The result of a read of one reference chunk.
 #[derive(Debug)]
 pub enum ReferenceRead {
@@ -730,6 +790,74 @@ impl DimensionReport {
 	}
 
 	/// The row with this name. A new name adds a row at the end.
+	/// Compare the block entities of a finished candidate chunk with the reference chunk:
+	///
+	/// - `block entities: type`: one check for each position where either side has a block
+	///   entity.
+	/// - `block entities: loot table`: one check for each reference block entity with a loot table
+	///   (`LootTable` and `LootTableSeed`).
+	/// - `block entities: spawner entity`: one check for each reference spawner.
+	pub fn compare_block_entities(&mut self, reference: &ReferenceChunk, candidate: &Chunk) {
+		let pos = reference.chunk.pos();
+		let want: BTreeMap<_, _> = reference.chunk.block_entities().collect();
+		let got: BTreeMap<_, _> = candidate.block_entities().collect();
+		let kinds = self.row("block entities: type");
+		for at in want.keys().chain(got.keys()).collect::<BTreeSet<_>>() {
+			let (w, g) = (want.get(at).map(|e| e.kind()), got.get(at).map(|e| e.kind()));
+			self.stages[kinds].check(w == g, || format!("chunk {}, {} block {}, {}, {}: want {w:?}, got {g:?}", pos.x, pos.z, pos.x * 16 + at.0 as i32, at.1, pos.z * 16 + at.2 as i32));
+		}
+		let loot = self.row("block entities: loot table");
+		let spawners = self.row("block entities: spawner entity");
+		for (at, entity) in &want {
+			let other = got.get(at);
+			let describe = |w: String, g: String| format!("block {}, {}, {}: want {w}, got {g}", pos.x * 16 + at.0 as i32, at.1, pos.z * 16 + at.2 as i32);
+			if entity.data.get("LootTable").is_some() {
+				let key = |e: &endstone::instance::chunk::BlockEntity| format!("{:?} {:?}", e.data.get("LootTable"), e.data.get("LootTableSeed"));
+				let (w, g) = (key(entity), other.map(|e| key(e)).unwrap_or_default());
+				self.stages[loot].check(w == g, || describe(w.clone(), g.clone()));
+			}
+			if entity.kind() == "minecraft:mob_spawner" {
+				let key = |e: &endstone::instance::chunk::BlockEntity| format!("{:?}", e.data.get("SpawnData"));
+				let (w, g) = (key(entity), other.map(|e| key(e)).unwrap_or_default());
+				self.stages[spawners].check(w == g, || describe(w.clone(), g.clone()));
+			}
+		}
+	}
+
+	/// Compare the generated entities of a candidate chunk with the entities of the reference
+	/// world in the same chunk. Only the types in `GENERATED_ENTITY_TYPES` count: the reference
+	/// also has the animals of the vanilla `SPAWN` stage and mobs from the mob spawning. The
+	/// server ticked the reference chunks, so the mobs can be in other blocks than at the
+	/// generation.
+	///
+	/// - `entities: count by type`: one check for each type in the chunk.
+	/// - `entities: block position`: one check for each reference entity: a candidate entity of
+	///   the same type is in the same block.
+	pub fn compare_entities(&mut self, pos: ChunkPos, reference: &[ReferenceEntity], candidate: &[endstone::instance::chunk::GeneratedEntity]) {
+		let reference: Vec<&ReferenceEntity> = reference.iter().filter(|e| GENERATED_ENTITY_TYPES.contains(&e.id.as_str())).collect();
+		let candidate: Vec<(String, (i32, i32, i32))> = candidate
+			.iter()
+			.map(|e| (e.kind.name().to_string(), (e.position.x.floor() as i32, e.position.y.floor() as i32, e.position.z.floor() as i32)))
+			.collect();
+		let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+		for e in &reference {
+			counts.entry(e.id.as_str()).or_default().0 += 1;
+		}
+		for (id, _) in &candidate {
+			counts.entry(id.as_str()).or_default().1 += 1;
+		}
+		let row = self.row("entities: count by type");
+		for (id, (w, g)) in counts {
+			self.stages[row].check(w == g, || format!("chunk {}, {}: {id}: want {w}, got {g}", pos.x, pos.z));
+		}
+		let row = self.row("entities: block position");
+		for e in reference {
+			let block = (e.pos.0.floor() as i32, e.pos.1.floor() as i32, e.pos.2.floor() as i32);
+			let found = candidate.iter().any(|(id, at)| *id == e.id && *at == block);
+			self.stages[row].check(found, || format!("{} at {:.2}, {:.2}, {:.2}: no candidate in the block", e.id, e.pos.0, e.pos.1, e.pos.2));
+		}
+	}
+
 	fn row(&mut self, name: &str) -> usize {
 		match self.stages.iter().position(|s| s.name == name) {
 			Some(i) => i,
@@ -1910,7 +2038,8 @@ fn pack_processor(p: &serde_json::Value) -> serde_json::Value {
 				.into_iter()
 				.flatten()
 				.map(|r| {
-					let loot = r.get("block_entity_modifier").and_then(|m| m["type"].as_str()) == Some("minecraft:append_loot");
+					let modifier = r.get("block_entity_modifier");
+					let loot = (modifier.and_then(|m| m["type"].as_str()) == Some("minecraft:append_loot")).then(|| modifier.and_then(|m| m["loot_table"].as_str()).map(full_name)).flatten();
 					json!([rule_test(&r["input_predicate"]), rule_test(&r["location_predicate"]), pos_test(r.get("position_predicate")), pack_state(&r["output_state"]), loot])
 				})
 				.collect::<Vec<_>>(),

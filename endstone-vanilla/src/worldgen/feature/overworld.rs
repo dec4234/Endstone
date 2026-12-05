@@ -46,10 +46,10 @@ mod template_processors {
 	use crate::worldgen::structure::processor::{PosTest, Processor, Rule, RuleTest};
 
 	static RULES_1: [Rule; 1] = [
-		Rule { input: RuleTest::Block("minecraft:suspicious_sand"), location: RuleTest::AlwaysTrue, position: PosTest::AlwaysTrue, output: "minecraft:suspicious_sand", append_loot: true },
+		Rule { input: RuleTest::Block("minecraft:suspicious_sand"), location: RuleTest::AlwaysTrue, position: PosTest::AlwaysTrue, output: "minecraft:suspicious_sand", append_loot: Some("minecraft:archaeology/desert_well") },
 	];
 	static RULES_2: [Rule; 1] = [
-		Rule { input: RuleTest::Block("minecraft:suspicious_sand"), location: RuleTest::AlwaysTrue, position: PosTest::AlwaysTrue, output: "minecraft:suspicious_sand", append_loot: true },
+		Rule { input: RuleTest::Block("minecraft:suspicious_sand"), location: RuleTest::AlwaysTrue, position: PosTest::AlwaysTrue, output: "minecraft:suspicious_sand", append_loot: Some("minecraft:archaeology/desert_well") },
 	];
 	pub(super) static FEATURE_1: [Processor; 1] = [Processor::Rule(&RULES_1)];
 	pub(super) static FEATURE_2: [Processor; 1] = [Processor::Rule(&RULES_2)];

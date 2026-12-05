@@ -1,9 +1,8 @@
 //! The End features of vanilla 26.3: `end_spike`, `end_gateway_return`, `chorus_plant`,
 //! `end_island_decorated`, and `end_platform`, and the features of the five End biomes.
 //!
-//! Endstone does not keep block entities and entities in generated chunks yet, so the end
-//! crystals on the spikes and the exit of the return gateways are not set. The random calls of the
-//! crystals are made, so the blocks are the vanilla blocks.
+//! The end crystals of the spikes are generated entities, and the return gateways have their
+//! exit in their block entity.
 
 use super::placement::{HeightProvider, IntProvider, Placement, PlacedFeature};
 use super::sorter::{BiomeFeatureList, FeatureSteps};
@@ -186,16 +185,22 @@ fn place_spike(region: &mut Region, random: &mut WorldgenRandom, spike: &EndSpik
 			}
 		}
 	}
-	// The end crystal: Endstone does not add it, but vanilla takes its yaw from the random. The
-	// crystal is at the block above the spike, with bedrock below it and fire in it.
-	random.next_float();
+	// The end crystal is at the block above the spike, with bedrock below it and fire in it. The
+	// crystals of the generation have no beam target and are not invulnerable.
+	let yaw = random.next_float() * 360.0;
 	let (x, y, z) = (spike.center_x, spike.height + 1, spike.center_z);
+	if let Some(kind) = endstone::EntityType::from_name("minecraft:end_crystal") {
+		let mut crystal = endstone::instance::chunk::GeneratedEntity::new(kind, endstone::Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
+		crystal.yaw = yaw;
+		region.add_entity(crystal);
+	}
 	region.set_block(x, y - 1, z, BEDROCK);
 	region.set_block(x, y, z, state("minecraft:fire"));
 }
 
-/// `EndGatewayFeature.place`: the gateway block with bedrock above, below, and around it.
-pub fn place_end_gateway(region: &mut Region, origin: (i32, i32, i32)) -> bool {
+/// `EndGatewayFeature.place`: the gateway block with bedrock above, below, and around it, and
+/// the exit of the configuration in the block entity.
+pub fn place_end_gateway(region: &mut Region, origin: (i32, i32, i32), exit: Option<(i32, i32, i32)>, exact: bool) -> bool {
 	let (ox, oy, oz) = origin;
 	let gateway = state("minecraft:end_gateway");
 	for z in oz - 1..=oz + 1 {
@@ -216,6 +221,17 @@ pub fn place_end_gateway(region: &mut Region, origin: (i32, i32, i32)) -> bool {
 				};
 				region.set_block(x, y, z, block);
 			}
+		}
+	}
+	// `TheEndGatewayBlockEntity.setExitPosition` and its saved data.
+	if let Some((x, y, z)) = exit
+		&& let Some(entity) = region.block_entity_mut(ox, oy, oz)
+	{
+		use sandstone::protocol_types::datatypes::nbt::{NbtIntArray, NbtTag};
+		entity.data.add("Age", NbtTag::Long(0));
+		entity.data.add("exit_portal", NbtTag::IntArray(NbtIntArray::new(vec![x, y, z])));
+		if exact {
+			entity.data.add("ExactTeleport", NbtTag::Byte(1));
 		}
 	}
 	true

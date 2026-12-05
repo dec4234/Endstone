@@ -228,6 +228,7 @@ impl Templates<'_> {
 						palettes: 0,
 						jigsaws: Vec::new(),
 						palette_jigsaws: Vec::new(),
+						entities: Vec::new(),
 					})
 				})
 				.clone()

@@ -61,7 +61,7 @@ impl MultifaceGrowth {
 			}
 			let Some(state) = self.state_for_face(region, pos, face) else { return false };
 			set(region, pos, state);
-			// The postprocessing mark is tracked in F8.
+			region.mark_post_processing(pos.0, pos.1, pos.2);
 			if random.next_float() < self.spread_chance {
 				self.spread(region, random, pos, state, face);
 			}
@@ -97,6 +97,7 @@ impl MultifaceGrowth {
 					None
 				};
 				if let Some(state) = state {
+					region.mark_post_processing(pos.0, pos.1, pos.2);
 					set(region, pos, state);
 					return;
 				}

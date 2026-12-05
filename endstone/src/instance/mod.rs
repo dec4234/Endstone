@@ -26,7 +26,7 @@ pub mod weather;
 use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::SpatialGrid;
 use crate::instance::block::{BlockPos, is_valid_state};
-use crate::instance::chunk::{Chunk, ChunkPos};
+use crate::instance::chunk::{Chunk, ChunkPos, GeneratedEntity};
 use crate::instance::dimension::{DimensionKey, DimensionType};
 use crate::instance::generator::{ChunkGenerator, VoidGenerator};
 use crate::instance::light::{Engine, LightStore, Lighting};
@@ -35,9 +35,10 @@ use crate::instance::stream::ChunkFrames;
 use crate::instance::template::InstanceTemplate;
 use crate::player::Vec3;
 use log::error;
-use sandstone::protocol::packets::{BlockUpdatePacket, Packet, SectionBlocksUpdatePacket, UpdateLightPacket};
+use sandstone::protocol::packets::{BlockEntityDataPacket, BlockUpdatePacket, Packet, SectionBlocksUpdatePacket, UpdateLightPacket};
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::game_types::{ChunkSectionPosition, SectionBlockEntry};
+use sandstone::protocol_types::datatypes::nbt::NbtTag;
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::{HashMap, HashSet};
@@ -170,6 +171,11 @@ pub struct Instance {
 	/// The encoded chunk packets, and the chunk reads and encodes that are in progress.
 	pub(crate) frames: ChunkFrames,
 	attachments: Attachments,
+	/// The entities of the generated chunks that the game loop did not spawn yet.
+	pending_generated: Vec<(ChunkPos, Vec<GeneratedEntity>)>,
+	/// The chunks whose generated entities this instance spawned. A chunk that the instance
+	/// generates again (it was not saved) does not spawn its entities a second time.
+	generated_spawned: HashSet<ChunkPos>,
 }
 
 impl_attachments!(Instance);
@@ -205,6 +211,8 @@ impl Instance {
 			path_budget: crate::entity::path::DEFAULT_PATH_BUDGET,
 			frames: ChunkFrames::default(),
 			attachments: Attachments::new(),
+			pending_generated: Vec::new(),
+			generated_spawned: HashSet::new(),
 		}
 	}
 
@@ -557,10 +565,20 @@ impl Instance {
 			self.chunk_performance.loaded += 1;
 		}
 		let mut chunk = prepared.chunk;
+		let generated = chunk.take_generated_entities();
+		if !generated.is_empty() && self.generated_spawned.insert(chunk.pos()) {
+			self.pending_generated.push((chunk.pos(), generated));
+		}
 		chunk.start_tracking();
 		self.block_stamp += 1;
 		chunk.stamp = self.block_stamp;
 		self.chunks.insert(chunk.pos(), chunk);
+	}
+
+	/// Take the entities of the generated chunks that were not spawned yet. The game loop spawns
+	/// them.
+	pub(crate) fn take_generated_entities(&mut self) -> Vec<(ChunkPos, Vec<GeneratedEntity>)> {
+		std::mem::take(&mut self.pending_generated)
 	}
 
 	/// Remove a chunk from memory, and return it. It is not saved (the changes are lost). The
@@ -628,6 +646,7 @@ impl Instance {
 			chunk.stamp = self.block_stamp;
 			let base_y = chunk.min_y();
 			let mut packets = Vec::new();
+			let block_entities = chunk.take_block_entity_changes();
 			for (section, blocks) in chunk.take_changes() {
 				if let [(x, y, z, state)] = blocks[..] {
 					let block = BlockPos::new(pos.x * 16 + x as i32, base_y + section as i32 * 16 + y as i32, pos.z * 16 + z as i32);
@@ -639,6 +658,11 @@ impl Instance {
 						PrefixedArray::new(entries),
 					)));
 				}
+			}
+			// After the block changes: a new block removes the block entity on the client.
+			for ((x, y, z), entity) in block_entities {
+				let block = BlockPos::new(pos.x * 16 + x as i32, y, pos.z * 16 + z as i32);
+				packets.push(Packet::BlockEntityData(BlockEntityDataPacket::new(block.to_position(), VarInt(entity.kind_id()), NbtTag::Compound(entity.data))));
 			}
 			out.push((*pos, packets));
 		}
@@ -867,6 +891,47 @@ mod tests {
 		instance.set_block(BlockPos::new(1, -60, 0), STONE);
 		let changes = instance.take_block_changes();
 		assert!(matches!(&changes[0].1[..], [Packet::SectionBlocksUpdate(p)] if p.blocks.slice().len() == 2 && p.chunk_section_position.section_y() == -4));
+	}
+
+	#[test]
+	fn block_entity_changes_send_their_data() {
+		let mut instance = flat(DimensionType::OVERWORLD);
+		let chest = crate::instance::block::default_state("chest").unwrap();
+		instance.set_block(BlockPos::new(17, -60, 2), chest);
+		let chunk = instance.load_chunk(ChunkPos::new(1, 0));
+		chunk.set_block_entity(1, -60, 2, crate::instance::chunk::BlockEntity::empty("chest").unwrap());
+		let changes = instance.take_block_changes();
+		assert!(matches!(&changes[0].1[..], [Packet::BlockUpdate(_), Packet::BlockEntityData(p)] if p.location.x() == 17 && p.location.y() == -60));
+	}
+
+	/// A generator that makes one entity with each chunk.
+	struct EntityGenerator;
+
+	impl ChunkGenerator for EntityGenerator {
+		fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
+			let kind = crate::entity::EntityType::from_name("end_crystal").unwrap();
+			chunk.add_generated_entity(GeneratedEntity::new(kind, Vec3::new(pos.x as f64 * 16.0, 70.0, pos.z as f64 * 16.0)));
+		}
+
+		fn surface_y(&self, _x: i32, _z: i32) -> i32 {
+			0
+		}
+	}
+
+	#[test]
+	fn generated_entities_spawn_once_for_each_chunk() {
+		let mut instance = Instance::new(DimensionType::OVERWORLD, EntityGenerator);
+		instance.load_chunk(ChunkPos::new(2, 3));
+		let pending = instance.take_generated_entities();
+		assert_eq!(pending.len(), 1);
+		assert_eq!(pending[0].0, ChunkPos::new(2, 3));
+		assert_eq!(pending[0].1[0].position, Vec3::new(32.0, 70.0, 48.0));
+		assert!(instance.chunk(ChunkPos::new(2, 3)).unwrap().generated_entities().is_empty());
+
+		// The chunk did not save, so it generates again, but its entities do not spawn again.
+		instance.unload_chunk(ChunkPos::new(2, 3));
+		instance.load_chunk(ChunkPos::new(2, 3));
+		assert!(instance.take_generated_entities().is_empty());
 	}
 
 	#[test]

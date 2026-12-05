@@ -115,8 +115,8 @@ impl TemplatePiece {
 		}
 	}
 
-	/// `handleDataMarker`. The loot tables and the entities are milestone F8, but the random
-	/// draws the loot seeds as vanilla does.
+	/// `handleDataMarker`: the loot tables of the chests and the mobs of the markers. The mobs do
+	/// not get `finalizeSpawn` (their random equipment).
 	fn handle_data_marker(&self, marker: &str, pos: (i32, i32, i32), region: &mut Region, random: &mut impl RandomSource) {
 		let (x, y, z) = pos;
 		let chest_below = |region: &Region| matches!(block_name(region.block(x, y - 1, z)), Some("minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel"));
@@ -125,19 +125,27 @@ impl TemplatePiece {
 				if marker == "chest" {
 					region.set_block(x, y, z, AIR);
 					if block_name(region.block(x, y - 1, z)) == Some("minecraft:chest") {
-						random.next_long();
+						region.set_loot_table(x, y - 1, z, random, "minecraft:chests/igloo_chest");
 					}
 				}
 			}
 			Kind::Shipwreck {
 				..
 			} => {
-				if matches!(marker, "map_chest" | "treasure_chest" | "supply_chest") && chest_below(region) {
-					random.next_long();
+				let table = match marker {
+					"map_chest" => Some("minecraft:chests/shipwreck_map"),
+					"treasure_chest" => Some("minecraft:chests/shipwreck_treasure"),
+					"supply_chest" => Some("minecraft:chests/shipwreck_supply"),
+					_ => None,
+				};
+				if let Some(table) = table
+					&& chest_below(region)
+				{
+					region.set_loot_table(x, y - 1, z, random, table);
 				}
 			}
 			Kind::OceanRuin {
-				..
+				large,
 			} => {
 				if marker == "chest" {
 					let water = crate::worldgen::reference::has_fluid(region.block(x, y, z)) && !matches!(block_name(region.block(x, y, z)), Some("minecraft:lava"));
@@ -151,10 +159,15 @@ impl TemplatePiece {
 						},
 					);
 					if region.set_block(x, y, z, chest) {
-						random.next_long();
+						let table = if *large {
+							"minecraft:chests/underwater_ruin_big"
+						} else {
+							"minecraft:chests/underwater_ruin_small"
+						};
+						region.set_loot_table(x, y, z, random, table);
 					}
 				} else if marker == "drowned" {
-					// The drowned is an entity (milestone F8); vanilla still replaces the marker.
+					region.add_entity_of("minecraft:drowned", f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5, true);
 					let state = if y > crate::worldgen::overworld::SEA_LEVEL {
 						AIR
 					} else {
@@ -165,7 +178,7 @@ impl TemplatePiece {
 			}
 			Kind::EndCity => {
 				let chunk_box = self.settings.bounding_box.unwrap_or(BoundingBox::of_block(x, y - 1, z));
-				super::end_city::handle_data_marker(marker, pos, region, random, &chunk_box);
+				super::end_city::handle_data_marker(marker, pos, self.settings.rotation, region, random, &chunk_box);
 			}
 			Kind::Mansion => {
 				let chunk_box = self.settings.bounding_box.unwrap_or(BoundingBox::of_block(x, y, z));
@@ -463,14 +476,14 @@ static WARM_ARCHAEOLOGY: Processor = Processor::Rule(&[Rule {
 	location: RuleTest::AlwaysTrue,
 	position: PosTest::AlwaysTrue,
 	output: "minecraft:suspicious_sand",
-	append_loot: true,
+	append_loot: Some("minecraft:archaeology/ocean_ruin_warm"),
 }]);
 static COLD_ARCHAEOLOGY: Processor = Processor::Rule(&[Rule {
 	input: RuleTest::Block("minecraft:gravel"),
 	location: RuleTest::AlwaysTrue,
 	position: PosTest::AlwaysTrue,
 	output: "minecraft:suspicious_gravel",
-	append_loot: true,
+	append_loot: Some("minecraft:archaeology/ocean_ruin_cold"),
 }]);
 
 fn numbered(prefix: &str, numbers: &[i32]) -> Vec<String> {
@@ -619,35 +632,35 @@ static GOLD_TO_AIR: Rule = Rule {
 	location: RuleTest::AlwaysTrue,
 	position: PosTest::AlwaysTrue,
 	output: "minecraft:air",
-	append_loot: false,
+	append_loot: None,
 };
 static NETHERRACK_TO_MAGMA: Rule = Rule {
 	input: RuleTest::RandomBlock("minecraft:netherrack", 0.07),
 	location: RuleTest::AlwaysTrue,
 	position: PosTest::AlwaysTrue,
 	output: "minecraft:magma_block",
-	append_loot: false,
+	append_loot: None,
 };
 static LAVA_TO_MAGMA: Rule = Rule {
 	input: RuleTest::Block("minecraft:lava"),
 	location: RuleTest::AlwaysTrue,
 	position: PosTest::AlwaysTrue,
 	output: "minecraft:magma_block",
-	append_loot: false,
+	append_loot: None,
 };
 static LAVA_TO_NETHERRACK: Rule = Rule {
 	input: RuleTest::Block("minecraft:lava"),
 	location: RuleTest::AlwaysTrue,
 	position: PosTest::AlwaysTrue,
 	output: "minecraft:netherrack",
-	append_loot: false,
+	append_loot: None,
 };
 static LAVA_TO_MAGMA_RANDOM: Rule = Rule {
 	input: RuleTest::RandomBlock("minecraft:lava", 0.2),
 	location: RuleTest::AlwaysTrue,
 	position: PosTest::AlwaysTrue,
 	output: "minecraft:magma_block",
-	append_loot: false,
+	append_loot: None,
 };
 
 /// The rule lists of the ruined portals: for a cold portal, the lava rule only; else also the

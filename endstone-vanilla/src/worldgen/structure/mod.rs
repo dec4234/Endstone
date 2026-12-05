@@ -209,6 +209,23 @@ pub fn transform(pos: (i32, i32, i32), mirror: Mirror, rotation: Rotation, pivot
 	}
 }
 
+/// `StructureTemplate.transform` for an exact position (an entity of a template).
+pub fn transform_exact(pos: (f64, f64, f64), mirror: Mirror, rotation: Rotation, pivot: (i32, i32, i32)) -> (f64, f64, f64) {
+	let (mut x, y, mut z) = pos;
+	match mirror {
+		Mirror::LeftRight => z = 1.0 - z,
+		Mirror::FrontBack => x = 1.0 - x,
+		Mirror::None => {}
+	}
+	let (px, pz) = (f64::from(pivot.0), f64::from(pivot.2));
+	match rotation {
+		Rotation::Counterclockwise90 => (px - pz + z, y, px + pz + 1.0 - x),
+		Rotation::Clockwise90 => (px + pz + 1.0 - z, y, pz - px + x),
+		Rotation::Clockwise180 => (px + px + 1.0 - x, y, pz + pz + 1.0 - z),
+		Rotation::None => (x, y, z),
+	}
+}
+
 /// `StructureTemplate.getBoundingBox(position, rotation, pivot, mirror, size)`.
 pub fn template_box(position: (i32, i32, i32), rotation: Rotation, pivot: (i32, i32, i32), mirror: Mirror, size: (i32, i32, i32)) -> BoundingBox {
 	let a = transform((0, 0, 0), mirror, rotation, pivot);

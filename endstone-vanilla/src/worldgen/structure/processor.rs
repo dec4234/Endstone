@@ -139,8 +139,8 @@ pub struct Rule {
 	pub location: RuleTest,
 	pub position: PosTest,
 	pub output: &'static str,
-	/// The rule has an `append_loot` block entity modifier.
-	pub append_loot: bool,
+	/// The loot table of the `append_loot` block entity modifier of the rule.
+	pub append_loot: Option<&'static str>,
 }
 
 /// A `StructureProcessor`.
@@ -281,13 +281,20 @@ impl Processor {
 				let world = region.block(block.pos.0, block.pos.1, block.pos.2);
 				for rule in rules.iter() {
 					if rule.input.test(block.state, &mut random) && rule.location.test(world, &mut random) && rule.position.test(block.pos, reference, &mut random) {
-						if rule.append_loot {
-							random.next_long();
-						}
+						let nbt = match rule.append_loot {
+							// `AppendLoot.apply`: a copy of the data with the loot table and a seed.
+							Some(table) => {
+								let mut data = block.nbt.as_deref().cloned().unwrap_or_else(sandstone::protocol_types::datatypes::nbt::NbtCompound::new_no_name);
+								data.add("LootTable", table);
+								data.add("LootTableSeed", sandstone::protocol_types::datatypes::nbt::NbtTag::Long(random.next_long()));
+								Some(Arc::new(data))
+							}
+							None => block.nbt,
+						};
 						return Some(Processed {
 							pos: block.pos,
 							state: state_of(rule.output),
-							nbt: block.nbt,
+							nbt,
 						});
 					}
 				}
@@ -561,6 +568,7 @@ pub fn place_in_world<R: RandomSource>(region: &mut Region, template: &Structure
 	};
 	let mut to_fill: Vec<(i32, i32, i32)> = Vec::new();
 	let mut locked: Vec<(i32, i32, i32)> = Vec::new();
+	let mut placed: Vec<(i32, i32, i32)> = Vec::new();
 	for block in &processed {
 		let (x, y, z) = block.pos;
 		if settings.bounding_box.is_some_and(|b| !b.is_inside(x, y, z)) {
@@ -571,8 +579,23 @@ pub fn place_in_world<R: RandomSource>(region: &mut Region, template: &Structure
 		if !region.set_block(x, y, z, state) {
 			continue;
 		}
-		if block.nbt.is_some() && is_randomizable(state) {
-			random.next_long();
+		placed.push(block.pos);
+		if let Some(nbt) = &block.nbt
+			&& region.block_entity_mut(x, y, z).is_some()
+		{
+			let mut data = (**nbt).clone();
+			for key in ["id", "x", "y", "z"] {
+				data.remove(key);
+			}
+			if is_randomizable(state) {
+				let seed = random.next_long();
+				if data.get("LootTable").is_some() {
+					data.add("LootTableSeed", sandstone::protocol_types::datatypes::nbt::NbtTag::Long(seed));
+				}
+			}
+			if let Some(entity) = region.block_entity_mut(x, y, z) {
+				entity.data = data;
+			}
 		}
 		if let Some(previous) = previous {
 			if fluid_source(state).is_some() {
@@ -614,9 +637,115 @@ pub fn place_in_world<R: RandomSource>(region: &mut Region, template: &Structure
 			true
 		});
 	}
-	// The shape updates of a template without `knownShape` (`updateShapeAtEdge` and
-	// `updateFromNeighbourShapes`) are milestone F8. The entities of the template are F8.
+	if !settings.known_shape {
+		update_shapes(region, &placed);
+	}
+	place_entities(region, template, position, settings);
 	true
+}
+
+/// The shape updates of a placed template (`updateShapeAtEdge`, then
+/// `updateFromNeighbourShapes` for each placed block). Endstone updates the whole state of each
+/// block, not only the side toward the changed neighbor. The `neighborChanged` updates
+/// (`updateNeighborsAt`) are not done.
+fn update_shapes(region: &mut Region, placed: &[(i32, i32, i32)]) {
+	use crate::worldgen::feature::postprocess::update_from_neighbour_shapes;
+	use endstone::instance::block::{ALL_FACES, face_offset};
+	let inside: std::collections::HashSet<(i32, i32, i32)> = placed.iter().copied().collect();
+	let update = |region: &mut Region, pos: (i32, i32, i32), known_shape: bool| {
+		let state = region.block(pos.0, pos.1, pos.2);
+		let new = update_from_neighbour_shapes(region, pos, state);
+		if new != state {
+			if known_shape {
+				region.set_block_known_shape(pos.0, pos.1, pos.2, new);
+			} else {
+				region.set_block(pos.0, pos.1, pos.2, new);
+			}
+		}
+	};
+	for &pos in placed {
+		for face in ALL_FACES {
+			let (dx, dy, dz) = face_offset(face);
+			let outside = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+			if !inside.contains(&outside) {
+				update(region, outside, false);
+			}
+		}
+	}
+	for &pos in placed {
+		update(region, pos, true);
+	}
+}
+
+/// `placeEntities`: the entities of the template, at their world positions. The yaw turns with the
+/// rotation and the mirror. Endstone does not run `finalizeSpawn` (the random equipment and
+/// variants of the mobs).
+fn place_entities(region: &mut Region, template: &StructureTemplate, position: (i32, i32, i32), settings: &PlaceSettings) {
+	use endstone::EntityType;
+	use endstone::instance::chunk::GeneratedEntity;
+	use sandstone::protocol_types::datatypes::nbt::NbtTag;
+	for info in &template.entities {
+		let block_pos = settings.world_pos(info.block_pos, position);
+		if settings.bounding_box.is_some_and(|b| !b.is_inside(block_pos.0, block_pos.1, block_pos.2)) {
+			continue;
+		}
+		let Some(NbtTag::String(id)) = info.nbt.get("id") else { continue };
+		let Some(kind) = EntityType::from_name(id) else {
+			log::debug!("the template entity {id} has no entity type");
+			continue;
+		};
+		let relative = super::transform_exact(info.pos, settings.mirror, settings.rotation, settings.pivot);
+		let pos = (relative.0 + f64::from(position.0), relative.1 + f64::from(position.1), relative.2 + f64::from(position.2));
+		let (yaw, pitch) = match info.nbt.get("Rotation") {
+			Some(NbtTag::List(list)) => match list.list.as_slice() {
+				[NbtTag::Float(yaw), NbtTag::Float(pitch)] => (*yaw, *pitch),
+				_ => (0.0, 0.0),
+			},
+			_ => (0.0, 0.0),
+		};
+		let mut data = (*info.nbt).clone();
+		for key in ["id", "Pos", "Rotation", "UUID", "Motion"] {
+			data.remove(key);
+		}
+		if data.get("block_pos").is_some() {
+			data.add("block_pos", NbtTag::IntArray(sandstone::protocol_types::datatypes::nbt::NbtIntArray::new(vec![block_pos.0, block_pos.1, block_pos.2])));
+		}
+		let mut entity = GeneratedEntity::new(kind, endstone::Vec3::new(pos.0, pos.1, pos.2));
+		entity.yaw = entity_yaw(yaw, settings.mirror, settings.rotation);
+		entity.pitch = pitch;
+		entity.data = data;
+		region.add_entity(entity);
+	}
+}
+
+/// `Entity.rotate` and `Entity.mirror` of the yaw (`rotate + mirror - yaw`).
+fn entity_yaw(yaw: f32, mirror: Mirror, rotation: Rotation) -> f32 {
+	let wrapped = wrap_degrees(yaw);
+	let rotated = wrapped
+		+ match rotation {
+			Rotation::None => 0.0,
+			Rotation::Clockwise90 => 90.0,
+			Rotation::Clockwise180 => 180.0,
+			Rotation::Counterclockwise90 => 270.0,
+		};
+	let mirrored = match mirror {
+		Mirror::None => wrapped,
+		Mirror::LeftRight => -wrapped,
+		Mirror::FrontBack => 180.0 - wrapped,
+	};
+	rotated + mirrored - yaw
+}
+
+/// `Mth.wrapDegrees`: an angle from -180 to 180.
+fn wrap_degrees(angle: f32) -> f32 {
+	let mut a = angle % 360.0;
+	if a >= 180.0 {
+		a -= 360.0;
+	}
+	if a < -180.0 {
+		a += 360.0;
+	}
+	a
 }
 
 /// `filterBlocks`: the blocks of one block type in the palette of the position, at their world

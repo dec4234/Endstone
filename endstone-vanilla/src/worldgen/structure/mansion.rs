@@ -498,6 +498,7 @@ impl<R: RandomSource> Placer<'_, R> {
 					palettes: 0,
 					jigsaws: Vec::new(),
 					palette_jigsaws: Vec::new(),
+					entities: Vec::new(),
 				})
 			}
 		};
@@ -1022,9 +1023,20 @@ pub fn handle_data_marker(marker: &str, (x, y, z): Pos, rotation: Rotation, regi
 		}
 		// `createChest`.
 		if chunk_box.is_inside(x, y, z) && block_name(region.block(x, y, z)) != Some("minecraft:chest") && region.set_block(x, y, z, state) {
-			random.next_long();
+			region.set_loot_table(x, y, z, random, "minecraft:chests/woodland_mansion");
 		}
-	} else if matches!(marker, "Mage" | "Warrior" | "Group of Allays") {
+	} else {
+		let (mob, count) = match marker {
+			"Mage" => ("minecraft:evoker", 1),
+			"Warrior" => ("minecraft:vindicator", 1),
+			// Vanilla draws 1 to 3 allays from the random of the level, which is not the same in
+			// two runs. Endstone takes the count from the position.
+			"Group of Allays" => ("minecraft:allay", 1 + (x ^ y ^ z).rem_euclid(3)),
+			_ => return,
+		};
+		for _ in 0..count {
+			region.add_entity_of(mob, f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5, true);
+		}
 		region.set_block(x, y, z, AIR);
 	}
 }

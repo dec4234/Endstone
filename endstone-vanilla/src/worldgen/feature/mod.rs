@@ -22,6 +22,8 @@
 //! - `end` has the End features.
 //! - `template` has the features that place structure templates: fossils and the templates of
 //!   the desert well.
+//! - `postprocess` finishes a chunk (`LevelChunk.postProcessGeneration`): the fluid updates and
+//!   the shape updates of the blocks that the generation marked.
 //!
 //! The result of a block where the features of two chunks overlap depends on the order in which
 //! the chunks are decorated, as in vanilla. `FeatureStage` decorates the 8 neighbors of a chunk in
@@ -36,6 +38,7 @@ pub mod multiface;
 pub mod ore;
 pub mod overworld;
 pub mod placement;
+pub mod postprocess;
 pub mod predicate;
 pub mod provider;
 pub mod sculk;
@@ -52,6 +55,8 @@ use super::reference::HeightmapRules;
 use super::structure::template::StructureTemplates;
 use super::structure::{BoundingBox, StructureStart};
 use super::surface::zoom_biome;
+use super::random::RandomSource;
+use endstone::instance::chunk::{BlockEntity, GeneratedEntity};
 use endstone::instance::dimension::DimensionType;
 use endstone::{Chunk, ChunkPos};
 use sandstone::protocol::game::world::block_states::AIR;
@@ -124,7 +129,35 @@ fn heightmap_flags(state: i32) -> u8 {
 /// if no block of the column matches.
 type Heights = [i32; 256];
 
-/// A chunk after the terrain stage, with its heightmaps (a vanilla `ProtoChunk`).
+/// A block that vanilla marks for postprocessing (`ChunkAccess.markPosForPostProcessing`). `x`
+/// and `z` are local to the chunk, and `y` is the world Y.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostProcessPos {
+	pub x: u8,
+	pub y: i32,
+	pub z: u8,
+}
+
+/// A chunk after the terrain stage, and the blocks that the terrain stage marked for
+/// postprocessing (the fluids of the aquifers and the surface).
+#[derive(Debug, Clone)]
+pub struct TerrainChunk {
+	pub chunk: Chunk,
+	pub post_processing: Vec<PostProcessPos>,
+}
+
+impl From<Chunk> for TerrainChunk {
+	fn from(chunk: Chunk) -> Self {
+		Self {
+			chunk,
+			post_processing: Vec::new(),
+		}
+	}
+}
+
+/// A chunk after the terrain stage, with its heightmaps (a vanilla `ProtoChunk`), its
+/// postprocessing list, and the block entities and entities that the features give it (in the
+/// `Chunk`).
 pub struct ProtoChunk {
 	chunk: Chunk,
 	/// `WORLD_SURFACE_WG` and `OCEAN_FLOOR_WG` at the end of the terrain stage.
@@ -132,26 +165,76 @@ pub struct ProtoChunk {
 	/// The four final heightmaps, or `None` before the first read or write (vanilla primes them
 	/// then).
 	heights: Option<Box<[Heights; 4]>>,
+	/// The postprocessing list of each section (`ProtoChunk.postProcessing`): the packed offsets
+	/// (`packOffsetCoordinates`), in the order of the marks. A block can be in a list more than one
+	/// time.
+	post_processing: Vec<Vec<u16>>,
 }
 
 impl ProtoChunk {
 	/// A proto chunk from a chunk after the terrain stage.
 	pub fn new(chunk: Chunk) -> Self {
+		Self::from_terrain(chunk.into())
+	}
+
+	/// A proto chunk from a chunk after the terrain stage, with the postprocessing marks of the
+	/// terrain stage.
+	pub fn from_terrain(terrain: TerrainChunk) -> Self {
+		let chunk = terrain.chunk;
 		let maps = scan_heights(&chunk, 0b11);
 		let worldgen = Box::new([maps[0], maps[1]]);
-		Self {
+		let mut proto = Self {
 			chunk,
 			worldgen,
 			heights: None,
+			post_processing: Vec::new(),
+		};
+		for p in terrain.post_processing {
+			proto.mark_post_processing(p.x, p.y, p.z);
 		}
+		proto
 	}
 
 	pub fn chunk(&self) -> &Chunk {
 		&self.chunk
 	}
 
+	pub fn chunk_mut(&mut self) -> &mut Chunk {
+		&mut self.chunk
+	}
+
 	pub fn into_chunk(self) -> Chunk {
 		self.chunk
+	}
+
+	/// `markPosForPostProcessing`. A Y outside the chunk does nothing.
+	pub fn mark_post_processing(&mut self, x: u8, y: i32, z: u8) {
+		if y < self.chunk.min_y() || y >= self.chunk.max_y() {
+			return;
+		}
+		let section = ((y - self.chunk.min_y()) >> 4) as usize;
+		if self.post_processing.len() <= section {
+			self.post_processing.resize_with(section + 1, Vec::new);
+		}
+		self.post_processing[section].push((x & 15) as u16 | ((y & 15) as u16) << 4 | ((z & 15) as u16) << 8);
+	}
+
+	/// The postprocessing list, in the vanilla order (each section from the bottom, then the order
+	/// of the marks).
+	pub fn post_processing(&self) -> impl Iterator<Item = PostProcessPos> + '_ {
+		let min_y = self.chunk.min_y();
+		self.post_processing.iter().enumerate().flat_map(move |(section, list)| {
+			list.iter().map(move |packed| PostProcessPos {
+				x: (packed & 15) as u8,
+				y: min_y + section as i32 * 16 + ((packed >> 4) & 15) as i32,
+				z: ((packed >> 8) & 15) as u8,
+			})
+		})
+	}
+
+	/// Clear the postprocessing list (after `LevelChunk.postProcessGeneration`).
+	pub fn clear_post_processing(&mut self) {
+		self.post_processing.clear();
 	}
 
 	/// The block at local `x` and `z` and world `y`, or air outside the chunk.
@@ -248,6 +331,19 @@ fn scan_heights(chunk: &Chunk, mask: u8) -> [Heights; 4] {
 	maps
 }
 
+/// The offset on Y of the block that `BlockState.getPostProcessPos` marks when a feature sets
+/// `state`: 0 for the mushrooms (`postProcessSelf`), 1 for soul sand and magma
+/// (`postProcessAbove`), or `None`.
+fn post_process_offset(state: i32) -> Option<i32> {
+	static BLOCKS: OnceLock<[Option<usize>; 4]> = OnceLock::new();
+	let blocks = BLOCKS.get_or_init(|| {
+		["brown_mushroom", "red_mushroom", "soul_sand", "magma_block"].map(|name| endstone::instance::block::default_state(name).and_then(endstone::instance::block::block_index))
+	});
+	let index = endstone::instance::block::block_index(state)?;
+	let at = blocks.iter().position(|b| *b == Some(index))?;
+	Some(if at < 2 { 0 } else { 1 })
+}
+
 /// The noise biome of a quart outside the chunks of a region (`getUncachedNoiseBiome`), as a
 /// biome ID.
 pub type UncachedBiome<'a> = &'a dyn Fn(i32, i32, i32) -> i32;
@@ -329,13 +425,119 @@ impl Region<'_> {
 
 	/// `setBlock`. A block outside the 9 chunks (`ensureCanWrite`) or outside the dimension is not
 	/// set, and the result is false.
+	///
+	/// As `WorldGenRegion.setBlock`, a block with a block entity gets a new empty block entity, a
+	/// block with no block entity loses the old one, and the block that `getPostProcessPos` gives
+	/// (a mushroom itself, the block above soul sand or magma) is marked for postprocessing.
 	pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: i32) -> bool {
+		if !self.set_block_known_shape(x, y, z, state) {
+			return false;
+		}
+		if let Some(dy) = post_process_offset(state) {
+			self.mark_post_processing(x, y + dy, z);
+		}
+		true
+	}
+
+	/// `setBlock` with the flag `UPDATE_KNOWN_SHAPE` (16): no postprocessing mark.
+	pub fn set_block_known_shape(&mut self, x: i32, y: i32, z: i32, state: i32) -> bool {
 		let Some(i) = self.index(x, z) else { return false };
 		if y < self.min_y || y >= self.min_y + self.height {
 			return false;
 		}
-		self.chunks[i].set_block((x & 15) as u8, y, (z & 15) as u8, state);
+		let (lx, lz) = ((x & 15) as u8, (z & 15) as u8);
+		let proto = &mut self.chunks[i];
+		proto.set_block(lx, y, lz, state);
+		if let Some(entity) = super::block_entity::default_block_entity(state) {
+			// Vanilla keeps a block entity that a feature already loaded (`setBlockEntityNbt` does
+			// nothing then), for example a chest of a template that becomes waterlogged.
+			let loaded = proto.chunk.block_entity(lx, y, lz).is_some_and(|old| old.kind_id() == entity.kind_id());
+			if !loaded {
+				proto.chunk.set_block_entity(lx, y, lz, entity);
+			}
+		} else {
+			proto.chunk.remove_block_entity(lx, y, lz);
+		}
 		true
+	}
+
+	/// `markPosForPostProcessing` of the chunk of a block. A block outside the 9 chunks is not
+	/// marked.
+	pub fn mark_post_processing(&mut self, x: i32, y: i32, z: i32) {
+		if let Some(i) = self.index(x, z) {
+			self.chunks[i].mark_post_processing((x & 15) as u8, y, (z & 15) as u8);
+		}
+	}
+
+	/// Vanilla `Feature.markAboveForPostProcessing`: mark the 2 blocks above a block, and stop at
+	/// the first air block.
+	pub fn mark_above_for_post_processing(&mut self, x: i32, y: i32, z: i32) {
+		for dy in 1..=2 {
+			if endstone::instance::block::is_air(self.block(x, y + dy, z)) {
+				return;
+			}
+			self.mark_post_processing(x, y + dy, z);
+		}
+	}
+
+	/// Vanilla `scheduleTick` for the fluid at a block, with no delay. Endstone has no scheduled
+	/// ticks during the generation, so the block gets one fluid tick in the postprocessing.
+	pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32) {
+		self.mark_post_processing(x, y, z);
+	}
+
+	/// The block entity at a block, if its chunk is in the region.
+	pub fn block_entity_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut BlockEntity> {
+		let i = self.index(x, z)?;
+		self.chunks[i].chunk.block_entity_mut((x & 15) as u8, y, (z & 15) as u8)
+	}
+
+	/// Set the block entity at a block. A block outside the 9 chunks is not set.
+	pub fn set_block_entity(&mut self, x: i32, y: i32, z: i32, entity: BlockEntity) {
+		if let Some(i) = self.index(x, z) {
+			self.chunks[i].chunk.set_block_entity((x & 15) as u8, y, (z & 15) as u8, entity);
+		}
+	}
+
+	/// Set the loot table of the container at a block (`RandomizableContainer.setBlockEntityLootTable`):
+	/// the seed is the next long of `random`. The seed is drawn also if the block has no block
+	/// entity.
+	pub fn set_loot_table(&mut self, x: i32, y: i32, z: i32, random: &mut impl RandomSource, table: &str) {
+		let seed = random.next_long();
+		if let Some(entity) = self.block_entity_mut(x, y, z) {
+			super::block_entity::add_loot(&mut entity.data, table, seed);
+		}
+	}
+
+	/// `SpawnerBlockEntity.setEntityId`: the spawner at a block spawns one entity type. It draws
+	/// nothing from the random.
+	pub fn set_spawner_entity(&mut self, x: i32, y: i32, z: i32, entity: &str) {
+		if let Some(block_entity) = self.block_entity_mut(x, y, z) {
+			block_entity.data = super::block_entity::spawner_data(entity);
+		}
+	}
+
+	/// Add an entity by its type key (`minecraft:drowned`) at an exact position. A mob of a
+	/// structure gets `PersistenceRequired`. An unknown key adds nothing.
+	pub fn add_entity_of(&mut self, id: &str, x: f64, y: f64, z: f64, persistent: bool) {
+		let Some(kind) = endstone::EntityType::from_name(id) else {
+			log::debug!("the generated entity {id} has no entity type");
+			return;
+		};
+		let mut entity = GeneratedEntity::new(kind, endstone::Vec3::new(x, y, z));
+		if persistent {
+			entity.data.add("PersistenceRequired", sandstone::protocol_types::datatypes::nbt::NbtTag::Byte(1));
+		}
+		self.add_entity(entity);
+	}
+
+	/// `addFreshEntity`: the entity goes into the chunk of its block position, if that chunk is in
+	/// the region.
+	pub fn add_entity(&mut self, entity: GeneratedEntity) {
+		let (x, z) = (entity.position.x.floor() as i32, entity.position.z.floor() as i32);
+		if let Some(i) = self.index(x, z) {
+			self.chunks[i].chunk.add_generated_entity(entity);
+		}
 	}
 
 	/// `ensureCanWrite` for the column: the block is in one of the 9 chunks.
@@ -379,8 +581,8 @@ impl Region<'_> {
 
 /// The generator side of the feature stage: the chunks after the terrain stage and the biomes.
 pub trait TerrainSource {
-	/// A chunk after the terrain stage, with its biomes.
-	fn terrain(&self, pos: ChunkPos) -> Chunk;
+	/// A chunk after the terrain stage, with its biomes and its postprocessing marks.
+	fn terrain(&self, pos: ChunkPos) -> TerrainChunk;
 
 	/// The noise biome of a quart from the biome source, as a biome ID.
 	fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> i32;
@@ -513,7 +715,7 @@ struct CachedChunk {
 }
 
 /// The terrain of a chunk, made once by the first worker that needs it.
-type SharedTerrain = Arc<OnceLock<Chunk>>;
+type SharedTerrain = Arc<OnceLock<TerrainChunk>>;
 
 /// The terrain of the last `TERRAIN_CACHE_CHUNKS` chunks.
 #[derive(Default)]
@@ -598,7 +800,8 @@ impl FeatureStage {
 			for n in neighbors(pos) {
 				self.decorate_shared(source, n, &prefetched);
 			}
-			let mut cache = self.wait_free(self.lock(), &[pos]);
+			let area: Vec<ChunkPos> = neighbors(pos).collect();
+			let mut cache = self.wait_free(self.lock(), &area);
 			if let Some(cached) = cache.chunks.get(&pos).filter(|c| c.finished) {
 				out.copy_from(cached.proto.chunk());
 				return;
@@ -608,25 +811,65 @@ impl FeatureStage {
 			if !neighbors(pos).all(|n| cache.decorated.contains(&n)) {
 				continue;
 			}
-			let claimed = cache.claim(&[pos]);
+			// The postprocessing reads the neighbors, so the worker takes the whole area.
+			let claimed = cache.claim(&area);
 			drop(cache);
 			let busy = Busy {
 				stage: self,
-				area: vec![pos],
+				area: area.clone(),
 			};
-			let mut cached = match claimed.into_iter().next() {
-				Some(Claimed::Cached(cached)) => cached,
-				Some(Claimed::Make(restore)) => self.make(source, pos, &restore, &prefetched),
-				None => self.make(source, pos, &[], &prefetched),
-			};
-			cached.finished = true;
-			out.copy_from(cached.proto.chunk());
+			let mut finished = Vec::with_capacity(9);
+			let protos = claimed
+				.into_iter()
+				.zip(&area)
+				.map(|(claimed, p)| {
+					let cached = match claimed {
+						Claimed::Cached(cached) => cached,
+						Claimed::Make(restore) => self.make(source, *p, &restore, &prefetched),
+					};
+					finished.push(cached.finished);
+					cached.proto
+				})
+				.collect();
+			let mut protos = self.finish(source, pos, protos);
+			let center = &mut protos[4];
+			out.copy_from(center.chunk());
+			finished[4] = true;
 			let mut cache = self.lock();
-			cache.insert(pos, cached);
+			for ((p, proto), finished) in area.iter().zip(protos).zip(finished) {
+				cache.insert(
+					*p,
+					CachedChunk {
+						proto,
+						finished,
+						used: 0,
+					},
+				);
+			}
 			busy.release(&mut cache);
 			self.evict(&mut cache);
 			return;
 		}
+	}
+
+	/// Finish the center chunk of `protos` (the chunk and its 8 neighbors in the order of
+	/// `neighbors`): `LevelChunk.postProcessGeneration`. Only the center chunk changes.
+	fn finish(&self, source: &dyn TerrainSource, pos: ChunkPos, protos: Vec<ProtoChunk>) -> Vec<ProtoChunk> {
+		let uncached = |qx, qy, qz| source.uncached_noise_biome(qx, qy, qz);
+		let mut region = Region {
+			center: pos,
+			chunks: protos,
+			seed: self.seed,
+			zoom_seed: self.zoom_seed,
+			min_y: self.dimension.min_y,
+			height: self.dimension.height,
+			context: self.context,
+			uncached_biome: &uncached,
+			random: None,
+			templates: source.structure_templates(),
+		};
+		postprocess::post_process(&mut region);
+		region.chunks
 	}
 
 	/// Decorate one chunk of the shared cache (`applyBiomeDecoration`), if no worker did. The 9
@@ -688,14 +931,14 @@ impl FeatureStage {
 		let mut local: HashMap<ChunkPos, ProtoChunk> = HashMap::new();
 		for &n in restore {
 			let protos = neighbors(n)
-				.map(|p| local.remove(&p).unwrap_or_else(|| ProtoChunk::new(self.terrain(source, p, prefetched))))
+				.map(|p| local.remove(&p).unwrap_or_else(|| ProtoChunk::from_terrain(self.terrain(source, p, prefetched))))
 				.collect();
 			let protos = self.decorate(source, n, protos);
 			local.extend(neighbors(n).zip(protos));
 		}
 		let proto = match local.remove(&pos) {
 			Some(proto) => proto,
-			None => ProtoChunk::new(self.terrain(source, pos, prefetched)),
+			None => ProtoChunk::from_terrain(self.terrain(source, pos, prefetched)),
 		};
 		CachedChunk {
 			proto,
@@ -723,7 +966,7 @@ impl FeatureStage {
 
 	/// The terrain of a chunk: from the terrain that this request prefetched, else from the shared
 	/// terrain cache. The first worker that needs it makes it.
-	fn terrain(&self, source: &dyn TerrainSource, pos: ChunkPos, prefetched: &HashMap<ChunkPos, SharedTerrain>) -> Chunk {
+	fn terrain(&self, source: &dyn TerrainSource, pos: ChunkPos, prefetched: &HashMap<ChunkPos, SharedTerrain>) -> TerrainChunk {
 		let handle = prefetched.get(&pos).cloned().unwrap_or_else(|| self.terrain_handle(pos));
 		handle.get_or_init(|| source.terrain(pos)).clone()
 	}
@@ -920,8 +1163,9 @@ impl Feature {
 		match self {
 			Self::EndSpike => end::place_end_spikes(region, random, origin),
 			Self::EndGateway {
-				..
-			} => end::place_end_gateway(region, origin),
+				exit,
+				exact,
+			} => end::place_end_gateway(region, origin, *exit, *exact),
 			Self::ChorusPlant => end::place_chorus_plant(region, random, origin),
 			Self::EndIsland => end::place_end_island(region, random, origin),
 			Self::EndPlatform => end::place_end_platform(region, origin),

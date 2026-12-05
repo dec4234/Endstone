@@ -86,7 +86,6 @@ impl Lake {
 		for (x, y, z) in cells().filter(|&(x, y, z)| grid[index(x, y, z)]) {
 			let pos = offset(x, y, z);
 			if self.can_replace_with_air_or_fluid.test(region, pos) {
-				// Block ticks and shape postprocessing are part of milestone F8.
 				region.set_block(
 					pos.0,
 					pos.1,
@@ -97,6 +96,10 @@ impl Lake {
 						fluid
 					},
 				);
+				if y >= FLUID_HEIGHT {
+					// The air block tick of vanilla does nothing.
+					region.mark_above_for_post_processing(pos.0, pos.1, pos.2);
+				}
 			}
 		}
 
@@ -109,6 +112,7 @@ impl Lake {
 				let pos = offset(x, y, z);
 				if is_solid(region.block(pos.0, pos.1, pos.2)) && self.can_replace_with_barrier.test(region, pos) {
 					region.set_block(pos.0, pos.1, pos.2, barrier);
+					region.mark_above_for_post_processing(pos.0, pos.1, pos.2);
 				}
 			}
 		}

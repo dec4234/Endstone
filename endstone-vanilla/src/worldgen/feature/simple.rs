@@ -48,8 +48,8 @@ impl Disk {
 					let pos = (x + dx, py, z + dz);
 					if self.target.test(region, pos) {
 						let state = self.state.state(region, pos);
-						// Shape postprocessing is part of milestone F8.
 						region.set_block(pos.0, pos.1, pos.2, state);
+						region.mark_above_for_post_processing(pos.0, pos.1, pos.2);
 						placed = true;
 					}
 				}
@@ -86,8 +86,8 @@ impl Spring {
 		if states.clone().filter(|&state| self.valid_blocks.contains(state)).count() != self.rock_count || states.filter(|&state| is_air(state)).count() != self.hole_count {
 			return false;
 		}
-		// Scheduling the fluid tick is part of milestone F8.
 		region.set_block(x, y, z, self.state);
+		region.schedule_fluid_tick(x, y, z);
 		true
 	}
 }

@@ -1,8 +1,7 @@
 //! Blocks that hang on another block: torches, signs, banners, heads, coral fans, ladders,
 //! buttons, levers and lanterns. Most of them break when the block that holds them goes.
 
-use super::{facing, get, is_solid, is_true, looking_directions, set, set_bool, set_facing, short_name, waterlog};
-use endstone::Instance;
+use super::{BlockReader, facing, get, is_solid, is_true, looking_directions, set, set_bool, set_facing, short_name, waterlog};
 use endstone::instance::block::{BlockPos, block_by_name, horizontal_facing, is_horizontal, opposite, property};
 use endstone::instance::placement::{BlockPlacementRule, PlacementState, UpdateState, UseState, can_support_center, is_face_sturdy};
 use sandstone::protocol::game::world::block_states::AIR;
@@ -23,7 +22,7 @@ pub enum Support {
 }
 
 /// True if the block in the direction `toward` from `pos` holds a block with `support`.
-pub(crate) fn supported(instance: &Instance, pos: BlockPos, toward: BlockFace, support: Support) -> bool {
+pub(crate) fn supported(instance: &dyn BlockReader, pos: BlockPos, toward: BlockFace, support: Support) -> bool {
 	let holder = get(instance, pos.relative(toward));
 	let face = opposite(toward);
 	match support {
@@ -35,7 +34,7 @@ pub(crate) fn supported(instance: &Instance, pos: BlockPos, toward: BlockFace, s
 }
 
 /// True if the block still has its holder after a neighbor changed.
-fn survives(instance: &Instance, pos: BlockPos, toward: BlockFace, support: Support) -> bool {
+fn survives(instance: &dyn BlockReader, pos: BlockPos, toward: BlockFace, support: Support) -> bool {
 	support == Support::Present || supported(instance, pos, toward, support)
 }
 
@@ -237,4 +236,32 @@ impl BlockPlacementRule for LanternRule {
 			AIR
 		}
 	}
+}
+
+/// The state of a block that hangs on another block after its neighbors changed: the same state,
+/// or air if it lost its holder. `None` for another block.
+pub(crate) fn neighbor_update(reader: &dyn BlockReader, pos: BlockPos, state: i32) -> Option<i32> {
+	let name = short_name(state);
+	let keep = |survives: bool| Some(if survives { state } else { AIR });
+	if name == "ladder" || name == "tripwire_hook" {
+		let face = facing(state)?;
+		return keep(supported(reader, pos, opposite(face), Support::Sturdy));
+	}
+	if name.ends_with("_button") || name == "lever" {
+		let toward = attached_toward(state)?;
+		return keep(supported(reader, pos, toward, Support::Sturdy));
+	}
+	if name.ends_with("lantern") && property(state, "hanging").is_some() {
+		let toward = if is_true(state, "hanging") { BlockFace::Top } else { BlockFace::Bottom };
+		return keep(supported(reader, pos, toward, Support::Center));
+	}
+	if name == "wall_torch" || name.contains("_wall_") {
+		// The standing block of the pair has the support rule of the wall block.
+		let standing = if name == "wall_torch" { "torch".to_string() } else { name.replacen("_wall_", "_", 1) };
+		let (_, _, wall) = standing_and_wall(&standing)?;
+		let face = facing(state)?;
+		return keep(survives(reader, pos, opposite(face), wall.support));
+	}
+	let (standing, _, _) = standing_and_wall(name)?;
+	keep(survives(reader, pos, BlockFace::Bottom, standing.support))
 }

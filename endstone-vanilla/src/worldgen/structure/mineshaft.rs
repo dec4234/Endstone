@@ -616,8 +616,7 @@ impl Placer<'_> {
 					placed_spider = true;
 					new_spider = true;
 					region.set_block(wx, wy, wz, st("minecraft:spawner"));
-					// `setEntityId(CAVE_SPIDER, random)` draws nothing: the spawner has no spawn
-					// potentials. The spawner data is milestone F8.
+					region.set_spawner_entity(wx, wy, wz, "minecraft:cave_spider");
 				}
 			}
 		}
@@ -647,7 +646,7 @@ impl Placer<'_> {
 		new_spider
 	}
 
-	/// `MineShaftCorridor.createChest`: a rail with a chest minecart (an entity of milestone F8).
+	/// `MineShaftCorridor.createChest`: a rail with a chest minecart.
 	fn create_minecart_chest(&self, region: &mut Region, c: &BoundingBox, random: &mut impl RandomSource, x: i32, y: i32, z: i32) {
 		let (wx, wy, wz) = self.base.world_pos(x, y, z);
 		if c.is_inside(wx, wy, wz) && is_air(region.block(wx, wy, wz)) && !is_air(region.block(wx, wy - 1, wz)) {
@@ -657,7 +656,13 @@ impl Placer<'_> {
 				"east_west"
 			};
 			self.place_block(region, with(st("minecraft:rail"), "shape", shape), x, y, z, c);
-			random.next_long();
+			let seed = random.next_long();
+			if let Some(kind) = endstone::EntityType::from_name("minecraft:chest_minecart") {
+				let position = endstone::Vec3::new(f64::from(wx) + 0.5, f64::from(wy) + 0.5, f64::from(wz) + 0.5);
+				let mut minecart = endstone::instance::chunk::GeneratedEntity::new(kind, position);
+				crate::worldgen::block_entity::add_loot(&mut minecart.data, "minecraft:chests/abandoned_mineshaft", seed);
+				region.add_entity(minecart);
+			}
 		}
 	}
 

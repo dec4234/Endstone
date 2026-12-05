@@ -52,7 +52,8 @@ use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::reference::{
 	BlockTags, DimensionReport, HeightmapRules, PROBES_FILE, ProbeCheck, REFERENCE_AREAS, REFERENCE_SEEDS, ReferenceChunk, ReferenceRead, STAGE_DUMP_JAVA, STAGES_FILE, STRUCTURE_DUMP_JAVA,
 	STRUCTURES_FILE, SeedReport, SpawnCheck, Stage, StageReference, StructureDumpDimension, check_biome_feature_data, check_density_function_data, check_heightmap_tag_data, check_material_data,
-	check_noise_data, check_noise_settings_data, check_pool_data, check_spawn_target_data, check_structure_data, compare_probes, dimension_type, parse_probes, parse_structure_dump, try_line,
+	check_noise_data, check_noise_settings_data, check_pool_data, check_spawn_target_data, check_structure_data, compare_probes, dimension_type, parse_probes, parse_structure_dump, read_reference_entities,
+	try_line,
 };
 use endstone_vanilla::worldgen::seed::parse_seed;
 use endstone_vanilla::worldgen::structure::template::StructureTemplates;
@@ -737,6 +738,9 @@ fn compare(work: &Path, options: &Options) -> anyhow::Result<()> {
 							None => BTreeSet::new(),
 						};
 						dimension_report.compare(&reference, &chunk, &starts, &rules);
+						dimension_report.compare_block_entities(&reference, &chunk);
+						let entities_dir = region_dir.parent().map(|d| d.join("entities")).unwrap_or_default();
+						dimension_report.compare_entities(pos, &read_reference_entities(&entities_dir, pos)?, chunk.generated_entities());
 						if let Some((state, source)) = generator.structures() {
 							let references = state
 								.references(source, pos)
@@ -941,19 +945,65 @@ fn bench(options: &Options) -> anyhow::Result<()> {
 		})?;
 		let elapsed = started.elapsed();
 		let mut report = DimensionReport::new(dimension.name);
+		let mut different = OrderDifference::default();
 		for chunk in candidates.iter().flatten() {
 			if let Some(reference) = baseline.get(&chunk.pos()) {
 				report.compare_stage(Stage::Biomes, reference, chunk, rules);
 				report.compare_stage(Stage::Carvers, reference, chunk, rules);
+				different.add(reference, chunk);
 			}
 		}
-		println!("  {workers} worker(s), {order} request order: {:.2} ms per finished chunk", ms(elapsed) / requests.len() as f64);
+		println!(
+			"  {workers} worker(s), {order} request order: {:.2} ms per finished chunk ({:.1} ms for 9 chunks)",
+			ms(elapsed) / requests.len() as f64,
+			ms(elapsed) * 9.0 / requests.len() as f64
+		);
+		println!(
+			"    finished chunks against the original order: {} different blocks in {} chunks, {} different block entities, {} different generated entities",
+			different.blocks, different.chunks, different.block_entities, different.entities
+		);
 		for result in report.stages.iter().filter(|r| r.total > 0) {
 			let name = result.name.split_once(" stage: ").map_or(result.name.as_str(), |(_, name)| name);
 			println!("    {name}: {}/{} match", result.matched, result.total);
 		}
 	}
 	Ok(())
+}
+
+/// The differences of the finished chunks of two request orders.
+#[derive(Debug, Default)]
+struct OrderDifference {
+	blocks: usize,
+	chunks: usize,
+	block_entities: usize,
+	entities: usize,
+}
+
+impl OrderDifference {
+	fn add(&mut self, a: &Chunk, b: &Chunk) {
+		let mut blocks = 0;
+		for y in a.min_y()..a.max_y() {
+			for z in 0..16u8 {
+				for x in 0..16u8 {
+					if a.block(x, y, z) != b.block(x, y, z) {
+						blocks += 1;
+					}
+				}
+			}
+		}
+		self.blocks += blocks;
+		self.chunks += usize::from(blocks > 0);
+		let entities = |c: &Chunk| c.block_entities().map(|(at, e)| (at, e.kind(), e.data.clone())).collect::<Vec<_>>();
+		let (ea, eb) = (entities(a), entities(b));
+		self.block_entities += ea.iter().filter(|e| !eb.contains(e)).count() + eb.iter().filter(|e| !ea.contains(e)).count();
+		let generated = |c: &Chunk| {
+			let mut list: Vec<String> = c.generated_entities().iter().map(|e| format!("{} {:.3} {:.3} {:.3}", e.kind.name(), e.position.x, e.position.y, e.position.z)).collect();
+			list.sort();
+			list
+		};
+		let (ga, gb) = (generated(a), generated(b));
+		self.entities += ga.iter().filter(|e| !gb.contains(e)).count() + gb.iter().filter(|e| !ga.contains(e)).count();
+	}
 }
 
 fn ms(duration: Duration) -> f64 {

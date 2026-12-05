@@ -261,7 +261,12 @@ pub trait PieceOps {
 		}
 		let state = rotate_state(mirror_state(state, base.mirror), base.rotation);
 		region.set_block(wx, wy, wz, state);
-		// The fluid tick and the shape updates of the postprocessing list are milestone F8.
+		if crate::worldgen::reference::has_fluid(region.block(wx, wy, wz)) {
+			region.schedule_fluid_tick(wx, wy, wz);
+		}
+		if is_shape_check_block(state) {
+			region.mark_post_processing(wx, wy, wz);
+		}
 	}
 
 	/// `getBlock`: air outside the chunk box.
@@ -435,31 +440,31 @@ pub trait PieceOps {
 		}
 	}
 
-	/// `createChest` at a local position. The loot table of the chest is milestone F8, but the
-	/// random draws its seed as vanilla does.
-	fn create_chest(&self, region: &mut Region, chunk_box: &BoundingBox, random: &mut impl RandomSource, x: i32, y: i32, z: i32) -> bool {
+	/// `createChest` at a local position, with a loot table.
+	#[allow(clippy::too_many_arguments)]
+	fn create_chest(&self, region: &mut Region, chunk_box: &BoundingBox, random: &mut impl RandomSource, x: i32, y: i32, z: i32, table: &str) -> bool {
 		let pos = self.base().world_pos(x, y, z);
-		create_chest_at(region, chunk_box, random, pos, None)
+		create_chest_at(region, chunk_box, random, pos, None, table)
 	}
 
 	/// `createDispenser`.
 	#[allow(clippy::too_many_arguments)]
-	fn create_dispenser(&self, region: &mut Region, chunk_box: &BoundingBox, random: &mut impl RandomSource, x: i32, y: i32, z: i32, facing: Direction) -> bool {
+	fn create_dispenser(&self, region: &mut Region, chunk_box: &BoundingBox, random: &mut impl RandomSource, x: i32, y: i32, z: i32, facing: Direction, table: &str) -> bool {
 		let (wx, wy, wz) = self.base().world_pos(x, y, z);
 		if !chunk_box.is_inside(wx, wy, wz) || block_name(region.block(wx, wy, wz)) == Some("minecraft:dispenser") {
 			return false;
 		}
 		self.place_block(region, with(st("minecraft:dispenser"), "facing", dir_name(facing)), x, y, z, chunk_box);
 		if block_name(region.block(wx, wy, wz)) == Some("minecraft:dispenser") {
-			random.next_long();
+			region.set_loot_table(wx, wy, wz, random, table);
 		}
 		true
 	}
 }
 
 /// `createChest` at a world position: a chest facing away from its one solid neighbor
-/// (`reorient`), or `state` if it is given. The random draws the loot seed.
-pub fn create_chest_at(region: &mut Region, chunk_box: &BoundingBox, random: &mut impl RandomSource, pos: (i32, i32, i32), state: Option<i32>) -> bool {
+/// (`reorient`), or `state` if it is given, with a loot table and a seed from the random.
+pub fn create_chest_at(region: &mut Region, chunk_box: &BoundingBox, random: &mut impl RandomSource, pos: (i32, i32, i32), state: Option<i32>, table: &str) -> bool {
 	let (x, y, z) = pos;
 	if !chunk_box.is_inside(x, y, z) || block_name(region.block(x, y, z)) == Some("minecraft:chest") {
 		return false;
@@ -469,7 +474,7 @@ pub fn create_chest_at(region: &mut Region, chunk_box: &BoundingBox, random: &mu
 		with(st("minecraft:chest"), "facing", endstone::instance::block::face_name(facing))
 	});
 	if region.set_block(x, y, z, state) && block_name(state) == Some("minecraft:chest") {
-		random.next_long();
+		region.set_loot_table(x, y, z, random, table);
 	}
 	true
 }
@@ -478,4 +483,26 @@ pub fn create_chest_at(region: &mut Region, chunk_box: &BoundingBox, random: &mu
 pub fn is_water_or_lava(state: i32) -> bool {
 	let first = endstone::instance::block::block_info(state).map(|b| b.first_id);
 	first == Some(WATER) || first == Some(LAVA)
+}
+
+/// Vanilla `StructurePiece.SHAPE_CHECK_BLOCKS`: the blocks that a piece marks for the shape
+/// updates of the postprocessing.
+fn is_shape_check_block(state: i32) -> bool {
+	matches!(
+		block_name(state),
+		Some(
+			"minecraft:nether_brick_fence"
+				| "minecraft:torch"
+				| "minecraft:wall_torch"
+				| "minecraft:oak_fence"
+				| "minecraft:spruce_fence"
+				| "minecraft:dark_oak_fence"
+				| "minecraft:pale_oak_fence"
+				| "minecraft:acacia_fence"
+				| "minecraft:birch_fence"
+				| "minecraft:jungle_fence"
+				| "minecraft:ladder"
+				| "minecraft:iron_bars"
+		)
+	)
 }
