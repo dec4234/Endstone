@@ -8,15 +8,15 @@
 //! workers start the next jobs between ticks. When the result queue is full, the workers wait
 //! until the game loop takes results.
 //!
-//! The workers take jobs in this order: packet encodes, chunk loads for players, then chunk
-//! loads for pre-generation. Loads (with generation) and encodes have separate limits.
+//! The workers take jobs in this order: packet encodes, chunk lights, chunk loads for players,
+//! then chunk loads for pre-generation. Loads (with generation) have one limit. Encodes and lights
+//! share the other limit (`Limits::encodes`), and its job queue room.
 
 use crate::instance::chunk::ChunkPos;
-use crate::instance::stream::{ChunkJob, Revision, encode_all};
+use crate::instance::stream::{ChunkJob, ChunkPacketParts, LightJob, LitChunk, Revision, encode_all};
 use crate::instance::{InstanceId, PreparedChunk};
 use crate::network::Frame;
 use log::error;
-use sandstone::protocol::packets::Packet;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -39,6 +39,7 @@ pub(crate) enum Priority {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Limits {
 	pub(crate) loads: usize,
+	/// Encodes and lights together.
 	pub(crate) encodes: usize,
 }
 
@@ -54,13 +55,18 @@ struct LoadJob {
 	job: ChunkJob,
 }
 
-/// A chunk packet to encode for each compression threshold.
+/// A chunk packet to make from a snapshot and to encode for each compression threshold.
 pub(crate) struct EncodeJob {
 	pub(crate) instance: InstanceId,
 	pub(crate) pos: ChunkPos,
 	pub(crate) revision: Revision,
-	pub(crate) packet: Packet,
+	pub(crate) parts: ChunkPacketParts,
 	pub(crate) formats: Vec<Option<u32>>,
+}
+
+struct LightWork {
+	instance: InstanceId,
+	job: LightJob,
 }
 
 /// The result of a job, for the game loop.
@@ -77,11 +83,16 @@ pub(crate) enum ChunkResult {
 		revision: Revision,
 		frames: Vec<Frame>,
 	},
+	Light {
+		instance: InstanceId,
+		lit: LitChunk,
+	},
 }
 
 enum Job {
 	Load(LoadJob),
 	Encode(EncodeJob),
+	Light(LightWork),
 }
 
 impl Job {
@@ -100,8 +111,22 @@ impl Job {
 				instance: job.instance,
 				pos: job.pos,
 				revision: job.revision,
-				frames: catch_unwind(AssertUnwindSafe(|| encode_all(&job.packet, job.pos, &job.formats))).unwrap_or_default(),
+				frames: catch_unwind(AssertUnwindSafe(|| encode_all(&job.parts.into_packet(), job.pos, &job.formats))).unwrap_or_default(),
 			},
+			Job::Light(LightWork {
+				instance,
+				job,
+			}) => {
+				let light = catch_unwind(AssertUnwindSafe(|| job.run())).ok();
+				ChunkResult::Light {
+					instance,
+					lit: LitChunk {
+						pos: job.pos,
+						sections: job.sections,
+						light,
+					},
+				}
+			}
 		}
 	}
 }
@@ -110,6 +135,7 @@ impl Job {
 struct Queues {
 	limits: Limits,
 	encodes: VecDeque<EncodeJob>,
+	lights: VecDeque<LightWork>,
 	player: VecDeque<LoadJob>,
 	pregen: VecDeque<LoadJob>,
 	running_loads: usize,
@@ -122,6 +148,7 @@ impl Queues {
 		Self {
 			limits,
 			encodes: VecDeque::new(),
+			lights: VecDeque::new(),
 			player: VecDeque::new(),
 			pregen: VecDeque::new(),
 			running_loads: 0,
@@ -132,11 +159,15 @@ impl Queues {
 
 	/// The next job that a free slot can run.
 	fn take(&mut self) -> Option<Job> {
-		if self.running_encodes < self.limits.encodes
-			&& let Some(job) = self.encodes.pop_front()
-		{
-			self.running_encodes += 1;
-			return Some(Job::Encode(job));
+		if self.running_encodes < self.limits.encodes {
+			if let Some(job) = self.encodes.pop_front() {
+				self.running_encodes += 1;
+				return Some(Job::Encode(job));
+			}
+			if let Some(job) = self.lights.pop_front() {
+				self.running_encodes += 1;
+				return Some(Job::Light(job));
+			}
 		}
 		if self.running_loads < self.limits.loads
 			&& let Some(job) = self.player.pop_front().or_else(|| self.pregen.pop_front())
@@ -154,6 +185,9 @@ impl Queues {
 			} => self.running_loads = self.running_loads.saturating_sub(1),
 			ChunkResult::Encode {
 				..
+			}
+			| ChunkResult::Light {
+				..
 			} => self.running_encodes = self.running_encodes.saturating_sub(1),
 		}
 	}
@@ -167,6 +201,10 @@ impl Queues {
 
 	fn has_load_room(&self, priority: Priority) -> bool {
 		self.lane(priority).len() < QUEUED_PER_SLOT * self.limits.loads
+	}
+
+	fn has_encode_room(&self) -> bool {
+		self.encodes.len() + self.lights.len() < QUEUED_PER_SLOT * self.limits.encodes
 	}
 
 	fn promote(&mut self, instance: InstanceId, pos: ChunkPos) {
@@ -263,12 +301,9 @@ impl ChunkWorkers {
 		self.pool.as_ref().is_some_and(|pool| pool.shared.lock().has_load_room(priority))
 	}
 
-	/// True if an encode can go into its queue now.
+	/// True if an encode or a light can go into its queue now.
 	pub(crate) fn has_encode_room(&self) -> bool {
-		self.pool.as_ref().is_some_and(|pool| {
-			let queues = pool.shared.lock();
-			queues.encodes.len() < QUEUED_PER_SLOT * queues.limits.encodes
-		})
+		self.pool.as_ref().is_some_and(|pool| pool.shared.lock().has_encode_room())
 	}
 
 	/// Queue a chunk load. Check `has_load_room` first: this does not enforce the bound.
@@ -292,6 +327,16 @@ impl ChunkWorkers {
 	pub(crate) fn submit_encode(&self, job: EncodeJob) {
 		let Some(pool) = &self.pool else { return };
 		pool.shared.lock().encodes.push_back(job);
+		pool.shared.wake.notify_one();
+	}
+
+	/// Queue a chunk light. Check `has_encode_room` first: this does not enforce the bound.
+	pub(crate) fn submit_light(&self, instance: InstanceId, job: LightJob) {
+		let Some(pool) = &self.pool else { return };
+		pool.shared.lock().lights.push_back(LightWork {
+			instance,
+			job,
+		});
 		pool.shared.wake.notify_one();
 	}
 

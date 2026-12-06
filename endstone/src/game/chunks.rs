@@ -6,20 +6,23 @@
 //!    chunks). The chunks of all players go into one queue, nearest to their player first, and
 //!    each chunk is in the queue only once.
 //! 2. The queue is prepared in the budget of the tick (`ChunkSendConfig::prepare_per_tick`): the
-//!    workers load or generate missing chunks. On the game loop the chunks are lit and the chunk
-//!    packets are made. Worker threads encode the packets (serialize and
-//!    compress), and the instance keeps the frames, so all players get the same bytes.
+//!    workers load or generate missing chunks, and light each chunk alone. The game loop adds the
+//!    light across the chunk borders and takes copy-on-write snapshots of the blocks and the
+//!    light of each chunk. Worker threads make the packets (the block and biome palettes and the
+//!    light arrays) and encode them (serialize and compress), and the instance keeps the frames,
+//!    so all players get the same bytes.
 //! 3. Each player gets the ready chunks, nearest first, at the speed of its client, while the
 //!    bytes of the tick are in `ChunkSendConfig::bytes_per_tick`.
 //!
 //! The workers are the threads of `chunk_workers`: at most `ChunkSendConfig::workers` loads and
-//! `ChunkSendConfig::encode_workers` encodes at the same time. The workers keep going between
+//! `ChunkSendConfig::encode_workers` encodes and lights at the same time. The workers keep going between
 //! ticks, and this step takes their results first. With no tokio runtime (tests), all work runs
 //! on the game thread.
 
 use crate::game::GameContext;
 use crate::game::chunk_workers::{ChunkResult, EncodeJob, Limits, Priority};
 use crate::instance::chunk::ChunkPos;
+use crate::instance::stream::LitChunk;
 use crate::instance::{ChunkView, InstanceId};
 use crate::player::PlayerId;
 use log::error;
@@ -132,16 +135,38 @@ impl GameContext {
 				continue;
 			}
 
-			// The encode of the packet waits for a worker, unless it must run here.
 			let Some(instance) = self.instances.get_mut(instance_id) else { continue };
+			// The workers light the chunks alone. A chunk with an out-of-date light job is lit
+			// here, in `chunk_packet_parts`.
+			if can_spawn && encode_workers {
+				let mut waiting = false;
+				for needed in instance.unlit_packet_chunks(pos) {
+					if instance.frames.needs_inline_light(needed) {
+						continue;
+					}
+					waiting = true;
+					if instance.frames.is_lighting(needed) || budget == 0 || !self.chunk_workers.has_encode_room() {
+						continue;
+					}
+					if let Some(job) = instance.start_light(needed) {
+						self.chunk_workers.submit_light(instance_id, job);
+						budget -= 1;
+					}
+				}
+				if waiting || budget == 0 {
+					continue;
+				}
+			}
+
+			// The encode of the packet waits for a worker, unless it must run here.
 			let inline = !can_spawn || !encode_workers || instance.frames.take_inline(pos);
 			if !inline && !self.chunk_workers.has_encode_room() {
 				continue;
 			}
-			let Some((packet, revision, lit)) = instance.build_chunk_packet(pos) else { continue };
+			let Some((parts, revision, lit)) = instance.chunk_packet_parts(pos) else { continue };
 			budget = budget.saturating_sub(1 + lit);
 			if inline {
-				instance.encode_inline(pos, &packet, revision, &request.formats);
+				instance.encode_inline(pos, parts, revision, &request.formats);
 				continue;
 			}
 			instance.frames.start_encode(pos);
@@ -149,7 +174,7 @@ impl GameContext {
 				instance: instance_id,
 				pos,
 				revision,
-				packet,
+				parts,
 				formats: request.formats,
 			});
 		}
@@ -166,6 +191,7 @@ impl GameContext {
 
 	/// Apply the results of the chunk workers to the instances.
 	fn finish_chunk_work(&mut self) {
+		let mut lights: HashMap<InstanceId, Vec<LitChunk>> = HashMap::new();
 		for result in self.chunk_workers.take_results() {
 			match result {
 				ChunkResult::Load {
@@ -191,6 +217,21 @@ impl GameContext {
 						instance.finish_encode(pos, revision, frames);
 					}
 				}
+				ChunkResult::Light {
+					instance,
+					lit,
+				} => {
+					if lit.light.is_none() {
+						error!("Chunk light failed at {}, {}: the worker stopped", lit.pos.x, lit.pos.z);
+					}
+					lights.entry(instance).or_default().push(lit);
+				}
+			}
+		}
+		// Each instance updates its light one time for all its results.
+		for (instance, results) in lights {
+			if let Some(instance) = self.instances.get_mut(instance) {
+				instance.finish_lights(results);
 			}
 		}
 	}

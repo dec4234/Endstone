@@ -625,7 +625,7 @@ impl Instance {
 		for needed in self.packet_chunks(pos) {
 			self.ensure_loaded(needed);
 		}
-		self.build_chunk_packet(pos).expect("the chunks are loaded").0
+		self.chunk_packet_parts(pos).expect("the chunks are loaded").0.into_packet()
 	}
 
 	/// Calculate the light of a chunk, if it is not lit. This loads the chunk if necessary.
@@ -634,6 +634,7 @@ impl Instance {
 			// Changes before the light are in the new light.
 			self.ensure_loaded(pos).take_light_changes();
 			Engine::new(&self.chunks, &mut self.light, &self.dimension_type).light_chunk(pos);
+			self.frames.lit_inline(pos);
 		}
 	}
 

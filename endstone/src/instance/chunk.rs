@@ -247,7 +247,7 @@ impl Section {
 
 	/// True if the two sections have the same blocks for sure, with no compare of each block:
 	/// the same single state, or the same shared array.
-	fn same_blocks(&self, other: &Section) -> bool {
+	pub(crate) fn same_blocks(&self, other: &Section) -> bool {
 		match (&self.blocks, &other.blocks) {
 			(Blocks::Single(a), Blocks::Single(b)) => a == b,
 			(Blocks::Full(a), Blocks::Full(b)) => Arc::ptr_eq(a, b),
@@ -676,25 +676,56 @@ impl Chunk {
 	/// The chunk data of the Chunk Data and Update Light packet. The block entities have all
 	/// their data.
 	pub fn to_packet_data(&self) -> ChunkData {
-		let block_entities = self
-			.block_entities
-			.iter()
-			.filter_map(|(&(y, z, x), entity)| {
-				Some(packet::BlockEntity {
-					packed_xz: PackedXZ::new(x, z).ok()?,
-					y: i16::try_from(y).ok()?,
-					typ: VarInt(entity.kind as i32),
-					data: entity.data.clone(),
-				})
-			})
-			.collect();
-		ChunkData {
-			heightmaps: PrefixedArray::new(vec![]),
-			data: ChunkByteData {
-				data: self.sections.iter().map(Section::to_packet).collect(),
-			},
-			block_entities: PrefixedArray::new(block_entities),
+		packet_data(&self.sections, self.block_entities.iter().map(|(key, entity)| (*key, entity.clone())))
+	}
+
+	/// A copy of the blocks, biomes and block entities that a chunk packet shows. The copy shares
+	/// the block arrays of the sections (copy on write), so it is cheap. A later change to the
+	/// chunk copies only the changed section and does not change the snapshot.
+	pub(crate) fn snapshot(&self) -> ChunkSnapshot {
+		ChunkSnapshot {
+			sections: self.sections.clone(),
+			block_entities: self.block_entities.iter().map(|(key, entity)| (*key, entity.clone())).collect(),
 		}
+	}
+}
+
+/// The contents of a chunk at one time, for a chunk packet that a worker thread makes. See
+/// `Chunk::snapshot`.
+#[derive(Debug, Clone)]
+pub(crate) struct ChunkSnapshot {
+	sections: Vec<Section>,
+	block_entities: Vec<(BlockEntityKey, BlockEntity)>,
+}
+
+impl ChunkSnapshot {
+	/// The chunk data of the Chunk Data and Update Light packet, the same as
+	/// `Chunk::to_packet_data` at the time of the snapshot. This makes the palettes of each
+	/// section, so it runs on a worker thread.
+	pub(crate) fn into_packet_data(self) -> ChunkData {
+		packet_data(&self.sections, self.block_entities)
+	}
+}
+
+/// The chunk data of a chunk packet from its sections and block entities.
+fn packet_data(sections: &[Section], block_entities: impl IntoIterator<Item = (BlockEntityKey, BlockEntity)>) -> ChunkData {
+	let block_entities = block_entities
+		.into_iter()
+		.filter_map(|((y, z, x), entity)| {
+			Some(packet::BlockEntity {
+				packed_xz: PackedXZ::new(x, z).ok()?,
+				y: i16::try_from(y).ok()?,
+				typ: VarInt(entity.kind as i32),
+				data: entity.data,
+			})
+		})
+		.collect();
+	ChunkData {
+		heightmaps: PrefixedArray::new(vec![]),
+		data: ChunkByteData {
+			data: sections.iter().map(Section::to_packet).collect(),
+		},
+		block_entities: PrefixedArray::new(block_entities),
 	}
 }
 
@@ -783,6 +814,21 @@ mod tests {
 		assert_eq!(back.sections()[4].biomes[0], 7);
 		assert!(!back.needs_save());
 		assert!(Chunk::from_packet_data(ChunkPos::default(), &DimensionType::THE_END, &c.to_packet_data()).is_err());
+	}
+
+	#[test]
+	fn a_snapshot_keeps_the_blocks_at_its_time() {
+		let mut c = chunk();
+		c.set_block(0, 0, 0, STONE);
+		let before = c.to_packet_data();
+		let snapshot = c.snapshot();
+		assert!(snapshot.sections[4].same_blocks(&c.sections()[4]), "the snapshot shares the array");
+
+		c.start_tracking();
+		c.set_block(1, 0, 0, STONE);
+		assert!(!snapshot.sections[4].same_blocks(&c.sections()[4]), "the change copies the section");
+		assert_eq!(snapshot.into_packet_data(), before);
+		assert_ne!(c.to_packet_data(), before);
 	}
 
 	#[test]

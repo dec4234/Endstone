@@ -14,8 +14,14 @@
 //! in the two directions. The light is then correct for all lit chunks. Block changes in lit chunks
 //! are collected and processed at the end of the tick: first the old light is removed around the
 //! changed blocks, then the light is added again from the sources and from the light around.
+//!
+//! The light of a new chunk is calculated in two steps. First the chunk is lit alone, as if no
+//! other chunk is lit (`light_alone`). This step reads only a copy of the blocks of the chunk, so
+//! a worker thread can do it. Then the instance adds the light (`Engine::add_lit`): the light at
+//! the borders with the lit neighbors goes across in the two directions. The result is the same as
+//! with one step, because light only goes to the highest level that its sources give.
 
-use crate::instance::chunk::{Chunk, ChunkPos, SECTION_BLOCKS};
+use crate::instance::chunk::{Chunk, ChunkPos, SECTION_BLOCKS, Section};
 use crate::instance::dimension::DimensionType;
 use sandstone::protocol::game::world::block_state_table::{LIGHT_OCCLUSION_SHAPES, STATE_LIGHT, STATE_LIGHT_OCCLUSION};
 use sandstone::protocol::game::world::block_states::AIR;
@@ -24,6 +30,7 @@ use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::util::java::bitset::BitSet;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 /// How an instance gets the light of its blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -44,8 +51,9 @@ enum Nibbles {
 	/// All values are the same.
 	Uniform(u8),
 	/// Two values in each byte. The block index is the same as for blocks (YZX). An even index
-	/// is the low 4 bits (the vanilla and protocol order).
-	Full(Box<[u8; SECTION_BLOCKS / 2]>),
+	/// is the low 4 bits (the vanilla and protocol order). The array is shared (copy on write), so
+	/// a copy of the light for a chunk packet is cheap.
+	Full(Arc<[u8; SECTION_BLOCKS / 2]>),
 }
 
 impl Nibbles {
@@ -62,9 +70,10 @@ impl Nibbles {
 			return false;
 		}
 		if let Nibbles::Uniform(fill) = *self {
-			*self = Nibbles::Full(Box::new([fill | fill << 4; SECTION_BLOCKS / 2]));
+			*self = Nibbles::Full(Arc::new([fill | fill << 4; SECTION_BLOCKS / 2]));
 		}
 		let Nibbles::Full(data) = self else { unreachable!() };
+		let data = Arc::make_mut(data);
 		let shift = (index & 1) << 2;
 		data[index >> 1] = (data[index >> 1] & !(15 << shift)) | (value << shift);
 		true
@@ -201,12 +210,43 @@ impl LightStore {
 		out
 	}
 
-	/// The light data of a full chunk packet. The changes of the chunk stay: the other clients
-	/// that have the chunk get them with `take_updates`, and so does this client, if it gets the
-	/// packet before them.
-	pub(crate) fn chunk_data(&self, pos: ChunkPos, dimension: &DimensionType) -> Option<LightData> {
-		Some(light_data(self.get(pos)?, dimension, None))
+	/// A copy of the light of a lit chunk for a full chunk packet. The changes of the chunk stay:
+	/// the other clients that have the chunk get them with `take_updates`, and so does this
+	/// client, if it gets the packet before them.
+	pub(crate) fn snapshot(&self, pos: ChunkPos, dimension: &DimensionType) -> Option<LightSnapshot> {
+		Some(LightSnapshot {
+			light: self.get(pos)?.clone(),
+			dimension: *dimension,
+		})
 	}
+}
+
+/// The light of a lit chunk at one time, for a chunk packet that a worker thread makes. It shares
+/// the light arrays with the chunk (copy on write), so it is cheap. A later light change copies
+/// only the changed section and does not change the snapshot.
+#[derive(Debug, Clone)]
+pub(crate) struct LightSnapshot {
+	light: ChunkLight,
+	dimension: DimensionType,
+}
+
+impl LightSnapshot {
+	/// The light data of the chunk packet. This copies the light arrays, so it runs on a worker
+	/// thread.
+	pub(crate) fn into_light_data(self) -> LightData {
+		light_data(&self.light, &self.dimension, None)
+	}
+}
+
+/// Calculate the light of a chunk alone, as if no other chunk is lit. `Engine::add_lit` adds the
+/// result to the instance. This reads only `sections`, so it can run on a worker thread.
+pub(crate) fn light_alone(pos: ChunkPos, sections: &[Section], dimension: &DimensionType) -> ChunkLight {
+	let mut store = LightStore::default();
+	let key = store.lights.insert(ChunkLight::new(sections.len(), dimension.has_skylight));
+	store.keys.insert(pos, key);
+	let mut engine = Engine::with_blocks(BlockSource::One(pos, sections), &mut store, dimension);
+	engine.light_own(key, pos, sections);
+	store.lights.remove(key).unwrap_or_else(|| ChunkLight::new(sections.len(), dimension.has_skylight))
 }
 
 /// The section and the block index of a block in its chunk.
@@ -256,40 +296,65 @@ fn propagated(kind: Kind, level: u8, to: i32, d: usize) -> u8 {
 #[derive(Clone, Copy)]
 struct Cell<'a> {
 	key: LightKey,
-	chunk: &'a Chunk,
+	sections: &'a [Section],
 	section: usize,
 	index: usize,
 }
 
 impl Cell<'_> {
 	fn state(&self) -> i32 {
-		self.chunk.sections()[self.section].state_at(self.index)
+		self.sections[self.section].state_at(self.index)
+	}
+}
+
+/// The blocks that the engine reads.
+#[derive(Clone, Copy)]
+enum BlockSource<'a> {
+	/// The loaded chunks of an instance.
+	Instance(&'a HashMap<ChunkPos, Chunk>),
+	/// The sections of one chunk (`light_alone`).
+	One(ChunkPos, &'a [Section]),
+}
+
+impl<'a> BlockSource<'a> {
+	fn sections(self, pos: ChunkPos) -> Option<&'a [Section]> {
+		match self {
+			BlockSource::Instance(chunks) => chunks.get(&pos).map(Chunk::sections),
+			BlockSource::One(own, sections) => (own == pos).then_some(sections),
+		}
 	}
 }
 
 /// The light calculation of one instance: it reads the blocks and changes the light of the lit
 /// chunks.
 pub(crate) struct Engine<'a> {
-	chunks: &'a HashMap<ChunkPos, Chunk>,
+	blocks: BlockSource<'a>,
 	store: &'a mut LightStore,
+	dimension: DimensionType,
 	min_y: i32,
 	max_y: i32,
 	has_sky: bool,
 	/// The last chunk that `cell` found. Most steps stay in the same chunk.
-	cache: Option<(ChunkPos, LightKey, &'a Chunk)>,
+	cache: Option<(ChunkPos, LightKey, &'a [Section])>,
 }
 
 impl<'a> Engine<'a> {
 	pub(crate) fn new(chunks: &'a HashMap<ChunkPos, Chunk>, store: &'a mut LightStore, dimension: &DimensionType) -> Self {
+		Self::with_blocks(BlockSource::Instance(chunks), store, dimension)
+	}
+
+	fn with_blocks(blocks: BlockSource<'a>, store: &'a mut LightStore, dimension: &DimensionType) -> Self {
 		Self {
-			chunks,
+			blocks,
 			store,
+			dimension: *dimension,
 			min_y: dimension.min_y,
 			max_y: dimension.min_y + dimension.height,
 			has_sky: dimension.has_skylight,
 			cache: None,
 		}
 	}
+
 
 	fn kinds(&self) -> &'static [Kind] {
 		if self.has_sky {
@@ -305,19 +370,19 @@ impl<'a> Engine<'a> {
 			return None;
 		}
 		let pos = ChunkPos::of_block(x, z);
-		let (key, chunk) = match self.cache {
-			Some((cached, key, chunk)) if cached == pos => (key, chunk),
+		let (key, sections) = match self.cache {
+			Some((cached, key, sections)) if cached == pos => (key, sections),
 			_ => {
 				let key = *self.store.keys.get(&pos)?;
-				let chunk = self.chunks.get(&pos)?;
-				self.cache = Some((pos, key, chunk));
-				(key, chunk)
+				let sections = self.blocks.sections(pos)?;
+				self.cache = Some((pos, key, sections));
+				(key, sections)
 			}
 		};
 		let (section, index) = local(x, y, z, self.min_y);
 		Some(Cell {
 			key,
-			chunk,
+			sections,
 			section,
 			index,
 		})
@@ -439,27 +504,52 @@ impl<'a> Engine<'a> {
 	/// Calculate the light of a loaded chunk that is not lit, and make it lit. The light of the
 	/// lit neighbors goes into it, and its light goes into them.
 	pub(crate) fn light_chunk(&mut self, pos: ChunkPos) {
-		let Some(chunk) = self.chunks.get(&pos) else { return };
 		if self.store.is_lit(pos) {
 			return;
 		}
-		let sections = chunk.sections().len();
-		let mut light = ChunkLight::new(sections, self.has_sky);
+		let Some(sections) = self.blocks.sections(pos) else { return };
+		let light = light_alone(pos, sections, &self.dimension);
+		self.add_lit(pos, light);
+	}
+
+	/// Make a loaded chunk lit with the light that `light_alone` calculated from its current
+	/// blocks. The light of the lit neighbors goes into it, and its light goes into them. This does
+	/// nothing if the chunk is lit or not loaded, or if `light` has a wrong number of sections.
+	pub(crate) fn add_lit(&mut self, pos: ChunkPos, mut light: ChunkLight) {
+		let sections = self.dimension.section_count();
+		if self.store.is_lit(pos)
+			|| self.blocks.sections(pos).is_none()
+			|| light.block.len() != sections
+			|| light.sky.len() != if self.has_sky { sections } else { 0 }
+		{
+			return;
+		}
 		light.revision = self.store.next_revision();
 		let key = self.store.lights.insert(light);
 		self.store.keys.insert(pos, key);
 		self.cache = None;
+		for &kind in self.kinds() {
+			let mut queue = VecDeque::new();
+			self.border(kind, pos, &mut queue);
+			self.increase(kind, &mut queue);
+		}
+		// The client gets the full light of the new chunk with its chunk packet.
+		self.store.lights[key].dirty.fill(false);
+	}
+
+	/// Light a chunk from its own blocks only: the sky light from above and the light of the
+	/// blocks that give light. `key` must be the light of the chunk, with all levels 0.
+	fn light_own(&mut self, key: LightKey, pos: ChunkPos, sections: &[Section]) {
 		let (bx, bz) = (pos.x * 16, pos.z * 16);
 
 		if self.has_sky {
 			let mut queue = VecDeque::new();
-			self.seed_sky(key, chunk, bx, bz, &mut queue);
-			self.border(Kind::Sky, pos, &mut queue);
+			self.seed_sky(key, sections, bx, bz, &mut queue);
 			self.increase(Kind::Sky, &mut queue);
 		}
 
 		let mut queue = VecDeque::new();
-		for (s, section) in chunk.sections().iter().enumerate() {
+		for (s, section) in sections.iter().enumerate() {
 			let base_y = self.min_y + s as i32 * 16;
 			let single = section.single_state();
 			if single.is_some_and(|state| emission(state) == 0) {
@@ -473,17 +563,13 @@ impl<'a> Engine<'a> {
 				}
 			}
 		}
-		self.border(Kind::Block, pos, &mut queue);
 		self.increase(Kind::Block, &mut queue);
-
-		// The client gets the full light of the new chunk with its chunk packet.
 		self.store.lights[key].dirty.fill(false);
 	}
 
 	/// Set sky light 15 from the top of each column down to the first block that stops it, and
 	/// queue the blocks that can give light to their neighbors.
-	fn seed_sky(&mut self, key: LightKey, chunk: &Chunk, bx: i32, bz: i32, queue: &mut VecDeque<(i32, i32, i32)>) {
-		let sections = chunk.sections();
+	fn seed_sky(&mut self, key: LightKey, sections: &[Section], bx: i32, bz: i32, queue: &mut VecDeque<(i32, i32, i32)>) {
 		// The lowest Y with light 15 in each column (z * 16 + x).
 		let mut bottom = [self.max_y; 256];
 		let mut top_section = sections.len();
@@ -889,6 +975,70 @@ mod tests {
 		fn surface_y(&self, _x: i32, _z: i32) -> i32 {
 			64
 		}
+	}
+
+	fn all_levels(instance: &Instance, chunks: i32) -> Vec<(Option<u8>, Option<u8>)> {
+		let mut out = Vec::new();
+		for x in -chunks * 16..(chunks + 1) * 16 {
+			for z in -chunks * 16..(chunks + 1) * 16 {
+				for y in -64..80 {
+					let pos = BlockPos::new(x, y, z);
+					out.push((instance.sky_light(pos), instance.block_light(pos)));
+				}
+			}
+		}
+		out
+	}
+
+	/// Each chunk is lit alone, and then its light goes across its borders. This is correct only
+	/// if the order of the chunks does not change the light.
+	#[test]
+	fn the_order_of_the_chunks_does_not_change_the_light() {
+		let mut rows = Instance::new(DimensionType::OVERWORLD, Caves);
+		light_around(&mut rows, 1);
+		let mut other = Instance::new(DimensionType::OVERWORLD, Caves);
+		for (x, z) in [(0, 0), (1, 1), (-1, -1), (1, -1), (-1, 1), (0, 1), (1, 0), (0, -1), (-1, 0)] {
+			other.light_chunk(ChunkPos::new(x, z));
+		}
+		assert!(all_levels(&rows, 1) == all_levels(&other, 1), "the two orders give other light");
+	}
+
+	/// The worker path: a light job gives the same light as the game thread, and its result is
+	/// dropped if the blocks changed while it ran.
+	#[test]
+	fn a_light_job_gives_the_same_light_and_is_dropped_after_a_change() {
+		let mut inline = Instance::new(DimensionType::OVERWORLD, Caves);
+		light_around(&mut inline, 1);
+
+		let mut worker = Instance::new(DimensionType::OVERWORLD, Caves);
+		let mut lit = Vec::new();
+		for x in -1..=1 {
+			for z in -1..=1 {
+				let pos = ChunkPos::new(x, z);
+				worker.load_chunk(pos);
+				let job = worker.start_light(pos).expect("the chunk is loaded and not lit");
+				assert!(worker.start_light(pos).is_none(), "one job for each chunk");
+				let light = Some(job.run());
+				lit.push(crate::instance::stream::LitChunk {
+					pos,
+					sections: job.sections,
+					light,
+				});
+			}
+		}
+		// A change in chunk 1, 1 after its job started.
+		worker.set_block(BlockPos::new(20, -10, 20), TORCH);
+		inline.set_block(BlockPos::new(20, -10, 20), TORCH);
+		worker.finish_lights(lit);
+		let changed = ChunkPos::new(1, 1);
+		assert!(!worker.light.is_lit(changed), "the result of the changed chunk is dropped");
+		assert!(worker.frames.needs_inline_light(changed));
+		assert!(worker.start_light(changed).is_none(), "the next light runs on the game thread");
+		worker.light_chunk(changed);
+		assert!(!worker.frames.needs_inline_light(changed));
+
+		inline.update_light();
+		assert!(all_levels(&worker, 1) == all_levels(&inline, 1), "the worker light is not the same as the inline light");
 	}
 
 	/// A player that joins with view distance 10 gets 441 chunks. Each one is lit before its send.
