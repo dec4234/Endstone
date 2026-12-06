@@ -96,7 +96,11 @@ fn jar_templates(jar: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 	outer.by_name("META-INF/versions.list").map_err(zip_error)?.read_to_string(&mut list).map_err(|e| e.to_string())?;
 	let inner_path = list.lines().find_map(|l| l.split('\t').nth(2)).ok_or("META-INF/versions.list is empty")?;
 	let mut inner_bytes = Vec::new();
-	outer.by_name(&format!("META-INF/versions/{inner_path}")).map_err(zip_error)?.read_to_end(&mut inner_bytes).map_err(|e| e.to_string())?;
+	outer
+		.by_name(&format!("META-INF/versions/{inner_path}"))
+		.map_err(zip_error)?
+		.read_to_end(&mut inner_bytes)
+		.map_err(|e| e.to_string())?;
 	let mut inner = zip::ZipArchive::new(Cursor::new(inner_bytes)).map_err(zip_error)?;
 	let mut templates = Vec::new();
 	for i in 0..inner.len() {

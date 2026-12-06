@@ -185,5 +185,9 @@ impl Ore {
 /// `Math.round(float)`: the nearest integer, with halves up.
 fn java_round(value: f32) -> i32 {
 	let floor = value.floor();
-	if value - floor >= 0.5 { floor as i32 + 1 } else { floor as i32 }
+	if value - floor >= 0.5 {
+		floor as i32 + 1
+	} else {
+		floor as i32
+	}
 }

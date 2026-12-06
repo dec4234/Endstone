@@ -34,5 +34,5 @@ md-5 = "0.11"
 
 # Use the local sandstone copy in ../ironcraft while its command changes are not on GitHub.
 # Remove this block, then run `cargo update -p sandstone`, to use the GitHub version again.
-[patch."https://github.com/dec4234/sandstone"]
-sandstone = { path = "../ironcraft/sandstone" }
+#[patch."https://github.com/dec4234/sandstone"]
+#sandstone = { path = "../ironcraft/sandstone" }

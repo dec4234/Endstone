@@ -204,7 +204,18 @@ fn built_in_templates_read() {
 	for id in &ids {
 		assert!(templates.get(id).is_some(), "{id} does not read");
 	}
-	for folder in ["village", "woodland_mansion", "ancient_city", "trial_chambers", "trail_ruins", "end_city", "bastion", "nether_fossils", "shipwreck", "igloo"] {
+	for folder in [
+		"village",
+		"woodland_mansion",
+		"ancient_city",
+		"trial_chambers",
+		"trail_ruins",
+		"end_city",
+		"bastion",
+		"nether_fossils",
+		"shipwreck",
+		"igloo",
+	] {
 		assert!(ids.iter().any(|id| id.starts_with(&format!("minecraft:{folder}/"))), "no {folder} templates");
 	}
 }
@@ -242,4 +253,3 @@ fn start_boxes_match_the_dump() {
 	}
 	assert!(table.values().all(|(ok, total)| ok == total));
 }
-

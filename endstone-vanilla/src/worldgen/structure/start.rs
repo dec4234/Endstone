@@ -5,7 +5,9 @@
 use super::data::REQUIRED_OCEAN_MONUMENT_SURROUNDING;
 use super::scattered::{BuriedTreasure, DesertPyramid, JungleTemple, SwampHut};
 use super::templates::{self, TemplatePiece};
-use super::{BoundingBox, JigsawStructure, Mirror, Piece, PortalPlacement, Rotation, RuinedPortalSetup, StartHeight, StructureDef, StructureKind, StructureSource, StructureState, TryResult, template_box};
+use super::{
+	BoundingBox, JigsawStructure, Mirror, Piece, PortalPlacement, Rotation, RuinedPortalSetup, StartHeight, StructureDef, StructureKind, StructureSource, StructureState, TryResult, template_box,
+};
 use super::{end_city, jigsaw, mansion, mineshaft, monument, stronghold};
 use crate::worldgen::feature::HeightmapType;
 use crate::worldgen::random::{LegacyRandom, Random, RandomSource, WorldgenRandom};

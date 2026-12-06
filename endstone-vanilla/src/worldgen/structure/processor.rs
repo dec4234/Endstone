@@ -255,7 +255,15 @@ impl Processor {
 	}
 
 	/// `processBlock`. `template_pos` is the position of the block in the template.
-	pub fn process<R: RandomSource>(&self, region: &mut Region, _position: (i32, i32, i32), reference: (i32, i32, i32), template_pos: (i32, i32, i32), block: Processed, shared: Option<&mut R>) -> Option<Processed> {
+	pub fn process<R: RandomSource>(
+		&self,
+		region: &mut Region,
+		_position: (i32, i32, i32),
+		reference: (i32, i32, i32),
+		template_pos: (i32, i32, i32),
+		block: Processed,
+		shared: Option<&mut R>,
+	) -> Option<Processed> {
 		match self {
 			Self::Nop
 			| Self::Capped {
@@ -330,15 +338,13 @@ impl Processor {
 				})
 			}
 			Self::Protected(tag) => (!in_tag(tag, region.block(block.pos.0, block.pos.1, block.pos.2))).then_some(block),
-			Self::Age(mossiness) => {
-				match shared {
-					Some(random) => Some(block_age(block, *mossiness, random)),
-					None => {
-						let mut own = PlaceSettings::random(block.pos);
-						Some(block_age(block, *mossiness, &mut own))
-					}
+			Self::Age(mossiness) => match shared {
+				Some(random) => Some(block_age(block, *mossiness, random)),
+				None => {
+					let mut own = PlaceSettings::random(block.pos);
+					Some(block_age(block, *mossiness, &mut own))
 				}
-			}
+			},
 			Self::Blackstone => Some(blackstone(block)),
 			Self::LavaSubmerged => {
 				let was_lava = block_name(region.block(block.pos.0, block.pos.1, block.pos.2)) == Some("minecraft:lava");
@@ -355,7 +361,15 @@ impl Processor {
 	}
 
 	/// `finalizeProcessing` (only `capped` changes the list).
-	fn finalize<R: RandomSource>(&self, shared: &mut Option<&mut R>, region: &mut Region, position: (i32, i32, i32), reference: (i32, i32, i32), original: &[&BlockInfo], mut processed: Vec<Processed>) -> Vec<Processed> {
+	fn finalize<R: RandomSource>(
+		&self,
+		shared: &mut Option<&mut R>,
+		region: &mut Region,
+		position: (i32, i32, i32),
+		reference: (i32, i32, i32),
+		original: &[&BlockInfo],
+		mut processed: Vec<Processed>,
+	) -> Vec<Processed> {
 		let Self::Capped {
 			delegate,
 			min,
@@ -504,7 +518,14 @@ fn blackstone(block: Processed) -> Processed {
 }
 
 /// `processBlockInfos`: the world position of each block and the processors.
-pub fn process_blocks<R: RandomSource>(region: &mut Region, position: (i32, i32, i32), reference: (i32, i32, i32), settings: &PlaceSettings, blocks: &[BlockInfo], mut shared: Option<&mut R>) -> Vec<Processed> {
+pub fn process_blocks<R: RandomSource>(
+	region: &mut Region,
+	position: (i32, i32, i32),
+	reference: (i32, i32, i32),
+	settings: &PlaceSettings,
+	blocks: &[BlockInfo],
+	mut shared: Option<&mut R>,
+) -> Vec<Processed> {
 	let only_in_chunk = !settings.processors.iter().any(Processor::entire_piece);
 	let mut original: Vec<&BlockInfo> = Vec::new();
 	let mut processed: Vec<Processed> = Vec::new();
@@ -708,7 +729,10 @@ fn place_entities(region: &mut Region, template: &StructureTemplate, position: (
 			data.remove(key);
 		}
 		if data.get("block_pos").is_some() {
-			data.add("block_pos", NbtTag::IntArray(sandstone::protocol_types::datatypes::nbt::NbtIntArray::new(vec![block_pos.0, block_pos.1, block_pos.2])));
+			data.add(
+				"block_pos",
+				NbtTag::IntArray(sandstone::protocol_types::datatypes::nbt::NbtIntArray::new(vec![block_pos.0, block_pos.1, block_pos.2])),
+			);
 		}
 		let mut entity = GeneratedEntity::new(kind, endstone::Vec3::new(pos.0, pos.1, pos.2));
 		entity.yaw = entity_yaw(yaw, settings.mirror, settings.rotation);

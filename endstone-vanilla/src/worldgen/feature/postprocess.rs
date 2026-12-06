@@ -176,7 +176,16 @@ impl FluidState {
 			Kind::Water => WATER,
 			Kind::Lava => LAVA,
 		};
-		let level = if self.source { 0 } else { 8 - self.amount.min(8) + if self.falling { 8 } else { 0 } };
+		let level = if self.source {
+			0
+		} else {
+			8 - self.amount.min(8)
+				+ if self.falling {
+					8
+				} else {
+					0
+				}
+		};
 		with_property(block, "level", &level.to_string()).unwrap_or(block)
 	}
 
@@ -482,7 +491,11 @@ impl Writer<'_, '_> {
 
 	/// `spreadToSides`.
 	fn spread_to_sides(&mut self, kind: &Fluid, pos: Pos, fluid: FluidState, state: i32) {
-		let amount = if fluid.falling { 7 } else { fluid.amount as i32 - kind.drop_off as i32 };
+		let amount = if fluid.falling {
+			7
+		} else {
+			fluid.amount as i32 - kind.drop_off as i32
+		};
 		if amount <= 0 {
 			return;
 		}
@@ -605,15 +618,18 @@ fn is_plant(state: i32) -> bool {
 			block_name(state),
 			Some(
 				"minecraft:short_grass"
-					| "minecraft:fern" | "minecraft:tall_grass"
+					| "minecraft:fern"
+					| "minecraft:tall_grass"
 					| "minecraft:large_fern"
 					| "minecraft:dead_bush"
-					| "minecraft:bush" | "minecraft:short_dry_grass"
+					| "minecraft:bush"
+					| "minecraft:short_dry_grass"
 					| "minecraft:tall_dry_grass"
 					| "minecraft:firefly_bush"
 					| "minecraft:sweet_berry_bush"
 					| "minecraft:leaf_litter"
-					| "minecraft:azalea" | "minecraft:flowering_azalea"
+					| "minecraft:azalea"
+					| "minecraft:flowering_azalea"
 			)
 		)
 }

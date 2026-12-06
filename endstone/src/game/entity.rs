@@ -116,7 +116,9 @@ impl GameContext {
 		let mut spawned = Vec::new();
 		let ids: Vec<InstanceId> = self.instances.iter().map(|(id, _)| id).collect();
 		for instance in ids {
-			let Some(pending) = self.instances.get_mut(instance).map(|i| i.take_generated_entities()) else { continue };
+			let Some(pending) = self.instances.get_mut(instance).map(|i| i.take_generated_entities()) else {
+				continue;
+			};
 			for (chunk, entities) in pending {
 				for generated in entities {
 					let entity = Entity::new(generated.kind, generated.position).with_rotation(generated.yaw, generated.pitch);
@@ -917,7 +919,8 @@ mod tests {
 		let instance = ctx.instances.add(crate::Instance::new(crate::instance::dimension::DimensionType::THE_END, CrystalGenerator));
 		let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
 		let seen = events.clone();
-		ctx.events.on(move |_: &mut GameContext, e: &mut crate::event::GeneratedEntitySpawn| seen.lock().unwrap().push((e.entity, e.chunk)));
+		ctx.events
+			.on(move |_: &mut GameContext, e: &mut crate::event::GeneratedEntitySpawn| seen.lock().unwrap().push((e.entity, e.chunk)));
 		ctx.instances.get_mut(instance).unwrap().load_chunk(ChunkPos::new(0, 0));
 		ctx.spawn_generated_entities();
 		ctx.spawn_generated_entities();

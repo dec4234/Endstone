@@ -25,7 +25,11 @@ fn base(feature: &str, x: i32, y: i32, _z: i32) -> i32 {
 	if y >= 80 {
 		return NETHERRACK;
 	}
-	let floor = if x < 0 { 28 } else { 40 };
+	let floor = if x < 0 {
+		28
+	} else {
+		40
+	};
 	if y == floor {
 		let top = match feature {
 			"crimson_fungi" => "minecraft:crimson_nylium",
@@ -140,7 +144,11 @@ fn nether_feature_order_matches_vanilla() {
 		let mut w = line.split(' ');
 		let step: usize = w.next().unwrap().parse().unwrap();
 		let want: Vec<&str> = w.collect();
-		let got = if step < steps.step_count() { steps.step_keys(step) } else { Vec::new() };
+		let got = if step < steps.step_count() {
+			steps.step_keys(step)
+		} else {
+			Vec::new()
+		};
 		assert_eq!(got, want, "step {step}");
 		checked += 1;
 	}

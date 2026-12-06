@@ -487,7 +487,21 @@ impl CanyonCarver {
 
 	/// `doCarve`.
 	#[allow(clippy::too_many_arguments)]
-	fn do_carve(&self, context: &GenerationContext, chunk: ChunkPos, seed: i64, mut x: f64, mut y: f64, mut z: f64, thickness: f32, mut yaw: f32, mut pitch: f32, count: i32, y_scale: f64, mask: &mut CarvingMask) {
+	fn do_carve(
+		&self,
+		context: &GenerationContext,
+		chunk: ChunkPos,
+		seed: i64,
+		mut x: f64,
+		mut y: f64,
+		mut z: f64,
+		thickness: f32,
+		mut yaw: f32,
+		mut pitch: f32,
+		count: i32,
+		y_scale: f64,
+		mask: &mut CarvingMask,
+	) {
 		let mut random = LegacyRandom::new(seed);
 		let width_factors = self.width_factors(context, &mut random);
 		let mut yaw_delta = 0.0f32;

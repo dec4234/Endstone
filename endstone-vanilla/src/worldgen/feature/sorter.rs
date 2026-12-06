@@ -71,7 +71,13 @@ impl FeatureSteps {
 
 		// `Graph.depthFirstSearch` from each node in the order of the map. Vanilla fails on a
 		// cycle. Here a node in progress is skipped.
-		fn visit(node: (usize, usize), edges: &BTreeMap<(usize, usize), BTreeSet<(usize, usize)>>, discovered: &mut BTreeSet<(usize, usize)>, visiting: &mut BTreeSet<(usize, usize)>, out: &mut Vec<(usize, usize)>) {
+		fn visit(
+			node: (usize, usize),
+			edges: &BTreeMap<(usize, usize), BTreeSet<(usize, usize)>>,
+			discovered: &mut BTreeSet<(usize, usize)>,
+			visiting: &mut BTreeSet<(usize, usize)>,
+			out: &mut Vec<(usize, usize)>,
+		) {
 			if discovered.contains(&node) || visiting.contains(&node) {
 				return;
 			}

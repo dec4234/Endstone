@@ -162,7 +162,11 @@ impl NetherGenerator {
 			Vec::new()
 		} else {
 			let volume = DensityVolume::new(1, height, 1, x, min_y, z);
-			self.densities(&mut SamplerContext::cached(), &volume).into_iter().enumerate().map(|(y, density)| substance(x, min_y + y as i32, z, density)).collect()
+			self.densities(&mut SamplerContext::cached(), &volume)
+				.into_iter()
+				.enumerate()
+				.map(|(y, density)| substance(x, min_y + y as i32, z, density))
+				.collect()
 		};
 		NoiseColumn {
 			min_y,

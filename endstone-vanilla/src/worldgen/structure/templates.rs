@@ -2,12 +2,12 @@
 //! shipwrecks, the ocean ruins, and the ruined portals. `end_city` has the end cities, and
 //! `mansion` has the woodland mansions.
 
+use super::blockstate::rotate_state;
 use super::piece::{PieceBase, PieceOps, st, with};
 use super::processor::{IGNORE_STRUCTURE_AND_AIR, IGNORE_STRUCTURE_BLOCK, PlaceSettings, PosTest, Processor, Rule, RuleTest, filter_blocks, in_tag, place_in_world};
 use super::template::{StructureTemplate, StructureTemplates};
 use super::{BoundingBox, Direction, Mirror, PortalPlacement, Rotation, template_box, transform};
 use crate::worldgen::feature::{HeightmapType, Region};
-use super::blockstate::rotate_state;
 use crate::worldgen::random::{LegacyRandom, RandomSource};
 use endstone::instance::block::{block_name, is_air, parse_state};
 use endstone::instance::placement::is_face_sturdy;

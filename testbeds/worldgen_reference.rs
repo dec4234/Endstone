@@ -48,6 +48,7 @@ use endstone::instance::generator::{ChunkGenerator, VoidGenerator};
 use endstone_vanilla::storage::LevelStorage;
 use endstone_vanilla::storage::level_dat::{LevelData, read_world_seed};
 use endstone_vanilla::worldgen::end::EndGenerator;
+use endstone_vanilla::worldgen::feature::TerrainSource;
 use endstone_vanilla::worldgen::nether::NetherGenerator;
 use endstone_vanilla::worldgen::overworld::OverworldGenerator;
 use endstone_vanilla::worldgen::reference::{
@@ -57,7 +58,6 @@ use endstone_vanilla::worldgen::reference::{
 	compare_nether_probes, compare_probes, dimension_type, parse_probes, parse_structure_dump, read_reference_entities, try_line,
 };
 use endstone_vanilla::worldgen::seed::parse_seed;
-use endstone_vanilla::worldgen::feature::TerrainSource;
 use endstone_vanilla::worldgen::structure::beardifier::Beardifier;
 use endstone_vanilla::worldgen::structure::template::StructureTemplates;
 use endstone_vanilla::worldgen::structure::{BoundingBox, StructureSource, StructureState, TerrainAdaptation, structure};
@@ -935,7 +935,8 @@ fn compare_nether_stages(
 							generator.decorate_chunk(*pos);
 						}
 					}
-					order.requests()
+					order
+						.requests()
 						.into_iter()
 						.map(|pos| {
 							let mut chunk = Chunk::new(pos, dimension);
@@ -1033,7 +1034,11 @@ impl Order {
 			// The chunks of the areas are the ones with all 8 neighbors in the list.
 			Self::Decorate(decorations) => {
 				let set: HashSet<_> = decorations.iter().copied().collect();
-				decorations.iter().copied().filter(|p| (-1..=1).all(|dz| (-1..=1).all(|dx| set.contains(&endstone::ChunkPos::new(p.x + dx, p.z + dz))))).collect()
+				decorations
+					.iter()
+					.copied()
+					.filter(|p| (-1..=1).all(|dz| (-1..=1).all(|dx| set.contains(&endstone::ChunkPos::new(p.x + dx, p.z + dz)))))
+					.collect()
 			}
 		}
 	}
@@ -1184,9 +1189,13 @@ fn bench(options: &Options) -> anyhow::Result<()> {
 				ms(search),
 				ms(started.elapsed())
 			);
-			bench_chunks(dimension, || OverworldGenerator::new(seed, dimension), |g, pos, stage, chunk| {
-				g.generate_stage(pos, stage, chunk);
-			})?;
+			bench_chunks(
+				dimension,
+				|| OverworldGenerator::new(seed, dimension),
+				|g, pos, stage, chunk| {
+					g.generate_stage(pos, stage, chunk);
+				},
+			)?;
 		} else {
 			let started = Instant::now();
 			let generator = NetherGenerator::new(seed, dimension);
@@ -1194,9 +1203,13 @@ fn bench(options: &Options) -> anyhow::Result<()> {
 			let started = Instant::now();
 			let spawn = generator.spawn_point();
 			println!("Arrival position: {}, {}, {}: search {:.1} ms", spawn.x, spawn.y, spawn.z, ms(started.elapsed()));
-			bench_chunks(dimension, || NetherGenerator::new(seed, dimension), |g, pos, stage, chunk| {
-				g.generate_stage(pos, stage, chunk);
-			})?;
+			bench_chunks(
+				dimension,
+				|| NetherGenerator::new(seed, dimension),
+				|g, pos, stage, chunk| {
+					g.generate_stage(pos, stage, chunk);
+				},
+			)?;
 		}
 	}
 	Ok(())
@@ -1315,7 +1328,11 @@ impl OrderDifference {
 		let (ea, eb) = (entities(a), entities(b));
 		self.block_entities += ea.iter().filter(|e| !eb.contains(e)).count() + eb.iter().filter(|e| !ea.contains(e)).count();
 		let generated = |c: &Chunk| {
-			let mut list: Vec<String> = c.generated_entities().iter().map(|e| format!("{} {:.3} {:.3} {:.3}", e.kind.name(), e.position.x, e.position.y, e.position.z)).collect();
+			let mut list: Vec<String> = c
+				.generated_entities()
+				.iter()
+				.map(|e| format!("{} {:.3} {:.3} {:.3}", e.kind.name(), e.position.x, e.position.y, e.position.z))
+				.collect();
 			list.sort();
 			list
 		};

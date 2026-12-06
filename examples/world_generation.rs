@@ -76,7 +76,11 @@ impl Plugin for WorldGeneration {
 			// Overworld, and the first place to stand near 0, 0 in the Nether.
 			let mut instance = Instance::new(dimension, vanilla_generator_with_templates(&dimension, self.seed, self.templates.clone()));
 			instance.flat = !has_vanilla_terrain(&dimension);
-			let terrain = if instance.flat { "flat layers" } else { "vanilla terrain, features, and structures" };
+			let terrain = if instance.flat {
+				"flat layers"
+			} else {
+				"vanilla terrain, features, and structures"
+			};
 			dimensions.push(Dimension {
 				name,
 				terrain,

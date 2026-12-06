@@ -23,9 +23,9 @@ use crate::text::TextComponent;
 use crate::ui::dialog::OpenDialog;
 use crate::ui::tablist::{INFO_DISPLAY_NAME, INFO_GAME_MODE, INFO_LATENCY, INFO_LISTED, INFO_ORDER};
 use crate::ui::{ParticleEffect, Sidebars, Sound, SoundCategory, Title};
-use sandstone::protocol::packets::packet_parts::{GameEventType, PlayerAbilityFlags};
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use sandstone::protocol::packets::packet_parts::player::TeleportFlags;
+use sandstone::protocol::packets::packet_parts::{GameEventType, PlayerAbilityFlags};
 use sandstone::protocol::packets::{
 	ClearTitlesPacket, CombatDeathPacket, DisconnectPlayPacket, EntityEventPacket, GameEventPacket, Packet, PlayerAbilitiesPacket, SetActionBarTextPacket, SetHealthPacket, SetHeldItemPacket,
 	SetTabListHeaderAndFooterPacket, SyncPlayerPositionPacket, SystemChatMessagePacket,

@@ -17,8 +17,8 @@ use endstone::instance::dimension::DimensionType;
 use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use endstone::{Entity, EntityBehavior, EntityId, EntityProfile, EntityType, GameContext, Hand, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
-use endstone_examples::ExampleTools;
 use endstone_admin::AdminPlugin;
+use endstone_examples::ExampleTools;
 use endstone_online::OnlineModePlugin;
 use endstone_skins::SkinsPlugin;
 
@@ -73,11 +73,7 @@ async fn main() -> anyhow::Result<()> {
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	let online = std::env::args().any(|a| a == "--online");
 
-	let mut server = Server::builder(config)
-		.plugin(ExampleTools)
-		.plugin(World)
-		.plugin(AdminPlugin::new())
-		.plugin(SkinsPlugin::new());
+	let mut server = Server::builder(config).plugin(ExampleTools).plugin(World).plugin(AdminPlugin::new()).plugin(SkinsPlugin::new());
 	if online {
 		server = server.plugin(OnlineModePlugin::new());
 	}

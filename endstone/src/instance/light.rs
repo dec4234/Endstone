@@ -355,7 +355,6 @@ impl<'a> Engine<'a> {
 		}
 	}
 
-
 	fn kinds(&self) -> &'static [Kind] {
 		if self.has_sky {
 			&[Kind::Sky, Kind::Block]
@@ -520,8 +519,12 @@ impl<'a> Engine<'a> {
 		if self.store.is_lit(pos)
 			|| self.blocks.sections(pos).is_none()
 			|| light.block.len() != sections
-			|| light.sky.len() != if self.has_sky { sections } else { 0 }
-		{
+			|| light.sky.len()
+				!= if self.has_sky {
+					sections
+				} else {
+					0
+				} {
 			return;
 		}
 		light.revision = self.store.next_revision();

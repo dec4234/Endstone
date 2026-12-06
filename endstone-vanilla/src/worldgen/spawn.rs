@@ -290,7 +290,16 @@ mod tests {
 		for x in 0..16 {
 			for z in 0..16 {
 				chunk.set_block(x, 60, z, STONE);
-				chunk.set_block(x, 61, z, if x == 0 { WATER } else { GRASS_BLOCK });
+				chunk.set_block(
+					x,
+					61,
+					z,
+					if x == 0 {
+						WATER
+					} else {
+						GRASS_BLOCK
+					},
+				);
 			}
 		}
 		assert_eq!(spawn_pos_in_chunk(&chunk, rules), Some((1, 62, 0)));

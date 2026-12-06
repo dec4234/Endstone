@@ -244,7 +244,13 @@ fn identify_rooms(from: &Grid, rooms: &mut Grid, random: &mut impl RandomSource)
 		} else {
 			y1
 		};
-		let other = |v: i32, a: i32, b: i32| if v == a { b } else { a };
+		let other = |v: i32, a: i32, b: i32| {
+			if v == a {
+				b
+			} else {
+				a
+			}
+		};
 		let mut door_flag = ROOM_DOOR_FLAG;
 		if !from.edges_to(door_x, door_y, CORRIDOR) {
 			door_x = other(door_x, x0, x1);
@@ -558,11 +564,31 @@ impl<R: RandomSource> Placer<'_, R> {
 
 		for floor in 0..3usize {
 			let rooms_of = Rooms(floor);
-			let floor_origin = above(origin, 8 * floor as i32 + if floor == 2 { 3 } else { 0 });
+			let floor_origin = above(
+				origin,
+				8 * floor as i32
+					+ if floor == 2 {
+						3
+					} else {
+						0
+					},
+			);
 			let rooms = &mansion.floor_rooms[floor];
-			let grid = if floor == 2 { third } else { base };
-			let south_piece = if floor == 0 { "carpet_south_1" } else { "carpet_south_2" };
-			let west_piece = if floor == 0 { "carpet_west_1" } else { "carpet_west_2" };
+			let grid = if floor == 2 {
+				third
+			} else {
+				base
+			};
+			let south_piece = if floor == 0 {
+				"carpet_south_1"
+			} else {
+				"carpet_south_2"
+			};
+			let west_piece = if floor == 0 {
+				"carpet_west_1"
+			} else {
+				"carpet_west_2"
+			};
 			let corridor_flag = |x: i32, y: i32| rooms.get(x, y) & ROOM_CORRIDOR_FLAG == ROOM_CORRIDOR_FLAG;
 			for y in 0..grid.height {
 				for x in 0..grid.width {
@@ -589,8 +615,16 @@ impl<R: RandomSource> Placer<'_, R> {
 				}
 			}
 
-			let wall_piece = if floor == 0 { "indoors_wall_1" } else { "indoors_wall_2" };
-			let door_piece = if floor == 0 { "indoors_door_1" } else { "indoors_door_2" };
+			let wall_piece = if floor == 0 {
+				"indoors_wall_1"
+			} else {
+				"indoors_wall_2"
+			};
+			let door_piece = if floor == 0 {
+				"indoors_door_1"
+			} else {
+				"indoors_door_2"
+			};
 			let pick = |door: Option<Door>, side: Direction| {
 				if door == Some(Door::Side(side)) {
 					door_piece
@@ -624,7 +658,11 @@ impl<R: RandomSource> Placer<'_, R> {
 					} else {
 						None
 					};
-					let room_pos = rel(rel(floor_origin, rotation.rotate(Direction::South), 8 + (y - self.start_y) * 8), rotation.rotate(Direction::East), -1 + (x - self.start_x) * 8);
+					let room_pos = rel(
+						rel(floor_origin, rotation.rotate(Direction::South), 8 + (y - self.start_y) * 8),
+						rotation.rotate(Direction::East),
+						-1 + (x - self.start_x) * 8,
+					);
 					if is_house(grid, x - 1, y) && !mansion.is_room_id(x - 1, y, floor, room_id) {
 						self.piece(pick(door, Direction::West), room_pos, rotation);
 					}

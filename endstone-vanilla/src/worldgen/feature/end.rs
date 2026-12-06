@@ -4,7 +4,7 @@
 //! The end crystals of the spikes are generated entities, and the return gateways have their
 //! exit in their block entity.
 
-use super::placement::{HeightProvider, IntProvider, Placement, PlacedFeature};
+use super::placement::{HeightProvider, IntProvider, PlacedFeature, Placement};
 use super::sorter::{BiomeFeatureList, FeatureSteps};
 use super::{Feature, HeightmapType, Region};
 use crate::worldgen::carver::UniformHeight;
@@ -22,71 +22,77 @@ pub fn end_placed_features() -> &'static [PlacedFeature] {
 
 fn placed_features() -> Vec<PlacedFeature> {
 	vec![
-	PlacedFeature {
-		key: "minecraft:end_spike",
-		feature: Feature::EndSpike,
-		placement: vec![Placement::Biome],
-	},
-	PlacedFeature {
-		key: "minecraft:end_gateway_return",
-		feature: Feature::EndGateway {
-			exit: Some((100, 50, 0)),
-			exact: true,
+		PlacedFeature {
+			key: "minecraft:end_spike",
+			feature: Feature::EndSpike,
+			placement: vec![Placement::Biome],
 		},
-		placement: vec![
-			Placement::Rarity(700),
-			Placement::InSquare,
-			Placement::Heightmap(HeightmapType::MotionBlocking),
-			Placement::Offset {
-				x: IntProvider::Constant(0),
-				y: IntProvider::Uniform {
-					min: 3,
-					max: 9,
-				},
-				z: IntProvider::Constant(0),
+		PlacedFeature {
+			key: "minecraft:end_gateway_return",
+			feature: Feature::EndGateway {
+				exit: Some((100, 50, 0)),
+				exact: true,
 			},
-			Placement::Biome,
-		],
-	},
-	PlacedFeature {
-		key: "minecraft:chorus_plant",
-		feature: Feature::ChorusPlant,
-		placement: vec![
-			Placement::Count(IntProvider::Uniform {
-				min: 0,
-				max: 4,
-			}),
-			Placement::InSquare,
-			Placement::Heightmap(HeightmapType::MotionBlocking),
-			Placement::Biome,
-		],
-	},
-	PlacedFeature {
-		key: "minecraft:end_island_decorated",
-		feature: Feature::EndIsland,
-		placement: vec![
-			Placement::Rarity(14),
-			Placement::Count(IntProvider::WeightedList(vec![(IntProvider::Constant(1), 3), (IntProvider::Constant(2), 1)])),
-			Placement::InSquare,
-			Placement::HeightRange(HeightProvider::Uniform(UniformHeight {
-				min: VerticalAnchor::Absolute(55),
-				max: VerticalAnchor::Absolute(70),
-			})),
-			Placement::Biome,
-		],
-	},
-	PlacedFeature {
-		key: "minecraft:end_platform",
-		feature: Feature::EndPlatform,
-		placement: vec![Placement::Fixed(vec![(100, 49, 0)]), Placement::Biome],
-	},
+			placement: vec![
+				Placement::Rarity(700),
+				Placement::InSquare,
+				Placement::Heightmap(HeightmapType::MotionBlocking),
+				Placement::Offset {
+					x: IntProvider::Constant(0),
+					y: IntProvider::Uniform {
+						min: 3,
+						max: 9,
+					},
+					z: IntProvider::Constant(0),
+				},
+				Placement::Biome,
+			],
+		},
+		PlacedFeature {
+			key: "minecraft:chorus_plant",
+			feature: Feature::ChorusPlant,
+			placement: vec![
+				Placement::Count(IntProvider::Uniform {
+					min: 0,
+					max: 4,
+				}),
+				Placement::InSquare,
+				Placement::Heightmap(HeightmapType::MotionBlocking),
+				Placement::Biome,
+			],
+		},
+		PlacedFeature {
+			key: "minecraft:end_island_decorated",
+			feature: Feature::EndIsland,
+			placement: vec![
+				Placement::Rarity(14),
+				Placement::Count(IntProvider::WeightedList(vec![(IntProvider::Constant(1), 3), (IntProvider::Constant(2), 1)])),
+				Placement::InSquare,
+				Placement::HeightRange(HeightProvider::Uniform(UniformHeight {
+					min: VerticalAnchor::Absolute(55),
+					max: VerticalAnchor::Absolute(70),
+				})),
+				Placement::Biome,
+			],
+		},
+		PlacedFeature {
+			key: "minecraft:end_platform",
+			feature: Feature::EndPlatform,
+			placement: vec![Placement::Fixed(vec![(100, 49, 0)]), Placement::Biome],
+		},
 	]
 }
 
 /// The features of each End biome, in the order of `TheEndBiomeSource.collectPossibleBiomes`.
 pub const END_BIOME_FEATURES: [BiomeFeatureList; 5] = [
-	("minecraft:the_end", &[&[], &[], &[], &[], &["minecraft:end_spike"], &[], &[], &[], &[], &[], &["minecraft:end_platform"]]),
-	("minecraft:end_highlands", &[&[], &[], &[], &[], &["minecraft:end_gateway_return"], &[], &[], &[], &[], &["minecraft:chorus_plant"]]),
+	(
+		"minecraft:the_end",
+		&[&[], &[], &[], &[], &["minecraft:end_spike"], &[], &[], &[], &[], &[], &["minecraft:end_platform"]],
+	),
+	(
+		"minecraft:end_highlands",
+		&[&[], &[], &[], &[], &["minecraft:end_gateway_return"], &[], &[], &[], &[], &["minecraft:chorus_plant"]],
+	),
 	("minecraft:end_midlands", &[]),
 	("minecraft:small_end_islands", &[&["minecraft:end_island_decorated"]]),
 	("minecraft:end_barrens", &[]),
@@ -165,7 +171,13 @@ fn place_spike(region: &mut Region, random: &mut WorldgenRandom, spike: &EndSpik
 	}
 	if spike.guarded {
 		let bars = state("minecraft:iron_bars");
-		let flag = |value: bool| if value { "true" } else { "false" };
+		let flag = |value: bool| {
+			if value {
+				"true"
+			} else {
+				"false"
+			}
+		};
 		for dx in -2i32..=2 {
 			for dz in -2i32..=2 {
 				for dy in 0..=3 {
@@ -258,7 +270,13 @@ fn is_chorus(state: i32) -> bool {
 
 /// `ChorusPlantBlock.getStateWithConnections` for a chorus plant at a position.
 fn chorus_plant_state(region: &Region, x: i32, y: i32, z: i32) -> i32 {
-	let flag = |value: bool| if value { "true" } else { "false" };
+	let flag = |value: bool| {
+		if value {
+			"true"
+		} else {
+			"false"
+		}
+	};
 	let down = region.block(x, y - 1, z);
 	let connections = [
 		("down", is_chorus(down) || down == END_STONE),
@@ -372,9 +390,17 @@ pub fn place_end_platform(region: &mut Region, origin: (i32, i32, i32)) -> bool 
 		for dx in -2..=2 {
 			for dy in -1..3 {
 				let (x, y, z) = (origin.0 + dx, origin.1 + dy, origin.2 + dz);
-				let block = if dy == -1 { obsidian } else { AIR };
+				let block = if dy == -1 {
+					obsidian
+				} else {
+					AIR
+				};
 				let current = region.block(x, y, z);
-				let same = if dy == -1 { current == obsidian } else { current == AIR };
+				let same = if dy == -1 {
+					current == obsidian
+				} else {
+					current == AIR
+				};
 				if !same {
 					region.set_block(x, y, z, block);
 				}
@@ -392,7 +418,10 @@ mod tests {
 	#[test]
 	fn spike_centers_match_vanilla() {
 		let centers: Vec<(i32, i32)> = end_spikes(12345).iter().map(|s| (s.center_x, s.center_z)).collect();
-		assert_eq!(centers, vec![(42, 0), (33, 24), (12, 39), (-13, 39), (-34, 24), (-42, -1), (-34, -25), (-13, -40), (12, -40), (33, -25)]);
+		assert_eq!(
+			centers,
+			vec![(42, 0), (33, 24), (12, 39), (-13, 39), (-34, 24), (-42, -1), (-34, -25), (-13, -40), (12, -40), (33, -25)]
+		);
 		let mut heights: Vec<i32> = end_spikes(12345).iter().map(|s| s.height).collect();
 		heights.sort();
 		assert_eq!(heights, (0..10).map(|s| 76 + s * 3).collect::<Vec<_>>());

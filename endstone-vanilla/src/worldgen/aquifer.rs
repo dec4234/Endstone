@@ -40,7 +40,11 @@ impl FluidStatus {
 
 	/// `at(y)`: the fluid below the fluid level, and air at and above it.
 	pub fn at(&self, y: i32) -> i32 {
-		if y < self.fluid_level { self.fluid_type } else { AIR }
+		if y < self.fluid_level {
+			self.fluid_type
+		} else {
+			AIR
+		}
 	}
 }
 
@@ -73,7 +77,11 @@ impl FluidPicker {
 /// `Aquifer.createDisabled(picker).computeSubstance`: `None` (the default block) for a density
 /// above 0, and else the fluid of the global picker.
 pub fn disabled_substance(picker: &FluidPicker, x: i32, y: i32, z: i32, density: f64) -> Option<i32> {
-	if density > 0.0 { None } else { Some(picker.compute_fluid(x, y, z).at(y)) }
+	if density > 0.0 {
+		None
+	} else {
+		Some(picker.compute_fluid(x, y, z).at(y))
+	}
 }
 
 /// The compiled functions of `Aquifer.Config` and the positional random `minecraft:aquifer`,
@@ -124,21 +132,7 @@ fn flowing_update_similarity() -> f64 {
 }
 
 /// The chunk offsets of the surface samples of `computeFluid`, in the vanilla order.
-const SURFACE_SAMPLING_OFFSETS_IN_CHUNKS: [(i32, i32); 13] = [
-	(0, 0),
-	(-2, -1),
-	(-1, -1),
-	(0, -1),
-	(1, -1),
-	(-3, 0),
-	(-2, 0),
-	(-1, 0),
-	(1, 0),
-	(-2, 1),
-	(-1, 1),
-	(0, 1),
-	(1, 1),
-];
+const SURFACE_SAMPLING_OFFSETS_IN_CHUNKS: [(i32, i32); 13] = [(0, 0), (-2, -1), (-1, -1), (0, -1), (1, -1), (-3, 0), (-2, 0), (-1, 0), (1, 0), (-2, 1), (-1, 1), (0, 1), (1, 1)];
 
 fn grid_x(x: i32) -> i32 {
 	x >> 4
@@ -216,7 +210,11 @@ fn clamped_map(value: f64, from_start: f64, from_end: f64, to_start: f64, to_end
 
 /// `Mth.clamp(double, double, double)`: `value < min ? min : Math.min(value, max)`.
 fn clamp(value: f64, min: f64, max: f64) -> f64 {
-	if value < min { min } else { java_min_f64(value, max) }
+	if value < min {
+		min
+	} else {
+		java_min_f64(value, max)
+	}
 }
 
 /// `Math.min(double, double)`: NaN if one value is NaN, and -0.0 is less than 0.0.
@@ -224,7 +222,11 @@ fn java_min_f64(a: f64, b: f64) -> f64 {
 	if a.is_nan() || b.is_nan() {
 		f64::NAN
 	} else if a == 0.0 && b == 0.0 {
-		if a.is_sign_negative() { a } else { b }
+		if a.is_sign_negative() {
+			a
+		} else {
+			b
+		}
 	} else if a <= b {
 		a
 	} else {
@@ -466,10 +468,18 @@ impl<'a> NoiseBasedAquifer<'a> {
 		let distance = half_difference - offset.abs();
 		let gradient = if offset > 0.0 {
 			let d = 0.0 + distance;
-			if d > 0.0 { d / 1.5 } else { d / 2.5 }
+			if d > 0.0 {
+				d / 1.5
+			} else {
+				d / 2.5
+			}
 		} else {
 			let d = 3.0 + distance;
-			if d > 0.0 { d / 3.0 } else { d / 10.0 }
+			if d > 0.0 {
+				d / 3.0
+			} else {
+				d / 10.0
+			}
 		};
 		let noise = if gradient < -2.0 || gradient > 2.0 {
 			0.0
@@ -535,7 +545,11 @@ impl<'a> NoiseBasedAquifer<'a> {
 			(-1.0, -1.0)
 		} else {
 			let distance_below_surface = adjust_surface_level(min_surface_level) - y;
-			let ratio = if fluid_present { clamped_map(distance_below_surface as f64, 0.0, 64.0, 1.0, 0.0) } else { 0.0 };
+			let ratio = if fluid_present {
+				clamped_map(distance_below_surface as f64, 0.0, 64.0, 1.0, 0.0)
+			} else {
+				0.0
+			};
 			let floodedness = clamp(self.samplers.fluid_level_floodedness.sample(ctx, x, y, z) as f64, -1.0, 1.0);
 			let full_threshold = map(ratio, 1.0, 0.0, -0.3, 0.8);
 			let partial_threshold = map(ratio, 1.0, 0.0, -0.8, 0.4);

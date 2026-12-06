@@ -55,12 +55,12 @@ pub mod vegetation;
 pub mod vegetation_patch;
 
 use super::carver::GenerationContext;
+use super::random::RandomSource;
 use super::random::{Random, WorldgenRandom, XoroshiroRandom};
 use super::reference::HeightmapRules;
 use super::structure::template::StructureTemplates;
 use super::structure::{BoundingBox, StructureStart};
 use super::surface::zoom_biome;
-use super::random::RandomSource;
 use endstone::instance::chunk::{BlockEntity, GeneratedEntity};
 use endstone::instance::dimension::DimensionType;
 use endstone::{Chunk, ChunkPos};
@@ -341,12 +341,15 @@ fn scan_heights(chunk: &Chunk, mask: u8) -> [Heights; 4] {
 /// (`postProcessAbove`), or `None`.
 fn post_process_offset(state: i32) -> Option<i32> {
 	static BLOCKS: OnceLock<[Option<usize>; 4]> = OnceLock::new();
-	let blocks = BLOCKS.get_or_init(|| {
-		["brown_mushroom", "red_mushroom", "soul_sand", "magma_block"].map(|name| endstone::instance::block::default_state(name).and_then(endstone::instance::block::block_index))
-	});
+	let blocks = BLOCKS
+		.get_or_init(|| ["brown_mushroom", "red_mushroom", "soul_sand", "magma_block"].map(|name| endstone::instance::block::default_state(name).and_then(endstone::instance::block::block_index)));
 	let index = endstone::instance::block::block_index(state)?;
 	let at = blocks.iter().position(|b| *b == Some(index))?;
-	Some(if at < 2 { 0 } else { 1 })
+	Some(if at < 2 {
+		0
+	} else {
+		1
+	})
 }
 
 /// The noise biome of a quart outside the chunks of a region (`getUncachedNoiseBiome`), as a

@@ -5,10 +5,10 @@
 //! `manhattan_ordered` is `BlockPos.manhattanOrdered`, the order of the blocks of the deltas and
 //! the blobs.
 
+use super::Region;
 use super::placement::{IntProvider, PlacedFeature, Pos, place_nested};
 use super::predicate::{BlockPredicate, BlockSet};
 use super::provider::PlantStateProvider;
-use super::Region;
 use crate::worldgen::random::{RandomSource, WorldgenRandom};
 use endstone::instance::block::{block_index, block_name, is_air};
 use sandstone::protocol::packets::packet_parts::block::BlockFace;
@@ -118,8 +118,16 @@ impl Delta {
 	/// `DeltaFeature.place`.
 	pub(super) fn place(&self, region: &mut Region, random: &mut WorldgenRandom, origin: Pos) -> bool {
 		let spawn_rim = random.next_double() < 0.9;
-		let rim_x = if spawn_rim { self.rim_size.sample(random) } else { 0 };
-		let rim_z = if spawn_rim { self.rim_size.sample(random) } else { 0 };
+		let rim_x = if spawn_rim {
+			self.rim_size.sample(random)
+		} else {
+			0
+		};
+		let rim_z = if spawn_rim {
+			self.rim_size.sample(random)
+		} else {
+			0
+		};
 		let has_rim = spawn_rim && rim_x != 0 && rim_z != 0;
 		let radius_x = self.size.sample(random);
 		let radius_z = self.size.sample(random);
@@ -153,7 +161,11 @@ impl Delta {
 		}
 		DIRECTIONS.iter().all(|&(dx, dy, dz)| {
 			let air = region.is_empty(x + dx, y + dy, z + dz);
-			if dy == 1 { air } else { !air }
+			if dy == 1 {
+				air
+			} else {
+				!air
+			}
 		})
 	}
 }
@@ -331,7 +343,11 @@ pub struct SingleBlockPillar {
 impl SingleBlockPillar {
 	/// `SingleBlockPillarFeature.place`.
 	pub(super) fn place(&self, region: &mut Region, random: &mut WorldgenRandom, (x, mut y, z): Pos) -> bool {
-		let step = if self.direction == BlockFace::Top { 1 } else { -1 };
+		let step = if self.direction == BlockFace::Top {
+			1
+		} else {
+			-1
+		};
 		let (bottom, top) = (region.min_y(), region.min_y() + region.height());
 		while self.can_replace.test(region, (x, y, z)) && random.next_float() < self.chance_to_continue && (bottom..top).contains(&y) {
 			if let Some(state) = self.block.sample(region, random, (x, y, z)) {

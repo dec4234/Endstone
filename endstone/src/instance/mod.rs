@@ -663,7 +663,11 @@ impl Instance {
 			// After the block changes: a new block removes the block entity on the client.
 			for ((x, y, z), entity) in block_entities {
 				let block = BlockPos::new(pos.x * 16 + x as i32, y, pos.z * 16 + z as i32);
-				packets.push(Packet::BlockEntityData(BlockEntityDataPacket::new(block.to_position(), VarInt(entity.kind_id()), NbtTag::Compound(entity.data))));
+				packets.push(Packet::BlockEntityData(BlockEntityDataPacket::new(
+					block.to_position(),
+					VarInt(entity.kind_id()),
+					NbtTag::Compound(entity.data),
+				)));
 			}
 			out.push((*pos, packets));
 		}

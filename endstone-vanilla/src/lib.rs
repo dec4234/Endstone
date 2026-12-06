@@ -428,7 +428,10 @@ mod tests {
 		assert!(!instance.flat);
 		let generated = instance.load_chunk(pos).clone();
 		assert_eq!(instance.chunk_performance().generated, 1);
-		let bricks = (generated.min_y()..generated.max_y()).flat_map(|y| (0..16u8).flat_map(move |z| (0..16u8).map(move |x| (x, y, z)))).filter(|&(x, y, z)| generated.block(x, y, z).and_then(endstone::instance::block::block_name) == Some("minecraft:nether_bricks")).count();
+		let bricks = (generated.min_y()..generated.max_y())
+			.flat_map(|y| (0..16u8).flat_map(move |z| (0..16u8).map(move |x| (x, y, z))))
+			.filter(|&(x, y, z)| generated.block(x, y, z).and_then(endstone::instance::block::block_name) == Some("minecraft:nether_bricks"))
+			.count();
 		assert!(bricks > 0, "the fortress is in the chunk");
 		let loader = instance.loader().unwrap();
 		loader.save(&generated).unwrap();

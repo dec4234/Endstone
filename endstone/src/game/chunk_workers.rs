@@ -282,9 +282,7 @@ impl ChunkWorkers {
 		while pool.threads < limits.threads() {
 			let shared = pool.shared.clone();
 			let results = pool.results_tx.clone();
-			let spawned = thread::Builder::new()
-				.name(format!("chunk-worker-{}", pool.threads))
-				.spawn(move || work(&shared, &results));
+			let spawned = thread::Builder::new().name(format!("chunk-worker-{}", pool.threads)).spawn(move || work(&shared, &results));
 			match spawned {
 				Ok(_) => pool.threads += 1,
 				Err(e) => {
@@ -491,6 +489,12 @@ mod tests {
 			thread::sleep(Duration::from_millis(1));
 		}
 		assert_eq!(results.len(), 2);
-		assert!(results.iter().all(|r| matches!(r, ChunkResult::Load { chunk: Some(_), .. })));
+		assert!(results.iter().all(|r| matches!(
+			r,
+			ChunkResult::Load {
+				chunk: Some(_),
+				..
+			}
+		)));
 	}
 }

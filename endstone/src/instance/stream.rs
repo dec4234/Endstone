@@ -370,10 +370,7 @@ impl Instance {
 		if self.lighting != Lighting::Calculated {
 			return Vec::new();
 		}
-		self.packet_chunks(pos)
-			.into_iter()
-			.filter(|p| self.chunks.contains_key(p) && !self.light.is_lit(*p))
-			.collect()
+		self.packet_chunks(pos).into_iter().filter(|p| self.chunks.contains_key(p) && !self.light.is_lit(*p)).collect()
 	}
 
 	/// A job to light a loaded chunk on a worker thread. `None` if the chunk is not loaded, is

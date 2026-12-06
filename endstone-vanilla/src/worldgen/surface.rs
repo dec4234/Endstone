@@ -15,11 +15,11 @@
 //! noise settings. The Nether uses `minecraft:nether`, netherrack, sea level 32, and the 128-block
 //! generation range from Y 0.
 
+use super::density::DensityFunction;
 use super::material::{self, CaveSurface, MaterialCondition, MaterialRule, OreVein};
 use super::noise::{DensityVolume, NoiseStack, SimplexNoise};
 use super::noises;
 use super::random::{LegacyRandom, PositionalRandom, Random, RandomSource, WorldgenRandom};
-use super::density::DensityFunction;
 use super::router::{NoiseRouter, OverworldNoise};
 use super::sampler::{Compiler, Sampler, SamplerContext};
 use super::seed::GenerationSeeds;
@@ -129,21 +129,57 @@ pub fn zoom_biome<T: Copy + PartialEq>(zoom_seed: i64, x: i32, y: i32, z: i32, n
 	let mut min_distance = f64::INFINITY;
 	for index in 0..8 {
 		let (low_x, low_y, low_z) = (index & 4 == 0, index & 2 == 0, index & 1 == 0);
-		let cx = if low_x { quart_x } else { quart_x + 1 };
-		let cy = if low_y { quart_y } else { quart_y + 1 };
-		let cz = if low_z { quart_z } else { quart_z + 1 };
-		let fx = if low_x { x_fraction } else { x_fraction - 1.0 };
-		let fy = if low_y { y_fraction } else { y_fraction - 1.0 };
-		let fz = if low_z { z_fraction } else { z_fraction - 1.0 };
+		let cx = if low_x {
+			quart_x
+		} else {
+			quart_x + 1
+		};
+		let cy = if low_y {
+			quart_y
+		} else {
+			quart_y + 1
+		};
+		let cz = if low_z {
+			quart_z
+		} else {
+			quart_z + 1
+		};
+		let fx = if low_x {
+			x_fraction
+		} else {
+			x_fraction - 1.0
+		};
+		let fy = if low_y {
+			y_fraction
+		} else {
+			y_fraction - 1.0
+		};
+		let fz = if low_z {
+			z_fraction
+		} else {
+			z_fraction - 1.0
+		};
 		let distance = fiddled_distance(zoom_seed, cx, cy, cz, fx, fy, fz);
 		if min_distance > distance {
 			min_index = index;
 			min_distance = distance;
 		}
 	}
-	let cx = if min_index & 4 == 0 { quart_x } else { quart_x + 1 };
-	let cy = if min_index & 2 == 0 { quart_y } else { quart_y + 1 };
-	let cz = if min_index & 1 == 0 { quart_z } else { quart_z + 1 };
+	let cx = if min_index & 4 == 0 {
+		quart_x
+	} else {
+		quart_x + 1
+	};
+	let cy = if min_index & 2 == 0 {
+		quart_y
+	} else {
+		quart_y + 1
+	};
+	let cz = if min_index & 1 == 0 {
+		quart_z
+	} else {
+		quart_z + 1
+	};
 	noise_biome(cx, cy, cz)
 }
 
@@ -461,7 +497,8 @@ fn collect_inputs(rule: &MaterialRule, noises: &mut Vec<&'static str>, densities
 				}
 			}
 			MaterialCondition::NoiseThreshold {
-				noise, ..
+				noise,
+				..
 			} => noises.push(noise),
 			MaterialCondition::Not(inner) => condition(inner, noises),
 			_ => {}
@@ -725,7 +762,9 @@ impl<'a, 's> RuleContext<'a, 's> {
 
 	/// `getSurfaceSecondary`.
 	fn surface_secondary(&mut self) -> f64 {
-		*self.surface_secondary.get_or_insert_with(|| self.system.surface_secondary.get(self.block_x as f64, 0.0, self.block_z as f64) as f64)
+		*self
+			.surface_secondary
+			.get_or_insert_with(|| self.system.surface_secondary.get(self.block_x as f64, 0.0, self.block_z as f64) as f64)
 	}
 
 	/// `getBiome`.
@@ -1124,8 +1163,16 @@ impl MaterialSystem {
 		let top = match sections.iter().rposition(|s| !s.is_empty()) {
 			Some(index) => (min_y >> 4) + index as i32,
 			None => (min_y >> 4) - 1,
-		} * 16 + 15;
-		let expected = DensityVolume::new(noise_volume.size_x, (top - noise_volume.min_y + 1).max(1), noise_volume.size_z, noise_volume.min_x, noise_volume.min_y, noise_volume.min_z);
+		} * 16
+			+ 15;
+		let expected = DensityVolume::new(
+			noise_volume.size_x,
+			(top - noise_volume.min_y + 1).max(1),
+			noise_volume.size_z,
+			noise_volume.min_x,
+			noise_volume.min_y,
+			noise_volume.min_z,
+		);
 		let heights = SurfaceHeights::scan(chunk);
 
 		let rule = self.compile_rule(&self.rule, ctx, &expected);
@@ -1333,7 +1380,12 @@ mod tests {
 		for name in names {
 			assert!(default_state(name).is_some(), "{name}");
 		}
-		for name in ["minecraft:yellow_terracotta", "minecraft:brown_terracotta", "minecraft:red_terracotta", "minecraft:light_gray_terracotta"] {
+		for name in [
+			"minecraft:yellow_terracotta",
+			"minecraft:brown_terracotta",
+			"minecraft:red_terracotta",
+			"minecraft:light_gray_terracotta",
+		] {
 			assert!(default_state(name).is_some(), "{name}");
 		}
 	}

@@ -75,7 +75,11 @@ impl HugeFungus {
 		let hat_height = (random.next_int_bounded(1 + height / 3) + 5).min(height);
 		let hat_start = height - hat_height;
 		for dy in hat_start..=height {
-			let mut radius = if dy < height - random.next_int_bounded(3) { 2 } else { 1 };
+			let mut radius = if dy < height - random.next_int_bounded(3) {
+				2
+			} else {
+				1
+			};
 			if hat_height > 8 && dy < hat_start + 4 {
 				radius = 3;
 			}
@@ -98,11 +102,44 @@ impl HugeFungus {
 							self.place_hat_drop_block(region, random, pos, vines);
 						}
 					} else if inside {
-						self.place_hat_block(region, random, pos, 0.1, 0.2, if vines { 0.1 } else { 0.0 });
+						self.place_hat_block(
+							region,
+							random,
+							pos,
+							0.1,
+							0.2,
+							if vines {
+								0.1
+							} else {
+								0.0
+							},
+						);
 					} else if corner {
-						self.place_hat_block(region, random, pos, 0.01, 0.7, if vines { 0.083 } else { 0.0 });
+						self.place_hat_block(
+							region,
+							random,
+							pos,
+							0.01,
+							0.7,
+							if vines {
+								0.083
+							} else {
+								0.0
+							},
+						);
 					} else {
-						self.place_hat_block(region, random, pos, 5.0e-4, 0.98, if vines { 0.07 } else { 0.0 });
+						self.place_hat_block(
+							region,
+							random,
+							pos,
+							5.0e-4,
+							0.98,
+							if vines {
+								0.07
+							} else {
+								0.0
+							},
+						);
 					}
 				}
 			}
@@ -142,7 +179,9 @@ fn place_weeping_vines(region: &mut Region, random: &mut WorldgenRandom, (x, y, 
 	if random.next_int_bounded(7) == 0 {
 		height *= 2;
 	}
-	let (Some(head), Some(plant)) = (default_state("minecraft:weeping_vines"), default_state("minecraft:weeping_vines_plant")) else { return };
+	let (Some(head), Some(plant)) = (default_state("minecraft:weeping_vines"), default_state("minecraft:weeping_vines_plant")) else {
+		return;
+	};
 	// `placeWeepingVinesColumn` with ages 23 to 25.
 	for i in 0..=height {
 		let py = y - i;

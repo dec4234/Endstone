@@ -819,7 +819,11 @@ mod tests {
 		let names: std::collections::HashSet<_> = list.iter().map(|(_, b)| *b).collect();
 		assert_eq!(names.len(), 56);
 		for name in names {
-			assert_eq!(endstone::instance::generator::biome_name(endstone::instance::generator::biome_id(name)), Some(name), "{name} is not in the biome registry");
+			assert_eq!(
+				endstone::instance::generator::biome_name(endstone::instance::generator::biome_id(name)),
+				Some(name),
+				"{name} is not in the biome registry"
+			);
 		}
 		// When the `biomeparams` hash does not match, write the list to a file and compare it
 		// with a dump of the vanilla list (the same line form).

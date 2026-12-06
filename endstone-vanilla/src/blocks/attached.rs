@@ -242,7 +242,13 @@ impl BlockPlacementRule for LanternRule {
 /// or air if it lost its holder. `None` for another block.
 pub(crate) fn neighbor_update(reader: &dyn BlockReader, pos: BlockPos, state: i32) -> Option<i32> {
 	let name = short_name(state);
-	let keep = |survives: bool| Some(if survives { state } else { AIR });
+	let keep = |survives: bool| {
+		Some(if survives {
+			state
+		} else {
+			AIR
+		})
+	};
 	if name == "ladder" || name == "tripwire_hook" {
 		let face = facing(state)?;
 		return keep(supported(reader, pos, opposite(face), Support::Sturdy));
@@ -252,12 +258,20 @@ pub(crate) fn neighbor_update(reader: &dyn BlockReader, pos: BlockPos, state: i3
 		return keep(supported(reader, pos, toward, Support::Sturdy));
 	}
 	if name.ends_with("lantern") && property(state, "hanging").is_some() {
-		let toward = if is_true(state, "hanging") { BlockFace::Top } else { BlockFace::Bottom };
+		let toward = if is_true(state, "hanging") {
+			BlockFace::Top
+		} else {
+			BlockFace::Bottom
+		};
 		return keep(supported(reader, pos, toward, Support::Center));
 	}
 	if name == "wall_torch" || name.contains("_wall_") {
 		// The standing block of the pair has the support rule of the wall block.
-		let standing = if name == "wall_torch" { "torch".to_string() } else { name.replacen("_wall_", "_", 1) };
+		let standing = if name == "wall_torch" {
+			"torch".to_string()
+		} else {
+			name.replacen("_wall_", "_", 1)
+		};
 		let (_, _, wall) = standing_and_wall(&standing)?;
 		let face = facing(state)?;
 		return keep(survives(reader, pos, opposite(face), wall.support));

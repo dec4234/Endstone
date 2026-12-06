@@ -538,7 +538,10 @@ pub fn nether_tick_cause(reference: &Chunk, candidate: &Chunk, x: u8, y: i32, z:
 	}
 	// A random tick of a vine head below the age limit makes the vine longer: weeping vines grow
 	// down and twisting vines grow up, and the old head becomes the plant block.
-	for (head, plant, toward_root) in [("minecraft:weeping_vines", "minecraft:weeping_vines_plant", 1), ("minecraft:twisting_vines", "minecraft:twisting_vines_plant", -1)] {
+	for (head, plant, toward_root) in [
+		("minecraft:weeping_vines", "minecraft:weeping_vines_plant", 1),
+		("minecraft:twisting_vines", "minecraft:twisting_vines_plant", -1),
+	] {
 		let vine = |name: &str| name == head || name == plant;
 		let root_side = reference.block(x, y + toward_root, z).and_then(block_name);
 		if vine(want_name) && (is_air(got) || vine(got_name)) && root_side == Some(plant) {
@@ -599,7 +602,9 @@ pub fn read_reference_entities(entities_dir: &Path, pos: ChunkPos) -> anyhow::Re
 		let NbtTag::Compound(entity) = entity else { continue };
 		let Some(NbtTag::String(id)) = entity.get("id") else { continue };
 		let Some(NbtTag::List(position)) = entity.get("Pos") else { continue };
-		let [NbtTag::Double(x), NbtTag::Double(y), NbtTag::Double(z)] = position.list.as_slice() else { continue };
+		let [NbtTag::Double(x), NbtTag::Double(y), NbtTag::Double(z)] = position.list.as_slice() else {
+			continue;
+		};
 		entities.push(ReferenceEntity {
 			id: id.clone(),
 			pos: (*x, *y, *z),
@@ -1117,7 +1122,9 @@ impl DimensionReport {
 							*self.difference_pairs.entry((name(want), name(got))).or_default() += 1;
 						}
 					}
-					self.stages[row].check(cause.is_some(), || format!("{}, {y}, {}: want {}, got {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32, state_name(want), state_name(got)));
+					self.stages[row].check(cause.is_some(), || {
+						format!("{}, {y}, {}: want {}, got {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32, state_name(want), state_name(got))
+					});
 				}
 			}
 		}
@@ -1138,7 +1145,16 @@ impl DimensionReport {
 		let kinds = self.row("block entities: type");
 		for at in want.keys().chain(got.keys()).collect::<BTreeSet<_>>() {
 			let (w, g) = (want.get(at).map(|e| e.kind()), got.get(at).map(|e| e.kind()));
-			self.stages[kinds].check(w == g, || format!("chunk {}, {} block {}, {}, {}: want {w:?}, got {g:?}", pos.x, pos.z, pos.x * 16 + at.0 as i32, at.1, pos.z * 16 + at.2 as i32));
+			self.stages[kinds].check(w == g, || {
+				format!(
+					"chunk {}, {} block {}, {}, {}: want {w:?}, got {g:?}",
+					pos.x,
+					pos.z,
+					pos.x * 16 + at.0 as i32,
+					at.1,
+					pos.z * 16 + at.2 as i32
+				)
+			});
 		}
 		let loot = self.row("block entities: loot table");
 		let spawners = self.row("block entities: spawner entity");
@@ -1941,7 +1957,9 @@ pub fn check_nether_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 		"default_fluid": block_name(nether::FLUID_PICKER.default_fluid),
 		"material_rule": super::material::NETHER,
 	});
-	let rule = super::material::registry().rule(super::material::NETHER).ok_or_else(|| anyhow::anyhow!("no Rust Nether material rule"))?;
+	let rule = super::material::registry()
+		.rule(super::material::NETHER)
+		.ok_or_else(|| anyhow::anyhow!("no Rust Nether material rule"))?;
 	let carver = super::carver::NETHER_CAVE.to_json().ok_or_else(|| anyhow::anyhow!("the Nether cave carver has no JSON form"))?;
 	let mut entries = vec![
 		("noise_settings/nether".to_owned(), settings),
@@ -2907,11 +2925,18 @@ impl SeedReport {
 					let _ = writeln!(out, "| `{want}` | {count} |");
 				}
 
-				let _ = writeln!(out, "
+				let _ = writeln!(
+					out,
+					"
 | Structure references of the chunk | Different blocks |
-|---|---:|");
+|---|---:|"
+				);
 				for (starts, count) in &d.differences_by_starts {
-					let starts = if starts.is_empty() { "(none)" } else { starts };
+					let starts = if starts.is_empty() {
+						"(none)"
+					} else {
+						starts
+					};
 					let _ = writeln!(out, "| {starts} | {count} |");
 				}
 

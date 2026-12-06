@@ -74,12 +74,7 @@ pub enum MaterialCondition {
 	Biome(Vec<&'static str>),
 	/// `NoiseThresholdCondition`: the noise at the block (at Y 0 if not `is_3d`) is in
 	/// `min..=max`.
-	NoiseThreshold {
-		noise: &'static str,
-		min: f64,
-		max: f64,
-		is_3d: bool,
-	},
+	NoiseThreshold { noise: &'static str, min: f64, max: f64, is_3d: bool },
 	/// `VerticalGradientCondition`: true at and below one Y, false at and above another Y, and
 	/// random between them.
 	VerticalGradient {
@@ -94,11 +89,7 @@ pub enum MaterialCondition {
 		add_stone_depth: bool,
 	},
 	/// `WaterCondition`.
-	Water {
-		offset: i32,
-		surface_depth_multiplier: i32,
-		add_stone_depth: bool,
-	},
+	Water { offset: i32, surface_depth_multiplier: i32, add_stone_depth: bool },
 	/// `TemperatureCondition`: the biome is cold enough to snow at the block.
 	Temperature,
 	/// `SteepCondition`.
@@ -353,8 +344,14 @@ fn vanilla_conditions(r: &mut MaterialRegistry) {
 /// `VanillaMaterialRules.bootstrap` without the End rule.
 fn vanilla_rules(r: &mut MaterialRegistry) {
 	let bedrock = state("minecraft:bedrock");
-	r.register(BEDROCK_FLOOR, if_true(vertical_gradient("minecraft:bedrock_floor", VerticalAnchor::BOTTOM, VerticalAnchor::AboveBottom(5)), bedrock.clone()));
-	r.register(BEDROCK_ROOF, if_true(not(vertical_gradient("minecraft:bedrock_roof", VerticalAnchor::BelowTop(5), VerticalAnchor::TOP)), bedrock));
+	r.register(
+		BEDROCK_FLOOR,
+		if_true(vertical_gradient("minecraft:bedrock_floor", VerticalAnchor::BOTTOM, VerticalAnchor::AboveBottom(5)), bedrock.clone()),
+	);
+	r.register(
+		BEDROCK_ROOF,
+		if_true(not(vertical_gradient("minecraft:bedrock_roof", VerticalAnchor::BelowTop(5), VerticalAnchor::TOP)), bedrock),
+	);
 	overworld_rules(r);
 	r.register(NETHER, nether_rule());
 }
@@ -376,7 +373,10 @@ fn nether_rule() -> MaterialRule {
 			is_biome(&[biome]),
 			if_true(
 				not(noise_2d(noises::NETHERRACK.key, 0.54, f64::MAX)),
-				if_true(y_block_check(absolute(31), 0), sequence(vec![if_true(noise_2d(noises::NETHER_WART.key, 1.17, f64::MAX), state(wart)), state(nylium)])),
+				if_true(
+					y_block_check(absolute(31), 0),
+					sequence(vec![if_true(noise_2d(noises::NETHER_WART.key, 1.17, f64::MAX), state(wart)), state(nylium)]),
+				),
 			),
 		)
 	};
@@ -388,12 +388,21 @@ fn nether_rule() -> MaterialRule {
 			is_biome(&["minecraft:basalt_deltas"]),
 			sequence(vec![
 				if_true(condition(UNDER_CEILING), state("minecraft:basalt")),
-				if_true(condition(UNDER_FLOOR), sequence(vec![gravel_patch(), if_true(state_selector(), state("minecraft:basalt")), state("minecraft:blackstone")])),
+				if_true(
+					condition(UNDER_FLOOR),
+					sequence(vec![gravel_patch(), if_true(state_selector(), state("minecraft:basalt")), state("minecraft:blackstone")]),
+				),
 			]),
 		),
 		if_true(
 			is_biome(&["minecraft:soul_sand_valley"]),
-			sequence(vec![if_true(condition(UNDER_CEILING), soul_sand_or_soil()), if_true(condition(UNDER_FLOOR), sequence(vec![gravel_patch(), if_true(state_selector(), soul_sand()), state("minecraft:soul_soil")]))]),
+			sequence(vec![
+				if_true(condition(UNDER_CEILING), soul_sand_or_soil()),
+				if_true(
+					condition(UNDER_FLOOR),
+					sequence(vec![gravel_patch(), if_true(state_selector(), soul_sand()), state("minecraft:soul_soil")]),
+				),
+			]),
 		),
 		if_true(
 			condition(ON_FLOOR),
@@ -600,7 +609,10 @@ fn overworld_rules(r: &mut MaterialRegistry) {
 		UNDERGROUND,
 		sequence(vec![
 			if_true(is_biome(&[SULFUR_CAVES]), rule(SULFUR_CAVE_BANDS)),
-			if_true(vertical_gradient("minecraft:deepslate", VerticalAnchor::Absolute(0), VerticalAnchor::Absolute(8)), state("minecraft:deepslate")),
+			if_true(
+				vertical_gradient("minecraft:deepslate", VerticalAnchor::Absolute(0), VerticalAnchor::Absolute(8)),
+				state("minecraft:deepslate"),
+			),
 		]),
 	);
 	let ore_veins = register_ore_veins(r);
@@ -614,14 +626,7 @@ fn overworld_rules(r: &mut MaterialRegistry) {
 }
 
 /// `OverworldMaterialRules.createOverworldLike`.
-fn create_overworld_like(
-	above_preliminary_surface: bool,
-	bedrock_roof: bool,
-	bedrock_floor: bool,
-	surface: &MaterialRule,
-	underground: &MaterialRule,
-	ore_veins: &[MaterialRule],
-) -> MaterialRule {
+fn create_overworld_like(above_preliminary_surface: bool, bedrock_roof: bool, bedrock_floor: bool, surface: &MaterialRule, underground: &MaterialRule, ore_veins: &[MaterialRule]) -> MaterialRule {
 	let mut rules = Vec::new();
 	if bedrock_roof {
 		rules.push(rule(BEDROCK_ROOF));
@@ -674,7 +679,10 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 	let not_under_deep_water = || condition(NOT_UNDER_DEEP_WATER);
 	let surface = noises::SURFACE.key;
 
-	let sand_or_sandstone = r.register_and_wrap(SAND_OR_SANDSTONE_IF_CEILING, sequence(vec![if_true(on_ceiling(), state("minecraft:sandstone")), state("minecraft:sand")]));
+	let sand_or_sandstone = r.register_and_wrap(
+		SAND_OR_SANDSTONE_IF_CEILING,
+		sequence(vec![if_true(on_ceiling(), state("minecraft:sandstone")), state("minecraft:sand")]),
+	);
 	let gravel_or_stone = r.register_and_wrap(GRAVEL_OR_STONE_IF_CEILING, sequence(vec![if_true(on_ceiling(), state("minecraft:stone")), state("minecraft:gravel")]));
 	let powder_snow_surface = r.register_and_wrap(
 		POWDER_SNOW_SURFACE,
@@ -684,7 +692,10 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 		POWDER_SNOW_UNDER_SURFACE,
 		if_true(noise_2d(noises::POWDER_SNOW.key, 0.45, 0.58), if_true(not_underwater(), state("minecraft:powder_snow"))),
 	);
-	let grass_or_dirt = r.register_and_wrap(DEFAULT_BIOME_SURFACE, sequence(vec![if_true(not_underwater(), state("minecraft:grass_block")), state("minecraft:dirt")]));
+	let grass_or_dirt = r.register_and_wrap(
+		DEFAULT_BIOME_SURFACE,
+		sequence(vec![if_true(not_underwater(), state("minecraft:grass_block")), state("minecraft:dirt")]),
+	);
 	let stony_peaks = r.register_and_wrap(
 		STONY_PEAKS_SURFACE,
 		sequence(vec![if_true(noise_2d(noises::CALCITE.key, -0.0125, 0.0125), state("minecraft:calcite")), state("minecraft:stone")]),
@@ -720,16 +731,26 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 	);
 	let snowy_slopes = r.register_and_wrap(
 		SNOWY_SLOPES_SURFACE,
-		sequence(vec![if_true(MaterialCondition::Steep, state("minecraft:stone")), powder_snow_surface.clone(), if_true(not_underwater(), state("minecraft:snow_block"))]),
+		sequence(vec![
+			if_true(MaterialCondition::Steep, state("minecraft:stone")),
+			powder_snow_surface.clone(),
+			if_true(not_underwater(), state("minecraft:snow_block")),
+		]),
 	);
 	let jagged_peaks = r.register_and_wrap(
 		JAGGED_PEAKS_SURFACE,
-		sequence(vec![if_true(MaterialCondition::Steep, state("minecraft:stone")), if_true(not_underwater(), state("minecraft:snow_block"))]),
+		sequence(vec![
+			if_true(MaterialCondition::Steep, state("minecraft:stone")),
+			if_true(not_underwater(), state("minecraft:snow_block")),
+		]),
 	);
 	let grove = r.register_and_wrap(GROVE_SURFACE, sequence(vec![powder_snow_surface, if_true(not_underwater(), state("minecraft:snow_block"))]));
 	let windswept_savanna = r.register_and_wrap(
 		WINDSWEPT_SAVANNA_SURFACE,
-		sequence(vec![if_true(surface_noise_above(1.75), state("minecraft:stone")), if_true(surface_noise_above(-0.5), state("minecraft:coarse_dirt"))]),
+		sequence(vec![
+			if_true(surface_noise_above(1.75), state("minecraft:stone")),
+			if_true(surface_noise_above(-0.5), state("minecraft:coarse_dirt")),
+		]),
 	);
 	let windswept_gravelly_hills = r.register_and_wrap(
 		WINDSWEPT_GRAVELLY_HILLS_SURFACE,
@@ -742,11 +763,17 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 	);
 	let old_growth_pine_taiga = r.register_and_wrap(
 		OLD_GROWTH_PINE_TAIGA_SURFACE,
-		sequence(vec![if_true(surface_noise_above(1.75), state("minecraft:coarse_dirt")), if_true(surface_noise_above(-0.95), state("minecraft:podzol"))]),
+		sequence(vec![
+			if_true(surface_noise_above(1.75), state("minecraft:coarse_dirt")),
+			if_true(surface_noise_above(-0.95), state("minecraft:podzol")),
+		]),
 	);
 	let ice_spikes = r.register_and_wrap(ICE_SPIKES_SURFACE, if_true(not_underwater(), state("minecraft:snow_block")));
 	let mushroom_fields = r.register_and_wrap(MUSHROOM_FIELDS_SURFACE, state("minecraft:mycelium"));
-	let dappled_forest = r.register_and_wrap(DAPPLED_FOREST_SURFACE, if_true(noise_2d(noises::SMALL_PATCH.key, 1.2f32 as f64, f64::MAX), state("minecraft:coarse_dirt")));
+	let dappled_forest = r.register_and_wrap(
+		DAPPLED_FOREST_SURFACE,
+		if_true(noise_2d(noises::SMALL_PATCH.key, 1.2f32 as f64, f64::MAX), state("minecraft:coarse_dirt")),
+	);
 	let biome_surface = r.register_and_wrap(
 		BIOME_SURFACE,
 		sequence(vec![
@@ -776,7 +803,11 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 	);
 	let snowy_slopes_under = r.register_and_wrap(
 		SNOWY_SLOPES_UNDER_SURFACE,
-		sequence(vec![if_true(MaterialCondition::Steep, state("minecraft:stone")), powder_snow_under_surface.clone(), if_true(not_underwater(), state("minecraft:snow_block"))]),
+		sequence(vec![
+			if_true(MaterialCondition::Steep, state("minecraft:stone")),
+			powder_snow_under_surface.clone(),
+			if_true(not_underwater(), state("minecraft:snow_block")),
+		]),
 	);
 	let jagged_peaks_under = r.register_and_wrap(JAGGED_PEAKS_UNDER_SURFACE, state("minecraft:stone"));
 	let grove_under = r.register_and_wrap(GROVE_UNDER_SURFACE, sequence(vec![powder_snow_under_surface, state("minecraft:dirt")]));
@@ -827,7 +858,10 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 			sequence(vec![
 				if_true(
 					is_biome(&[WOODED_BADLANDS]),
-					if_true(y_block_check(VerticalAnchor::Absolute(97), 2), with_tail(surface_bands(state("minecraft:coarse_dirt")), grass_or_dirt.clone())),
+					if_true(
+						y_block_check(VerticalAnchor::Absolute(97), 2),
+						with_tail(surface_bands(state("minecraft:coarse_dirt")), grass_or_dirt.clone()),
+					),
 				),
 				if_true(
 					is_biome(&[SWAMP]),
@@ -852,7 +886,10 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 					on_floor(),
 					sequence(vec![
 						if_true(y_block_check(VerticalAnchor::Absolute(256), 0), state("minecraft:orange_terracotta")),
-						if_true(y_start_check(VerticalAnchor::Absolute(74), 1), with_tail(surface_bands(state("minecraft:terracotta")), MaterialRule::Bandlands)),
+						if_true(
+							y_start_check(VerticalAnchor::Absolute(74), 1),
+							with_tail(surface_bands(state("minecraft:terracotta")), MaterialRule::Bandlands),
+						),
 						if_true(not_underwater(), sequence(vec![if_true(on_ceiling(), state("minecraft:red_sandstone")), state("minecraft:red_sand")])),
 						if_true(not(MaterialCondition::Hole), state("minecraft:orange_terracotta")),
 						if_true(not_under_deep_water(), state("minecraft:white_terracotta")),
@@ -862,7 +899,10 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 				if_true(
 					y_start_check(sea_level_y(0), -1),
 					sequence(vec![
-						if_true(y_block_check(sea_level_y(0), 0), if_true(not(y_start_check(VerticalAnchor::Absolute(74), 1)), state("minecraft:orange_terracotta"))),
+						if_true(
+							y_block_check(sea_level_y(0), 0),
+							if_true(not(y_start_check(VerticalAnchor::Absolute(74), 1)), state("minecraft:orange_terracotta")),
+						),
 						MaterialRule::Bandlands,
 					]),
 				),
@@ -871,7 +911,10 @@ fn register_surface(r: &mut MaterialRegistry) -> MaterialRule {
 		),
 		if_true(
 			on_floor(),
-			if_true(not_underwater(), sequence(vec![if_true(is_biome(&frozen_oceans), if_true(MaterialCondition::Hole, state("minecraft:air"))), biome_surface])),
+			if_true(
+				not_underwater(),
+				sequence(vec![if_true(is_biome(&frozen_oceans), if_true(MaterialCondition::Hole, state("minecraft:air"))), biome_surface]),
+			),
 		),
 		if_true(
 			not_under_deep_water(),
