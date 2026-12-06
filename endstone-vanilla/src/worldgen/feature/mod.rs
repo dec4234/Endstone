@@ -19,7 +19,7 @@
 //!   last chunks, so the restores along the border of an area do not make the same terrain again.
 //! - `placement` has the placed features and the placement modifiers (`FeaturePlacer`), and
 //!   `sorter` has the order of the features in each step (`FeatureSorter`).
-//! - `end` has the End features.
+//! - `end` has the End features, and `nether` has the feature lists of the Nether biomes.
 //! - `template` has the features that place structure templates: fossils and the templates of
 //!   the desert well.
 //! - `postprocess` finishes a chunk (`LevelChunk.postProcessGeneration`): the fluid updates and
@@ -29,12 +29,17 @@
 //! the chunks are decorated, as in vanilla. `FeatureStage` decorates the 8 neighbors of a chunk in
 //! a fixed order, so the same requests in the same order on one worker give the same chunks.
 
+pub mod basalt;
 pub mod cave;
 pub mod dripstone;
 pub mod end;
+pub mod fungus;
 pub mod iceberg;
 pub mod lake;
 pub mod multiface;
+pub mod nether;
+#[cfg(test)]
+mod nether_tests;
 pub mod ore;
 pub mod overworld;
 pub mod placement;
@@ -358,6 +363,11 @@ pub struct Region<'a> {
 	min_y: i32,
 	height: i32,
 	context: GenerationContext,
+	/// The sea level of the generator (`WorldGenerationContext.seaLevel`).
+	sea_level: i32,
+	/// The dimension has skylight. Without it, the unlit chunks of the decoration have a raw
+	/// brightness of 0.
+	has_skylight: bool,
 	uncached_biome: UncachedBiome<'a>,
 	random: Option<Random>,
 	/// The structure templates for the template features, if the generator has them.
@@ -402,6 +412,16 @@ impl Region<'_> {
 	/// The `WorldGenerationContext` of the generator in this dimension.
 	pub fn context(&self) -> &GenerationContext {
 		&self.context
+	}
+
+	/// The sea level of the generator (`WorldGenerationContext.seaLevel`).
+	pub fn sea_level(&self) -> i32 {
+		self.sea_level
+	}
+
+	/// The dimension has skylight.
+	pub fn has_skylight(&self) -> bool {
+		self.has_skylight
 	}
 
 	fn index(&self, x: i32, z: i32) -> Option<usize> {
@@ -852,6 +872,13 @@ impl FeatureStage {
 		}
 	}
 
+	/// Decorate one chunk (`applyBiomeDecoration`) if it is not decorated yet, with no request to
+	/// finish a chunk. A caller can decorate the chunks of an area in a fixed order first, and
+	/// then `generate` finishes them.
+	pub fn decorate_chunk(&self, source: &dyn TerrainSource, pos: ChunkPos) {
+		self.decorate_shared(source, pos, &HashMap::new());
+	}
+
 	/// Finish the center chunk of `protos` (the chunk and its 8 neighbors in the order of
 	/// `neighbors`): `LevelChunk.postProcessGeneration`. Only the center chunk changes.
 	fn finish(&self, source: &dyn TerrainSource, pos: ChunkPos, protos: Vec<ProtoChunk>) -> Vec<ProtoChunk> {
@@ -864,6 +891,8 @@ impl FeatureStage {
 			min_y: self.dimension.min_y,
 			height: self.dimension.height,
 			context: self.context,
+			sea_level: self.dimension.sea_level,
+			has_skylight: self.dimension.has_skylight,
 			uncached_biome: &uncached,
 			random: None,
 			templates: source.structure_templates(),
@@ -1021,6 +1050,8 @@ impl FeatureStage {
 			min_y: self.dimension.min_y,
 			height: self.dimension.height,
 			context: self.context,
+			sea_level: self.dimension.sea_level,
+			has_skylight: self.dimension.has_skylight,
 			uncached_biome: &uncached,
 			random: None,
 			templates: source.structure_templates(),
@@ -1146,6 +1177,20 @@ pub enum Feature {
 	Tree(Box<tree::Tree>),
 	FallenTree(tree::FallenTree),
 	HugeMushroom(tree::HugeMushroom),
+	/// `netherrack_replace_blobs`.
+	ReplaceBlobs(basalt::ReplaceBlobs),
+	/// `delta_feature`.
+	Delta(basalt::Delta),
+	/// `stepped_column_cluster`.
+	SteppedColumnCluster(Box<basalt::SteppedColumnCluster>),
+	/// `single_block_pillar`.
+	SingleBlockPillar(Box<basalt::SingleBlockPillar>),
+	/// `projected_random_patchy_square`.
+	PatchySquare(basalt::PatchySquare),
+	/// `random_neighbor_spread`.
+	NeighborSpread(Box<simple::NeighborSpread>),
+	/// `huge_fungus`.
+	HugeFungus(Box<fungus::HugeFungus>),
 	/// `fossil`.
 	Fossil(Box<template::Fossil>),
 	/// `template`.
@@ -1197,6 +1242,13 @@ impl Feature {
 			Self::Tree(tree) => tree.place(region, random, origin),
 			Self::FallenTree(tree) => tree.place(region, random, origin),
 			Self::HugeMushroom(mushroom) => mushroom.place(region, random, origin),
+			Self::ReplaceBlobs(blobs) => blobs.place(region, random, origin),
+			Self::Delta(delta) => delta.place(region, random, origin),
+			Self::SteppedColumnCluster(cluster) => cluster.place(region, random, origin),
+			Self::SingleBlockPillar(pillar) => pillar.place(region, random, origin),
+			Self::PatchySquare(square) => square.place(region, random, origin),
+			Self::NeighborSpread(spread) => spread.place(region, random, origin),
+			Self::HugeFungus(fungus) => fungus.place(region, random, origin),
 			Self::Fossil(fossil) => fossil.place(region, random, origin),
 			Self::Template(template) => template.place(region, random, origin),
 			Self::Overlay(features) => features.iter().fold(false, |placed, f| placement::place_nested(f, region, random, origin) | placed),

@@ -305,6 +305,8 @@ mod tests {
 						min_y: -64,
 						height: 384,
 					},
+					sea_level: 63,
+					has_skylight: true,
 					uncached_biome: &|_, _, _| 0,
 					random: None,
 					templates: Some(&templates),

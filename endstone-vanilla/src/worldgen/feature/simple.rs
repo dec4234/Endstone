@@ -2,7 +2,7 @@
 
 use super::placement::{IntProvider, Pos};
 use super::predicate::{BlockPredicate, BlockSet, Fluid};
-use super::provider::rule_state;
+use super::provider::{PlantStateProvider, rule_state};
 use super::{HeightmapType, Region};
 use crate::worldgen::overworld::SEA_LEVEL;
 use crate::worldgen::random::RandomSource;
@@ -324,5 +324,51 @@ mod tests {
 		assert!(rules.cannot_support.contains(default_state("minecraft:ice").unwrap()));
 		assert!(rules.support_override.contains(default_state("minecraft:soul_sand").unwrap()));
 		assert!(!rules.cannot_support.contains(WATER));
+	}
+}
+
+/// `random_neighbor_spread`: a block at the origin, then blocks at random places near it that touch
+/// exactly one accepted neighbor, as glowstone and nether wart blocks grow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NeighborSpread {
+	pub block: PlantStateProvider,
+	pub accepted_neighbors: BlockSet,
+	pub can_replace: BlockPredicate,
+	pub attempts: IntProvider,
+	pub xz_offset: IntProvider,
+	pub y_offset: IntProvider,
+}
+
+impl NeighborSpread {
+	/// `RandomNeighborSpreadFeature.place`.
+	pub(super) fn place(&self, region: &mut Region, random: &mut impl RandomSource, origin: Pos) -> bool {
+		if let Some(state) = self.block.sample(region, random, origin) {
+			region.set_block(origin.0, origin.1, origin.2, state);
+		}
+		let attempts = self.attempts.sample(random);
+		for _ in 0..attempts {
+			let dx = self.xz_offset.sample(random);
+			let dy = self.y_offset.sample(random);
+			let dz = self.xz_offset.sample(random);
+			let pos = (origin.0 + dx, origin.1 + dy, origin.2 + dz);
+			if !self.can_replace.test(region, pos) {
+				continue;
+			}
+			let mut neighbors = 0;
+			for (nx, ny, nz) in [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)] {
+				if self.accepted_neighbors.contains(region.block(pos.0 + nx, pos.1 + ny, pos.2 + nz)) {
+					neighbors += 1;
+				}
+				if neighbors > 1 {
+					break;
+				}
+			}
+			if neighbors == 1
+				&& let Some(state) = self.block.sample(region, random, pos)
+			{
+				region.set_block(pos.0, pos.1, pos.2, state);
+			}
+		}
+		true
 	}
 }

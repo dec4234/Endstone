@@ -88,12 +88,25 @@ pub(super) fn can_survive(state: i32, region: &Region, pos: Pos) -> bool {
 			}
 		}
 		"minecraft:brown_mushroom" | "minecraft:red_mushroom" => {
-			// The uninitialized overworld skylight layer returns 15 during decoration.
-			in_tag!(below, "overrides_mushroom_light_requirement")
+			// The uninitialized overworld skylight layer returns 15 during decoration. A dimension
+			// with no skylight has a raw brightness of 0 in the unlit chunks, so a mushroom can
+			// stand on each solid block there.
+			in_tag!(below, "overrides_mushroom_light_requirement") || (!region.has_skylight() && crate::worldgen::structure::piece::is_solid_render(below))
 		}
+		"minecraft:crimson_fungus" => in_tag!(below, "supports_crimson_fungus"),
+		"minecraft:warped_fungus" => in_tag!(below, "supports_warped_fungus"),
+		"minecraft:crimson_roots" => in_tag!(below, "supports_crimson_roots"),
+		"minecraft:warped_roots" => in_tag!(below, "supports_warped_roots"),
+		"minecraft:nether_sprouts" => in_tag!(below, "supports_nether_sprouts"),
+		"minecraft:soul_fire" => in_tag!(below, "soul_fire_base_blocks"),
+		// `FireBlock.canSurvive` also accepts a flammable neighbor. The Nether fire patches place
+		// fire only on netherrack, which is always sturdy.
+		"minecraft:fire" => is_face_sturdy(below, Top),
 		"minecraft:moss_carpet" | "minecraft:pale_moss_carpet" => !is_air(below),
 		"minecraft:leaf_litter" => is_face_sturdy(below, Top),
 		"minecraft:pumpkin" | "minecraft:melon" | "minecraft:tuff" | "minecraft:sulfur" | "minecraft:potent_sulfur" | "minecraft:sculk_catalyst" | "minecraft:sculk_shrieker" => true,
+		// A full block (for example the basalt of the basalt pillar caps) has no survival rule.
+		_ if is_full_cube(state) => true,
 		_ => in_tag!(below, "supports_vegetation"),
 	}
 }
@@ -319,4 +332,9 @@ impl Selector {
 		};
 		selected.is_some_and(|feature| place_nested(feature, region, random, pos))
 	}
+}
+
+/// The collision shape of the state is one full block.
+fn is_full_cube(state: i32) -> bool {
+	collision_shape(state).is_some_and(|boxes| boxes.len() == 1 && boxes[0] == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
 }

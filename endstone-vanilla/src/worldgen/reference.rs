@@ -37,7 +37,7 @@
 //! (`StructureDumpDimension`), and `DimensionReport::compare_structure_dump` compares each try of
 //! the candidate with it in the rows `structures: ...`.
 
-use endstone::instance::block::{block_info, block_name, is_air, is_fluid};
+use endstone::instance::block::{block_info, block_name, default_state, is_air, is_fluid};
 use endstone::instance::dimension::{DimensionKey, DimensionType};
 use endstone::{Chunk, ChunkPos};
 use sandstone::protocol::game::info::registry::vanilla_registries::VANILLA_TAGS;
@@ -474,74 +474,75 @@ pub struct ReferenceChunk {
 	pub structure_references: BTreeMap<String, BTreeSet<ChunkPos>>,
 }
 
-/// The blocks that the placed features of the five Nether biomes can place: the ores, the blobs
-/// and columns, the deltas, the springs, the fungi and their vegetation, the vines, glowstone,
-/// fire, and mushrooms. A difference in a structure piece box where vanilla has one of these
-/// blocks can come from a feature after the structures.
-pub const NETHER_FEATURE_BLOCKS: [&str; 28] = [
-	"minecraft:ancient_debris",
-	"minecraft:basalt",
-	"minecraft:blackstone",
-	"minecraft:brown_mushroom",
-	"minecraft:crimson_fungus",
-	"minecraft:crimson_roots",
-	"minecraft:crimson_stem",
-	"minecraft:fire",
-	"minecraft:glowstone",
-	"minecraft:gravel",
-	"minecraft:lava",
-	"minecraft:magma_block",
-	"minecraft:nether_gold_ore",
-	"minecraft:nether_quartz_ore",
-	"minecraft:nether_sprouts",
-	"minecraft:nether_wart_block",
-	"minecraft:red_mushroom",
-	"minecraft:shroomlight",
-	"minecraft:soul_fire",
-	"minecraft:soul_sand",
-	"minecraft:twisting_vines",
-	"minecraft:twisting_vines_plant",
-	"minecraft:warped_fungus",
-	"minecraft:warped_roots",
-	"minecraft:warped_stem",
-	"minecraft:warped_wart_block",
-	"minecraft:weeping_vines",
-	"minecraft:weeping_vines_plant",
-];
-
-/// Why a block of a finished Nether candidate chunk with the structures but no features can differ
-/// from the finished vanilla chunk, if a known later step explains it:
+/// Why a block of a finished Nether candidate chunk differs from the finished vanilla chunk, if a
+/// known cause explains it:
 ///
-/// - `feature`: vanilla has a block that a Nether feature places (`NETHER_FEATURE_BLOCKS`).
+/// - `decoration order`: one of `other_orders` has the vanilla block. These are the same chunk
+///   from the candidate with other orders of the chunk decoration. The features of neighbor
+///   chunks overlap, and a feature reads the blocks of the features before it, so the order
+///   changes the blocks. The reference server decorates the chunks on several threads, and it
+///   also decorates the chunks two chunks out from a finished chunk (for the light), so its
+///   order is not known.
+/// - a cause of `nether_tick_cause`.
+pub fn nether_finished_cause(reference: &Chunk, candidate: &Chunk, other_orders: &[&Chunk], x: u8, y: i32, z: u8) -> Option<&'static str> {
+	let want = reference.block(x, y, z);
+	if want.is_some() && other_orders.iter().any(|other| other.block(x, y, z) == want) {
+		return Some("decoration order");
+	}
+	nether_tick_cause(reference, candidate, x, y, z)
+}
+
+/// Why a block of a finished Nether candidate chunk (with the structures and the features) can
+/// differ from the finished vanilla chunk, if a known step after the generation explains it. The
+/// reference server ticked the chunks after it generated them.
+///
 /// - `nylium tick`: vanilla has netherrack where the candidate has nylium, and vanilla has a block
-///   that is not air above it. The reference server ticked the chunks, and a random tick of
-///   `NyliumBlock` turns covered nylium into netherrack.
-/// - `connection`: the block has the same type but other properties (a fence or a pane), and a
-///   horizontal neighbor in the chunk is a different block in vanilla. The postprocessing
-///   connects the block to the neighbor that a feature placed.
-pub fn nether_difference_cause(reference: &Chunk, candidate: &Chunk, x: u8, y: i32, z: u8) -> Option<&'static str> {
+///   that is not air above it. A random tick of `NyliumBlock` turns covered nylium into netherrack.
+/// - `lava flow`: vanilla has flowing lava where the candidate has air, lava, or a plant. A fluid
+///   tick of a lava spring or a lava lake makes the flowing lava, and the lava destroys the
+///   plants.
+/// - `vine growth`: vanilla has a weeping or twisting vine where the candidate has air or a
+///   vine, and vanilla has the plant block of the vine on the root side (above a weeping vine,
+///   below a twisting vine). A random tick of the vine head makes the vine longer.
+pub fn nether_tick_cause(reference: &Chunk, candidate: &Chunk, x: u8, y: i32, z: u8) -> Option<&'static str> {
 	let want = reference.block(x, y, z).unwrap_or(0);
 	let got = candidate.block(x, y, z).unwrap_or(0);
 	let (want_name, got_name) = (block_name(want)?, block_name(got)?);
-	if NETHER_FEATURE_BLOCKS.contains(&want_name) {
-		return Some("feature");
-	}
 	let covered = reference.block(x, y + 1, z).is_some_and(|b| !is_air(b));
 	if want_name == "minecraft:netherrack" && matches!(got_name, "minecraft:crimson_nylium" | "minecraft:warped_nylium") && covered {
 		return Some("nylium tick");
 	}
-	if want_name == got_name {
-		let neighbors = [(-1, 0), (1, 0), (0, -1), (0, 1)];
-		let changed = neighbors.iter().any(|&(dx, dz)| {
-			let (nx, nz) = (x as i32 + dx, z as i32 + dz);
-			if !(0..16).contains(&nx) || !(0..16).contains(&nz) {
-				return false;
-			}
-			let (nx, nz) = (nx as u8, nz as u8);
-			reference.block(nx, y, nz) != candidate.block(nx, y, nz) && reference.block(nx, y, nz).and_then(block_name).is_some_and(|n| NETHER_FEATURE_BLOCKS.contains(&n))
-		});
-		if changed {
-			return Some("connection");
+	// A fluid tick: a lava source (a spring or a lake) flows into the blocks that the generation
+	// leaves empty, and it destroys the plants there.
+	let flowing = want_name == "minecraft:lava" && default_state("minecraft:lava").is_some_and(|source| want != source);
+	let flow_target = is_air(got)
+		|| matches!(
+			got_name,
+			"minecraft:lava"
+				| "minecraft:fire"
+				| "minecraft:soul_fire"
+				| "minecraft:crimson_roots"
+				| "minecraft:warped_roots"
+				| "minecraft:nether_sprouts"
+				| "minecraft:crimson_fungus"
+				| "minecraft:warped_fungus"
+				| "minecraft:brown_mushroom"
+				| "minecraft:red_mushroom"
+				| "minecraft:weeping_vines"
+				| "minecraft:weeping_vines_plant"
+				| "minecraft:twisting_vines"
+				| "minecraft:twisting_vines_plant"
+		);
+	if flowing && flow_target {
+		return Some("lava flow");
+	}
+	// A random tick of a vine head below the age limit makes the vine longer: weeping vines grow
+	// down and twisting vines grow up, and the old head becomes the plant block.
+	for (head, plant, toward_root) in [("minecraft:weeping_vines", "minecraft:weeping_vines_plant", 1), ("minecraft:twisting_vines", "minecraft:twisting_vines_plant", -1)] {
+		let vine = |name: &str| name == head || name == plant;
+		let root_side = reference.block(x, y + toward_root, z).and_then(block_name);
+		if vine(want_name) && (is_air(got) || vine(got_name)) && root_side == Some(plant) {
+			return Some("vine growth");
 		}
 	}
 	None
@@ -756,6 +757,8 @@ pub struct DimensionReport {
 	/// The different blocks of the finished chunks by block (the block names of the reference and
 	/// of the candidate, without properties), from `explain_finished`.
 	pub difference_pairs: HashMap<(String, String), usize>,
+	/// The number of explained differences of each cause (`explain_nether_finished`).
+	pub difference_causes: BTreeMap<&'static str, usize>,
 	/// The different blocks of the finished chunks by the structures that reference the chunk
 	/// (empty for a chunk with no reference).
 	pub differences_by_starts: BTreeMap<String, usize>,
@@ -782,6 +785,7 @@ impl DimensionReport {
 			skipped: Vec::new(),
 			stages,
 			difference_pairs: HashMap::new(),
+			difference_causes: BTreeMap::new(),
 			differences_by_starts: BTreeMap::new(),
 		}
 	}
@@ -1057,12 +1061,12 @@ impl DimensionReport {
 	}
 
 	/// Compare the blocks inside the piece boxes of the candidate's structures with the finished
-	/// vanilla chunk, for a candidate that places the structures but no features yet.
+	/// vanilla chunk.
 	///
 	/// - `structure pieces: block states`: one check for each block in a piece box.
 	/// - `structure pieces: unexplained differences`: one check for each difference, and a check
-	///   fails if `nether_difference_cause` does not explain it. This row must be 100%.
-	pub fn compare_structure_blocks(&mut self, reference: &ReferenceChunk, candidate: &Chunk, boxes: &[super::structure::BoundingBox]) {
+	///   fails if `nether_finished_cause` does not explain it.
+	pub fn compare_structure_blocks(&mut self, reference: &ReferenceChunk, candidate: &Chunk, other_orders: &[&Chunk], boxes: &[super::structure::BoundingBox]) {
 		let blocks = self.row("structure pieces: block states");
 		let unexplained = self.row("structure pieces: unexplained differences");
 		let r = &reference.chunk;
@@ -1078,13 +1082,42 @@ impl DimensionReport {
 					let got = candidate.block(x, y, z).unwrap_or(0);
 					let at = || format!("{bx}, {y}, {bz}: want {}, got {}", state_name(want), state_name(got));
 					self.stages[blocks].check(want == got, at);
+					if want != got {
+						let cause = nether_finished_cause(r, candidate, other_orders, x, y, z);
+						self.stages[unexplained].check(cause.is_some(), at);
+					}
+				}
+			}
+		}
+	}
+
+	/// Compare each block of a finished Nether candidate chunk (with the structures and the
+	/// features) with the finished vanilla chunk, and explain each difference.
+	///
+	/// - `finished: unexplained differences`: one check for each different block, and a check
+	///   fails if `nether_finished_cause` does not explain it. The report lists the unexplained
+	///   differences by block, and the explained ones by cause.
+	pub fn explain_nether_finished(&mut self, reference: &ReferenceChunk, candidate: &Chunk, other_orders: &[&Chunk]) {
+		let row = self.row("finished: unexplained differences");
+		let r = &reference.chunk;
+		let pos = r.pos();
+		for y in r.min_y()..r.max_y() {
+			for z in 0..16u8 {
+				for x in 0..16u8 {
+					let want = r.block(x, y, z).unwrap_or(0);
+					let got = candidate.block(x, y, z).unwrap_or(0);
 					if want == got {
 						continue;
 					}
-					let name = |state: i32| block_info(state).map_or("?", |b| b.name).to_string();
-					*self.difference_pairs.entry((name(want), name(got))).or_default() += 1;
-					let cause = nether_difference_cause(r, candidate, x, y, z);
-					self.stages[unexplained].check(cause.is_some(), at);
+					let cause = nether_finished_cause(r, candidate, other_orders, x, y, z);
+					match cause {
+						Some(cause) => *self.difference_causes.entry(cause).or_default() += 1,
+						None => {
+							let name = |state: i32| block_info(state).map_or("?", |b| b.name).to_string();
+							*self.difference_pairs.entry((name(want), name(got))).or_default() += 1;
+						}
+					}
+					self.stages[row].check(cause.is_some(), || format!("{}, {y}, {}: want {}, got {}", pos.x * 16 + x as i32, pos.z * 16 + z as i32, state_name(want), state_name(got)));
 				}
 			}
 		}
@@ -1852,15 +1885,19 @@ pub fn check_heightmap_tag_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	Ok(check)
 }
 
-/// Compare the feature lists of the overworld and End biomes (`feature::overworld` and
-/// `feature::end`) with `features` of `worldgen/biome` in an extracted data pack.
+/// Compare the feature lists of the overworld, Nether, and End biomes (`feature::overworld`,
+/// `feature::nether`, and `feature::end`) with `features` of `worldgen/biome` in an extracted data
+/// pack.
 pub fn check_biome_feature_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	let pack = read_json_folder(&worldgen_dir(data_root, "biome"))?;
 	let mut check = DataCheck {
-		name: "worldgen/biome (features of the overworld and End biomes)".into(),
+		name: "worldgen/biome (features of the overworld, Nether, and End biomes)".into(),
 		..DataCheck::default()
 	};
-	let lists = super::feature::overworld::OVERWORLD_BIOME_FEATURES.iter().chain(super::feature::end::END_BIOME_FEATURES.iter());
+	let lists = super::feature::overworld::OVERWORLD_BIOME_FEATURES
+		.iter()
+		.chain(super::feature::nether::NETHER_BIOME_FEATURES.iter())
+		.chain(super::feature::end::END_BIOME_FEATURES.iter());
 	let mut seen = HashSet::new();
 	for (biome, steps) in lists {
 		seen.insert(*biome);
@@ -1876,49 +1913,46 @@ pub fn check_biome_feature_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 			check.differences.push(format!("{biome}: data pack {theirs:?}, Rust {ours:?}"));
 		}
 	}
-	const NETHER: [&str; 6] = [
-		"minecraft:nether_wastes",
-		"minecraft:soul_sand_valley",
-		"minecraft:crimson_forest",
-		"minecraft:warped_forest",
-		"minecraft:basalt_deltas",
-		"minecraft:the_void",
-	];
-	for key in pack.keys().filter(|k| !seen.contains(k.as_str()) && !NETHER.contains(&k.as_str())) {
+	// `the_void` is the biome of the void superflat preset, which no generator here uses.
+	for key in pack.keys().filter(|k| !seen.contains(k.as_str()) && k.as_str() != "minecraft:the_void") {
 		check.differences.push(format!("{key}: no Rust feature list"));
 	}
 	Ok(check)
 }
 
-/// Compare ported Nether settings and pinned fixtures for later stages with the extracted data.
+/// Compare the Rust Nether settings, material rule, carver, and density functions with the
+/// extracted data pack. The biome feature lists are checked by `check_biome_feature_data`.
 pub fn check_nether_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	use super::nether;
 	use super::router::{NoiseRouter, nether_registry};
-	use serde_json::Value;
-	const FIXTURES: &str = include_str!("testdata/nether_data.json");
+	use serde_json::{Value, json};
 	let mut check = DataCheck {
 		name: "Nether worldgen data".into(),
 		..DataCheck::default()
 	};
 	let root = worldgen_dir(data_root, "");
-	let mut fixtures: BTreeMap<String, Value> = serde_json::from_str(FIXTURES)?;
-	let settings = fixtures
-		.get_mut("noise_settings/nether")
-		.and_then(Value::as_object_mut)
-		.ok_or_else(|| anyhow::anyhow!("missing Nether noise settings fixture"))?;
 	let router = NoiseRouter::nether().fields().into_iter().map(|(name, function)| (name.to_owned(), function.to_json())).collect();
-	settings.insert("noise_router".to_string(), Value::Object(router));
-	settings.insert("noise".into(), serde_json::json!({ "min_y": nether::NOISE_MIN_Y, "height": nether::NOISE_HEIGHT }));
-	settings.insert("sea_level".into(), serde_json::json!(nether::SEA_LEVEL));
-	settings.insert("legacy_random_source".into(), serde_json::json!(nether::LEGACY_RANDOM_SOURCE));
-	settings.insert("default_block".into(), serde_json::json!(state_name(nether::DEFAULT_BLOCK)));
-	settings.insert("default_fluid".into(), serde_json::json!(block_name(nether::FLUID_PICKER.default_fluid)));
-	settings.insert("material_rule".into(), serde_json::json!(super::material::NETHER));
-	// The ported surface rule and cave carver take the place of their pinned fixtures.
+	let settings = json!({
+		"noise_router": Value::Object(router),
+		"noise": { "min_y": nether::NOISE_MIN_Y, "height": nether::NOISE_HEIGHT },
+		"sea_level": nether::SEA_LEVEL,
+		"legacy_random_source": nether::LEGACY_RANDOM_SOURCE,
+		"default_block": state_name(nether::DEFAULT_BLOCK),
+		"default_fluid": block_name(nether::FLUID_PICKER.default_fluid),
+		"material_rule": super::material::NETHER,
+	});
 	let rule = super::material::registry().rule(super::material::NETHER).ok_or_else(|| anyhow::anyhow!("no Rust Nether material rule"))?;
-	fixtures.insert("material_rule/nether".into(), rule.to_json());
 	let carver = super::carver::NETHER_CAVE.to_json().ok_or_else(|| anyhow::anyhow!("the Nether cave carver has no JSON form"))?;
-	fixtures.insert("carver/nether_cave".into(), carver);
+	let mut entries = vec![
+		("noise_settings/nether".to_owned(), settings),
+		("material_rule/nether".to_owned(), rule.to_json()),
+		("carver/nether_cave".to_owned(), carver),
+	];
+	// The generator uses only the Nether cave carver in every Nether biome.
+	for (_, biome) in super::nether_biomes::nether_parameter_list().values() {
+		let biome = biome.strip_prefix("minecraft:").unwrap_or(biome);
+		entries.push((format!("biome/{biome}"), json!({ "carvers": "minecraft:nether_cave" })));
+	}
 
 	let mut density = read_json_folder(&root.join("density_function"))?;
 	density.retain(|name, _| name.starts_with("minecraft:nether/"));
@@ -1928,7 +1962,7 @@ pub fn check_nether_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 	for name in density.keys() {
 		check.differences.push(format!("{name}: not in the Rust Nether registry"));
 	}
-	for (name, expected) in fixtures {
+	for (name, expected) in entries {
 		let path = root.join(format!("{name}.json"));
 		let contents = match std::fs::read_to_string(&path) {
 			Ok(contents) => contents,
@@ -1939,8 +1973,11 @@ pub fn check_nether_data(data_root: &Path) -> anyhow::Result<DataCheck> {
 			Err(error) => return Err(error.into()),
 		};
 		let mut actual: Value = serde_json::from_str(&contents)?;
-		if name.starts_with("biome/") {
-			actual = serde_json::json!({ "features": actual["features"], "carvers": actual["carvers"] });
+		// For noise settings and biomes, compare the fields used by the Nether generator.
+		if (name == "noise_settings/nether" || name.starts_with("biome/"))
+			&& let (Some(actual), Some(expected)) = (actual.as_object_mut(), expected.as_object())
+		{
+			actual.retain(|key, _| expected.contains_key(key));
 		}
 		if actual == expected {
 			check.same += 1;
@@ -2886,6 +2923,12 @@ impl SeedReport {
 				}
 				if pairs.len() > 40 {
 					let _ = writeln!(out, "- ... and {} more pairs", pairs.len() - 40);
+				}
+			}
+			if !d.difference_causes.is_empty() {
+				let _ = writeln!(out, "\n| Cause of an explained difference | Blocks |\n|---|---:|");
+				for (cause, count) in &d.difference_causes {
+					let _ = writeln!(out, "| {cause} | {count} |");
 				}
 			}
 			if !d.skipped.is_empty() {

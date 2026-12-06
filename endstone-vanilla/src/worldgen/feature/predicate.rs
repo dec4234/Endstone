@@ -2,6 +2,7 @@
 //! of the placement modifiers and features (`BlockPredicate`).
 
 use super::Region;
+use crate::worldgen::material::VerticalAnchor;
 use crate::worldgen::random::RandomSource;
 use crate::worldgen::reference::{BlockTags, has_fluid};
 use endstone::instance::block::{block_index, block_info, property};
@@ -157,6 +158,12 @@ pub enum BlockPredicate {
 	AnyOf(Vec<BlockPredicate>),
 	/// `minecraft:not`.
 	Not(Box<BlockPredicate>),
+	/// `minecraft:height_range`: the Y of the position is from `min` to `max` (inclusive) in the
+	/// `WorldGenerationContext` of the generator.
+	HeightRange {
+		min: HeightAnchor,
+		max: HeightAnchor,
+	},
 	/// `minecraft:volume_match`: the predicate is true at each offset from `min` to `max`
 	/// (inclusive).
 	VolumeMatch {
@@ -215,6 +222,10 @@ impl BlockPredicate {
 				let (x, y, z) = at(offset);
 				super::vegetation::replaceable(region.block(x, y, z))
 			}
+			Self::HeightRange {
+				min,
+				max,
+			} => min.resolve(region) <= pos.1 && pos.1 <= max.resolve(region),
 			Self::AllOf(predicates) => predicates.iter().all(|p| p.test(region, pos)),
 			Self::AnyOf(predicates) => predicates.iter().any(|p| p.test(region, pos)),
 			Self::Not(predicate) => !predicate.test(region, pos),
@@ -223,6 +234,25 @@ impl BlockPredicate {
 				max,
 				predicate,
 			} => (min.0..=max.0).all(|dx| (min.2..=max.2).all(|dz| (min.1..=max.1).all(|dy| predicate.test(region, (pos.0 + dx, pos.1 + dy, pos.2 + dz))))),
+		}
+	}
+}
+
+/// A `VerticalAnchor` of a block predicate, which can also count from the sea level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeightAnchor {
+	/// An anchor that resolves in the generation range.
+	Anchor(VerticalAnchor),
+	/// `relative_to_sea_level`: an offset from the sea level of the generator.
+	RelativeToSeaLevel(i32),
+}
+
+impl HeightAnchor {
+	/// `VerticalAnchor.resolveY` in the `WorldGenerationContext` of the region.
+	pub fn resolve(self, region: &Region) -> i32 {
+		match self {
+			Self::Anchor(anchor) => anchor.resolve(region.context().min_y, region.context().height),
+			Self::RelativeToSeaLevel(offset) => region.sea_level() + offset,
 		}
 	}
 }

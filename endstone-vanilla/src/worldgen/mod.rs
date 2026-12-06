@@ -41,7 +41,7 @@
 //! each block, and it finds the vanilla world spawn. The feature stage (milestone 16.3) has all the
 //! End features, and the ores and the snow and ice of the overworld. `structure` has the structure
 //! placements and starts (F6). The structure pieces are not done yet (see `FEATURES.md`).
-//! The Nether generator has the stages up to the carvers. It has no features or structures yet.
+//! The Nether generator has the stages up to the carvers, the structures, and the features.
 
 pub mod aquifer;
 mod biome_search;

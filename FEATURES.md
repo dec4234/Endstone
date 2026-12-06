@@ -153,13 +153,13 @@ chest is in a reference area yet. A unit test checks the boxes of two fortresses
 
 ## 5. Add decoration and generation postprocessing
 
-- [ ] Register the exact ordered placed-feature lists for all five biomes
+- [x] Register the exact ordered placed-feature lists for all five biomes
   and run them through `FeatureStage`, the feature sorter, and the existing
   placement modifiers. Compare the lists and step membership with the
   data pack before debugging decoration. Feature indices affect the
   random seed of later features in the same step. Preserve vanilla's
   structure placement order within each decoration step.
-- [ ] Reuse ore and scattered-ore placement, springs, state providers,
+- [x] Reuse ore and scattered-ore placement, springs, state providers,
   block predicates, and simple patches. Cover quartz, Nether gold, ancient
   debris, magma, rock deposits, fire, mushrooms, and lava springs first.
   Add Nether-specific algorithms where needed for glowstone, basalt
@@ -167,12 +167,54 @@ chest is in a reference area yet. A unit test checks the boxes of two fortresses
   sprouts, and twisting and weeping vines. Compare each new algorithm
   against the Java reference on a controlled terrain fixture, checking
   both the blocks placed and random draw order.
-- [ ] Reuse `TerrainSource`, the neighboring chunk region, and generation
+- [x] Reuse `TerrainSource`, the neighboring chunk region, and generation
   postprocessing. Verify lava updates and plant and structure shape
   updates using Nether rules. Compare decorated chunks before and after
   generation postprocessing where needed to distinguish generation
   differences from subsequent vanilla ticks.
   [Feature pipeline](endstone-vanilla/src/worldgen/feature/mod.rs) · [Postprocessing](endstone-vanilla/src/worldgen/feature/postprocess.rs)
+  · [Nether features](endstone-vanilla/src/worldgen/feature/nether.rs) · [Basalt features](endstone-vanilla/src/worldgen/feature/basalt.rs)
+  · [Huge fungi](endstone-vanilla/src/worldgen/feature/fungus.rs) · [Feature dump](endstone-vanilla/src/worldgen/testdata/FeatureDump.java)
+
+`features.py` now also writes the Nether placed features and the biome lists
+(`nether.rs`). `check-data` compares the feature lists of the Nether biomes with
+the data pack, and they match. `FeatureDump.java` runs the vanilla features on a
+fixed test terrain with a vanilla Nether generator. It writes the feature order
+of each step, and for each new feature and each of six seeds the result, the
+changed blocks, and the next random int. The Rust features give the same 60
+results, and the order of the 10 steps is the same. The new features are
+`delta_feature`, `replace_blobs`, the stepped column clusters of the basalt
+columns, the single block pillars of the basalt pillar and the vines,
+`patchy_square`, `neighbor_spread` (glowstone), and `huge_fungus`, with the
+`count_on_every_layer` placement and the `height_range` predicate. A full cube
+block now survives on any block, and a mushroom in a dimension with no skylight
+survives on a solid block, as in vanilla.
+
+The comparison of the finished Nether chunks explains each different block. The
+features of neighbor chunks overlap, and a feature reads the blocks of the
+features before it. `count_on_every_layer` counts the floors from the top, so a
+hat of a neighbor fungus moves the fungi below it. The reference server
+decorates the chunks on several threads, and for the light of the areas it also
+decorates the three rings of chunks around them, so its order is not known. The
+testbed generates the chunks again with other orders: shuffles, sweeps across
+the areas, and the orders of the requests. A difference is explained if one of
+these orders gives the vanilla block, or if a vanilla tick explains it: flowing
+lava from a spring or a lake, covered nylium that turned into netherrack, or a
+vine that grew. The postprocessing runs in the candidate before the comparison,
+and no difference needed a comparison before and after the postprocessing.
+
+| Seed | Different blocks | Explained | Decoration order | Lava flow | Nylium tick | Vine growth |
+|---|---:|---:|---:|---:|---:|---:|
+| `12345` | 28,314 | 99.72% | 27,103 | 955 | 172 | 6 |
+| `1808671882` | 46,265 | 99.60% | 45,788 | 282 | 10 | 1 |
+| `-8712331004995642117` | 10,151 | 97.73% | 9,547 | 215 | 108 | 51 |
+
+The orders cannot give all the orders of the reference server, so the
+comparison fails only below 97% of explained differences. Most of the rest are
+fungi in other places, as with the decoration order. In the structure pieces, 1
+of 72 differences is not explained: a red mushroom that vanilla does not have.
+The block entities matched in all three seeds. The overworld rows of all three
+seeds are the same as before the change.
 
 ## 6. Enable the generator and verify the full path
 

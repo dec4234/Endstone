@@ -642,6 +642,8 @@ mod tests {
 				min_y: dimension.min_y,
 				height: dimension.height,
 			},
+			sea_level: dimension.sea_level,
+			has_skylight: dimension.has_skylight,
 			uncached_biome: &|_, _, _| 0,
 			random: None,
 			templates: None,

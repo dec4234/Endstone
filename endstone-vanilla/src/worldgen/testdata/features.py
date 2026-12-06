@@ -1,10 +1,15 @@
-"""Write endstone-vanilla/src/worldgen/feature/overworld.rs from the extracted 26.3 data pack.
+"""Write endstone-vanilla/src/worldgen/feature/overworld.rs or feature/nether.rs from the extracted
+26.3 data pack.
 
 Run from the workspace after `worldgen_reference fetch`:
 
     python endstone-vanilla/src/worldgen/testdata/features.py
         target/worldgen-reference/26.3/datapack/data/minecraft/worldgen
-        endstone-vanilla/src/worldgen/feature/overworld.rs
+        endstone-vanilla/src/worldgen/feature/overworld.rs [overworld]
+
+    python endstone-vanilla/src/worldgen/testdata/features.py
+        target/worldgen-reference/26.3/datapack/data/minecraft/worldgen
+        endstone-vanilla/src/worldgen/feature/nether.rs nether
 
 A feature type, modifier, or provider that the Rust code does not have yet gives
 `Feature::Unsupported` with no placement.
@@ -15,6 +20,9 @@ import processors
 
 D = sys.argv[1]  # .../datapack/data/minecraft/worldgen
 OUT = sys.argv[2]
+DIMENSION = sys.argv[3] if len(sys.argv) > 3 else 'overworld'
+if DIMENSION not in ('overworld', 'nether'):
+    sys.exit('the dimension must be overworld or nether')
 NETHER = {'nether_wastes','soul_sand_valley','crimson_forest','warped_forest','basalt_deltas'}
 END = {'the_end','end_highlands','end_midlands','small_end_islands','end_barrens','the_void'}
 
@@ -90,6 +98,11 @@ def heightp(v):
     if t == 'minecraft:very_biased_to_bottom': return f'HeightProvider::VeryBiasedToBottom {{ min: {anchor(v["min_inclusive"])}, max: {anchor(v["max_inclusive"])}, inner: {v.get("inner", 1)} }}'
     raise Unsupported('height provider ' + t)
 
+def height_anchor(a):
+    if 'relative_to_sea_level' in a:
+        return f'HeightAnchor::RelativeToSeaLevel({a["relative_to_sea_level"]})'
+    return f'HeightAnchor::Anchor({anchor(a)})'
+
 def offset(p):
     o = p.get('offset', [0, 0, 0])
     return f'({o[0]}, {o[1]}, {o[2]})'
@@ -132,6 +145,8 @@ def pred(p):
     if t == 'minecraft:all_of': return 'BlockPredicate::AllOf(vec![' + ', '.join(pred(x) for x in p['predicates']) + '])'
     if t == 'minecraft:any_of': return 'BlockPredicate::AnyOf(vec![' + ', '.join(pred(x) for x in p['predicates']) + '])'
     if t == 'minecraft:not': return f'BlockPredicate::Not(Box::new({pred(p["predicate"])}))'
+    if t == 'minecraft:height_range':
+        return f'BlockPredicate::HeightRange {{ min: {height_anchor(p["min_inclusive"])}, max: {height_anchor(p["max_inclusive"])} }}'
     if t == 'minecraft:volume_match':
         lo, hi = p['min'], p['max']
         return (f'BlockPredicate::VolumeMatch {{ min: ({lo[0]}, {lo[1]}, {lo[2]}), max: ({hi[0]}, {hi[1]}, {hi[2]}), '
@@ -154,6 +169,7 @@ def modifier(m):
     if t == 'minecraft:heightmap': return f'Placement::Heightmap(HeightmapType::{HEIGHTMAPS[m["heightmap"]]})'
     if t == 'minecraft:offset': return f'Placement::Offset {{ x: {intp(m["x"])}, y: {intp(m["y"])}, z: {intp(m["z"])} }}'
     if t == 'minecraft:count': return f'Placement::Count({intp(m["count"])})'
+    if t == 'minecraft:count_on_every_layer': return f'Placement::CountOnEveryLayer({intp(m["count"])})'
     if t == 'minecraft:height_range': return f'Placement::HeightRange({heightp(m["height"])})'
     if t == 'minecraft:fixed_placement': return 'Placement::Fixed(vec![' + ', '.join(f'({p[0]}, {p[1]}, {p[2]})' for p in m['positions']) + '])'
     if t == 'minecraft:block_predicate_filter': return f'Placement::BlockPredicate({pred(m["predicate"])})'
@@ -489,6 +505,36 @@ def feature(f):
     if t in ('minecraft:random_selector', 'minecraft:weighted_random_selector', 'minecraft:simple_random_selector',
              'minecraft:random_boolean_selector', 'minecraft:sequence'):
         return f'Feature::Selector({selector(f, t.split(":")[1])})'
+    if t == 'minecraft:netherrack_replace_blobs':
+        return f'Feature::ReplaceBlobs(ReplaceBlobs {{ target: {state(f["target"])}, state: {state(f["state"])}, radius: {intp(f["radius"])} }})'
+    if t == 'minecraft:delta_feature':
+        return (f'Feature::Delta(Delta {{ contents: {state(f["contents"])}, rim: {state(f["rim"])}, '
+                f'size: {intp(f["size"])}, rim_size: {intp(f["rim_size"])} }})')
+    if t == 'minecraft:random_neighbor_spread':
+        return (f'Feature::NeighborSpread(Box::new(NeighborSpread {{ block: {plant_provider(f["block"])}, '
+                f'accepted_neighbors: {block_set(f["accepted_neighbors"])}, can_replace: {pred(f["can_replace"])}, '
+                f'attempts: {intp(f["attempts"])}, xz_offset: {intp(f["xz_offset"])}, y_offset: {intp(f["y_offset"])} }}))')
+    if t == 'minecraft:single_block_pillar':
+        cap = f'Some(Box::new({placed_feature(f["cap_feature"])}))' if 'cap_feature' in f else 'None'
+        can_replace = pred(f['can_replace']) if 'can_replace' in f else 'BlockPredicate::True'
+        return (f'Feature::SingleBlockPillar(Box::new(SingleBlockPillar {{ block: {plant_provider(f["block"])}, '
+                f'can_replace: {can_replace}, direction: {direction(f["direction"])}, '
+                f'chance_to_continue: {float(f.get("chance_to_continue", 1.0))!r}, cap: {cap} }}))')
+    if t == 'minecraft:projected_random_patchy_square':
+        return (f'Feature::PatchySquare(PatchySquare {{ block: {plant_provider(f["block"])}, '
+                f'project_through: {pred(f["project_through"])}, size: {intp(f["size"])}, '
+                f'max_projection_height: {f["max_projection_height"]} }})')
+    if t == 'minecraft:stepped_column_cluster':
+        return (f'Feature::SteppedColumnCluster(Box::new(SteppedColumnCluster {{ block: {plant_provider(f["block"])}, '
+                f'continue_through: {pred(f["continue_through"])}, can_replace: {pred(f["can_replace"])}, '
+                f'cannot_place_on: {block_set(f["cannot_place_on"])}, cluster_reach: {intp(f["cluster_reach"])}, '
+                f'column_count: {intp(f["column_count"])}, column_reach: {intp(f["column_reach"])}, height: {intp(f["height"])} }}))')
+    if t == 'minecraft:huge_fungus':
+        if f.get('planted', False):
+            raise Unsupported('planted huge fungus')
+        return (f'Feature::HugeFungus(Box::new(HugeFungus {{ valid_base: {state(f["valid_base_block"])}, '
+                f'stem: {state(f["stem_state"])}, hat: {state(f["hat_state"])}, decor: {state(f["decor_state"])}, '
+                f'replaceable_blocks: {pred(f["replaceable_blocks"])} }}))')
     if t in ('minecraft:fossil', 'minecraft:template', 'minecraft:overlay'):
         return template_feature(f, t)
     raise Unsupported(t)
@@ -546,7 +592,7 @@ def feature_type(f):
     return f['type']
 
 biomes = sorted(os.path.basename(f)[:-5] for f in os.listdir(os.path.join(D, 'biome')))
-biomes = [b for b in biomes if b not in NETHER | END]
+biomes = [b for b in biomes if b in NETHER] if DIMENSION == 'nether' else [b for b in biomes if b not in NETHER | END]
 lists = []
 used = []
 for b in biomes:
@@ -600,6 +646,97 @@ fn fluids(names: &[&str]) -> Vec<Fluid> {
 	names.iter().filter_map(|n| Fluid::by_name(n)).collect()
 }
 """ if uses_fluids else ""
+# The imports of the Nether file: each name that the body uses.
+NETHER_IMPORTS = [
+    ('super::basalt', ['Delta', 'PatchySquare', 'ReplaceBlobs', 'SingleBlockPillar', 'SteppedColumnCluster']),
+    ('super::fungus', ['HugeFungus']),
+    ('super::ore', ['Ore']),
+    ('super::placement', ['HeightProvider', 'IntProvider', 'Placement', 'PlacedFeature']),
+    ('super::predicate', ['BlockPredicate', 'BlockSet', 'Fluid', 'HeightAnchor', 'RuleTest']),
+    ('super::provider', ['PlantStateProvider']),
+    ('super::simple', ['NeighborSpread', 'Spring']),
+    ('super::sorter', ['BiomeFeatureList', 'FeatureSteps']),
+    ('super::vegetation', ['BlockColumn', 'Selector']),
+    ('super', ['Feature', 'HeightmapType']),
+    ('crate::worldgen::carver', ['UniformHeight']),
+    ('crate::worldgen::material', ['VerticalAnchor']),
+    ('crate::worldgen::nether_biomes', ['nether_parameter_list']),
+    ('sandstone::protocol::packets::packet_parts::block', ['BlockFace']),
+]
+ALWAYS = ('BiomeFeatureList', 'FeatureSteps', 'PlacedFeature', 'nether_parameter_list')
+
+
+def write_nether():
+    import re
+    imports = []
+    for module, names in NETHER_IMPORTS:
+        names = [n for n in names if n in ALWAYS or re.search(r'\b' + n + r'\b', body)]
+        if not names:
+            continue
+        imports.append(f'use {module}::{names[0]};' if len(names) == 1 else f'use {module}::{{{", ".join(names)}}};')
+    imports.append('use std::sync::OnceLock;')
+    with open(OUT, 'w', newline='\n') as w:
+        w.write('''//! The features of the Nether biomes of vanilla 26.3: the feature list of each biome, and the
+//! placed features. `testbeds/worldgen_reference.rs check-data` compares the lists with the data
+//! pack.
+//!
+//! A placed feature that is not ported yet is `Feature::Unsupported` with no placement. It stays in
+//! the lists, because the index of each feature in its step is part of its seed.
+//!
+//! `testdata/features.py` writes this file from the 26.3 data pack. Change the script, not this
+//! file.
+
+''' + '\n'.join(imports) + '''
+
+fn s(text: &str) -> i32 {
+	endstone::instance::block::parse_state(text).unwrap_or(0)
+}
+''' + fluids_fn + template_module + unsupported_fn + f'''
+/// The feature lists of the Nether biomes (`features` of `worldgen/biome`), in the order of the
+/// biome keys.
+pub const NETHER_BIOME_FEATURES: [BiomeFeatureList; {len(lists)}] = [
+''')
+        for b, steps in lists:
+            inner = ', '.join('&[' + ', '.join(rs(k) for k in step) + ']' for step in steps)
+            w.write(f'\t("minecraft:{b}", &[{inner}]),\n')
+        w.write('''];
+
+/// The placed features of the Nether biomes (made once).
+pub fn nether_placed_features() -> &'static [PlacedFeature] {
+	static FEATURES: OnceLock<Vec<PlacedFeature>> = OnceLock::new();
+	FEATURES.get_or_init(placed_features)
+}
+
+/// The sorted features of the Nether biome source, made once. The order of the biomes is the
+/// order of `possibleBiomes`: the first entry of each biome in the parameter list.
+pub fn nether_feature_steps() -> &'static FeatureSteps {
+	static STEPS: OnceLock<FeatureSteps> = OnceLock::new();
+	STEPS.get_or_init(|| {
+		let mut order: Vec<&'static str> = Vec::new();
+		for (_, biome) in nether_parameter_list().values() {
+			if !order.contains(biome) {
+				order.push(biome);
+			}
+		}
+		let lists: Vec<BiomeFeatureList> = order.iter().filter_map(|b| NETHER_BIOME_FEATURES.iter().find(|(name, _)| name == b).copied()).collect();
+		FeatureSteps::build(&lists, |key| nether_placed_features().iter().find(|f| f.key == key))
+	})
+}
+
+#[rustfmt::skip]
+fn placed_features() -> Vec<PlacedFeature> {
+	vec![
+''')
+        w.write('\n'.join(out) + '\n')
+        w.write('\t]\n}\n')
+    print(f'{len(lists)} biomes, {len(used)} placed features, {supported} supported', file=sys.stderr)
+
+
+if DIMENSION == 'nether':
+    write_nether()
+    sys.exit(0)
+
+
 with open(OUT, 'w', newline='\n') as w:
     w.write('''//! The features of the overworld biomes of vanilla 26.3: the feature list of each biome, and the
 //! placed features. `testbeds/worldgen_reference.rs check-data` compares the lists with the data

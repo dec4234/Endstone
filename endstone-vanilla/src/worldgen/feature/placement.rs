@@ -203,6 +203,9 @@ pub enum Placement {
 	NoiseThresholdCount { noise_level: f64, below: i32, above: i32 },
 	/// `minecraft:noise_based_count`.
 	NoiseBasedCount { ratio: i32, factor: f64, offset: f64 },
+	/// `minecraft:count_on_every_layer`: `count` random columns on each layer of floors, from the
+	/// top down, until a layer has no floor in any of them.
+	CountOnEveryLayer(IntProvider),
 }
 
 /// A position (X, Y, Z).
@@ -375,6 +378,28 @@ impl Placement {
 					output.push(origin);
 				}
 			}
+			Self::CountOnEveryLayer(count) => {
+				let mut layer = 0;
+				loop {
+					let mut found = false;
+					// Vanilla samples the count again in each test of the loop.
+					let mut i = 0;
+					while i < count.sample(random) {
+						let px = random.next_int_bounded(16) + x;
+						let pz = random.next_int_bounded(16) + z;
+						let start = context.region.height_at(HeightmapType::MotionBlocking, px, pz);
+						if let Some(py) = floor_on_layer(context.region, px, start, pz, layer) {
+							output.push((px, py, pz));
+							found = true;
+						}
+						i += 1;
+					}
+					if !found {
+						break;
+					}
+					layer += 1;
+				}
+			}
 			Self::Fixed(positions) => {
 				let (chunk_x, chunk_z) = (x >> 4, z >> 4);
 				for &(px, py, pz) in positions.iter() {
@@ -385,6 +410,29 @@ impl Placement {
 			}
 		}
 	}
+}
+
+/// `CountOnEveryLayerPlacement.findOnGroundYPosition`: the Y above the floor of layer `layer` of
+/// a column, from `start` down. A floor is a block that is not empty or bedrock below an empty
+/// block (air, water, or lava).
+fn floor_on_layer(region: &Region, x: i32, start: i32, z: i32, layer: i32) -> Option<i32> {
+	use endstone::instance::block::{block_name, is_air};
+	let empty = |state: i32| is_air(state) || matches!(block_name(state), Some("minecraft:water" | "minecraft:lava"));
+	let mut current = region.block(x, start, z);
+	let mut found = 0;
+	let mut y = start;
+	while y > region.min_y() {
+		let below = region.block(x, y - 1, z);
+		if !empty(below) && empty(current) && block_name(below) != Some("minecraft:bedrock") {
+			if found == layer {
+				return Some(y);
+			}
+			found += 1;
+		}
+		current = below;
+		y -= 1;
+	}
+	None
 }
 
 /// `PlacedFeature`: a configured feature and its placement modifiers.

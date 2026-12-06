@@ -7,13 +7,13 @@
 //!
 //! The structure starts come from the shared `StructureState` with the Nether biomes and the
 //! structure-free noise columns (`StructureSource`). The fossils change the noise fill through
-//! the beardifier. The pieces of the structures go in the chunks in the decoration steps of
-//! the `FeatureStage`. The Nether has no placed features yet, so the stage places only the
-//! structures and then applies the generation postprocessing.
+//! the beardifier. The `FeatureStage` places the pieces of the structures and the placed features
+//! of the five biomes (`feature::nether`) in the decoration steps, and then applies the
+//! generation postprocessing.
 
 use super::aquifer::{FluidPicker, disabled_substance};
 use super::carver::{self, GenerationContext};
-use super::feature::sorter::FeatureSteps;
+use super::feature::nether::nether_feature_steps;
 use super::feature::{FeatureStage, TerrainChunk, TerrainSource};
 use super::nether_biomes::NetherBiomeSource;
 use super::noise::DensityVolume;
@@ -33,7 +33,7 @@ use endstone::instance::generator::{ChunkGenerator, biome_id};
 use endstone::{Chunk, ChunkPos};
 use sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, LAVA, NETHERRACK};
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 pub const NOISE_MIN_Y: i32 = 0;
 pub const NOISE_HEIGHT: i32 = 128;
@@ -52,13 +52,6 @@ pub struct NetherGenerator {
 	/// The structure sets of the Nether and the starts of the last chunks.
 	structures: StructureState,
 	features: FeatureStage,
-}
-
-/// The placed features of the Nether biomes in each decoration step. The lists are empty until
-/// the Nether features are ported, so the feature stage places only the structures.
-pub fn nether_feature_steps() -> &'static FeatureSteps {
-	static STEPS: OnceLock<FeatureSteps> = OnceLock::new();
-	STEPS.get_or_init(|| FeatureSteps::build(&[], |_| None))
 }
 
 impl NetherGenerator {
@@ -109,6 +102,13 @@ impl NetherGenerator {
 	/// The feature stage, for example to set its cache capacity.
 	pub fn features_mut(&mut self) -> &mut FeatureStage {
 		&mut self.features
+	}
+
+	/// Decorate one chunk with its structures and features if it is not decorated yet, with no
+	/// request to finish it (`FeatureStage::decorate_chunk`). This sets the decoration order of
+	/// an area before `generate` finishes its chunks.
+	pub fn decorate_chunk(&self, pos: ChunkPos) {
+		self.features.decorate_chunk(self, pos);
 	}
 
 	/// The beardifier of the structure starts that reference a chunk (the fossils).
@@ -361,8 +361,8 @@ impl ChunkGenerator for NetherGenerator {
 		self.structures.locate(self, names, origin, loader)
 	}
 
-	/// The terrain (`TerrainSource::terrain`), then the structures of the chunk and of its 8
-	/// neighbors (`FeatureStage`), then the postprocessing of the chunk.
+	/// The terrain (`TerrainSource::terrain`), then the structures and the features of the chunk
+	/// and of its 8 neighbors (`FeatureStage`), then the postprocessing of the chunk.
 	fn generate(&self, pos: ChunkPos, chunk: &mut Chunk) {
 		self.features.generate(self, pos, chunk);
 	}

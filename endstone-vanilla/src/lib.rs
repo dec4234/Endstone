@@ -89,9 +89,9 @@ pub fn has_vanilla_terrain(dimension: &DimensionType) -> bool {
 ///
 /// The overworld has the vanilla biomes, terrain, aquifers, surface, and caves, the ores and the
 /// snow and ice of the feature stage, and the vanilla world spawn (`ChunkGenerator::spawn_point`).
-/// The nether has the stages up to the carvers and the structures (the fortresses, the bastions,
-/// the fossils, and the ruined portals), with no features yet. The End has its features. The other features and the structures come in milestone 16.3 (see
-/// `FEATURES.md`). The generators run on the game loop (milestone 16.4 moves them to worker
+/// The nether has the stages up to the carvers, the structures (the fortresses, the bastions,
+/// the fossils, and the ruined portals), and the features of its five biomes. The End has its
+/// features. The other features and the structures come in milestone 16.3 (see `FEATURES.md`). The generators run on the game loop (milestone 16.4 moves them to worker
 /// threads).
 pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkGenerator> {
 	vanilla_generator_with_templates(dimension, seed, None)
