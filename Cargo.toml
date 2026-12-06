@@ -5,11 +5,12 @@ members = ["endstone", "endstone-vanilla", "endstone-admin", "endstone-online", 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [workspace.dependencies]
-endstone = { path = "endstone" }
-endstone-vanilla = { path = "endstone-vanilla" }
+# The library crates use no default features of each other, so a server picks its own features.
+endstone = { path = "endstone", default-features = false }
+endstone-vanilla = { path = "endstone-vanilla", default-features = false }
 endstone-admin = { path = "endstone-admin" }
 endstone-online = { path = "endstone-online" }
 endstone-skins = { path = "endstone-skins" }

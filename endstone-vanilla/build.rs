@@ -11,7 +11,8 @@
 //! 3. A download from Mojang with `curl`. The script keeps only the templates, not the jar.
 //!
 //! `ENDSTONE_SKIP_TEMPLATES=1` writes an empty bundle: the build needs no jar, but the
-//! structures with templates (villages, mansions, and others) do not generate.
+//! structures with templates (villages, mansions, and others) do not generate. A build without
+//! the `world-generation` feature also writes an empty bundle.
 
 use sha1::Digest;
 use std::io::{Cursor, Read, Write};
@@ -37,6 +38,10 @@ fn main() -> Result<()> {
 
 	let out_dir = PathBuf::from(std::env::var("OUT_DIR").map_err(|e| format!("no OUT_DIR: {e}"))?);
 	let bundle = out_dir.join("structure_templates.zip");
+	// Without the `world-generation` feature, the crate does not use the templates.
+	if std::env::var_os("CARGO_FEATURE_WORLD_GENERATION").is_none() {
+		return write_bundle(&bundle, &[]);
+	}
 	if std::env::var("ENDSTONE_SKIP_TEMPLATES").is_ok_and(|v| v == "1") {
 		println!("cargo:warning=ENDSTONE_SKIP_TEMPLATES=1: the build has no structure templates");
 		return write_bundle(&bundle, &[]);

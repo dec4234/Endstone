@@ -19,17 +19,21 @@ pub mod effects;
 pub mod enchantment;
 pub mod experience;
 pub mod explosion;
+#[cfg(feature = "mobs")]
 pub mod lightning;
+#[cfg(feature = "mobs")]
 pub mod mobs;
 pub mod potion;
 pub mod pvp;
 pub mod respawn;
 pub mod storage;
 pub mod survival;
+#[cfg(feature = "world-generation")]
 pub mod worldgen;
 
 pub use blocks::BlocksPlugin;
 pub use death::DeathPlugin;
+#[cfg(feature = "mobs")]
 pub use mobs::MobsPlugin;
 pub use pvp::{CombatStyle, PvpPlugin};
 pub use respawn::RespawnPlugin;
@@ -38,15 +42,19 @@ pub use survival::SurvivalPlugin;
 use crate::storage::LevelStorage;
 use crate::storage::anvil::AnvilChunkLoader;
 use crate::storage::level_dat::{LevelData, SessionLock, WorldSpawn};
+#[cfg(feature = "world-generation")]
 use crate::worldgen::structure::template::StructureTemplates;
 use endstone::event::{InstanceSave, PlayerPreJoin, PlayerRespawn};
 use endstone::instance::SpawnPoint;
 use endstone::instance::dimension::{DimensionKey, DimensionType};
-use endstone::instance::generator::{ChunkGenerator, FlatGenerator, FlatLayer};
+#[cfg(feature = "world-generation")]
+use endstone::instance::generator::ChunkGenerator;
+use endstone::instance::generator::{FlatGenerator, FlatLayer};
 use endstone::{GameContext, Instance, InstanceId, Plugin, Priority, SavePolicy};
 use log::{error, info, warn};
 use sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, END_STONE, GRASS_BLOCK, NETHERRACK};
 use std::collections::HashMap;
+#[cfg(feature = "world-generation")]
 use std::sync::Arc;
 
 /// Vanilla saves every 6000 ticks (5 minutes at 20 TPS).
@@ -59,10 +67,12 @@ pub fn vanilla_instances() -> Vec<Instance> {
 
 /// The vanilla dimensions with the vanilla terrain of the world seed `seed`, where Endstone has
 /// it (see `vanilla_generator`).
+#[cfg(feature = "world-generation")]
 pub fn vanilla_instances_with_seed(seed: i64) -> Vec<Instance> {
 	seeded_instances(seed, None)
 }
 
+#[cfg(feature = "world-generation")]
 fn seeded_instances(seed: i64, templates: Option<Arc<StructureTemplates>>) -> Vec<Instance> {
 	VANILLA_DIMENSIONS
 		.into_iter()
@@ -78,6 +88,7 @@ const VANILLA_DIMENSIONS: [DimensionType; 3] = [DimensionType::OVERWORLD, Dimens
 
 /// True if `vanilla_generator` makes the vanilla terrain for this dimension type, not flat layers.
 /// The overworld, the nether, and the End have it.
+#[cfg(feature = "world-generation")]
 pub fn has_vanilla_terrain(dimension: &DimensionType) -> bool {
 	VANILLA_DIMENSIONS.iter().any(|d| d.name == dimension.name)
 }
@@ -93,12 +104,14 @@ pub fn has_vanilla_terrain(dimension: &DimensionType) -> bool {
 /// fortresses, the bastions, the fossils, and the ruined portals), and the features of its five
 /// biomes. The End has its islands, features, and end cities. Chunk streaming runs the
 /// generators on the configured worker threads.
+#[cfg(feature = "world-generation")]
 pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkGenerator> {
 	vanilla_generator_with_templates(dimension, seed, None)
 }
 
 /// The vanilla generator with other structure templates than the built-in vanilla templates.
 /// `None` keeps the built-in templates.
+#[cfg(feature = "world-generation")]
 pub fn vanilla_generator_with_templates(dimension: &DimensionType, seed: i64, templates: Option<Arc<StructureTemplates>>) -> Box<dyn ChunkGenerator> {
 	match dimension.name {
 		n if n == DimensionType::OVERWORLD.name => {
@@ -152,14 +165,19 @@ impl VanillaPlugin {
 	/// if `level.dat` does not read.
 	///
 	/// The dimensions get the vanilla terrain of the level's seed where Endstone has it (see
-	/// `vanilla_instances_with_seed`).
+	/// `vanilla_instances_with_seed`). Without the `world-generation` feature, they are flat
+	/// (see `vanilla_instances`).
 	pub fn open(level_name: impl Into<std::path::PathBuf>) -> anyhow::Result<Self> {
-		Self::open_with(level_name, vanilla_instances_with_seed)
+		#[cfg(feature = "world-generation")]
+		return Self::open_with(level_name, vanilla_instances_with_seed);
+		#[cfg(not(feature = "world-generation"))]
+		return Self::open_with(level_name, |_| vanilla_instances());
 	}
 
 	/// Open a world with other structure templates than the built-in vanilla templates, for
 	/// example the changed templates of a data pack (`StructureTemplates::from_folder`). `open`
 	/// already generates all vanilla structures.
+	#[cfg(feature = "world-generation")]
 	pub fn open_with_structure_templates(level_name: impl Into<std::path::PathBuf>, templates: StructureTemplates) -> anyhow::Result<Self> {
 		let templates = Arc::new(templates);
 		Self::open_with(level_name, |seed| seeded_instances(seed, Some(templates)))
@@ -378,7 +396,6 @@ impl Plugin for VanillaPlugin {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use endstone::ChunkPos;
 
 	#[test]
 	fn vanilla_has_three_dimensions() {
@@ -411,8 +428,11 @@ mod tests {
 	/// generated, and a saved chunk loads from the Nether region folder after the level opens
 	/// again, with the blocks and block entities of its fortress. `/locate` with the loader still
 	/// finds the fortress.
+	#[cfg(feature = "world-generation")]
 	#[test]
 	fn the_nether_generates_saves_and_reopens() {
+		use endstone::ChunkPos;
+
 		let dir = std::env::temp_dir().join(format!("endstone-vanilla-nether-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&dir);
 		let storage = LevelStorage::new(&dir);

@@ -7,12 +7,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
-endstone.workspace = true
+endstone = { workspace = true, features = ["debug-scoreboard", "velocity"] }
 endstone-admin.workspace = true
 
 [dev-dependencies]
 endstone = { workspace = true, features = ["testing"] }
-endstone-vanilla.workspace = true
+endstone-vanilla = { workspace = true, features = ["world-generation", "mobs"] }
 endstone-online.workspace = true
 endstone-skins.workspace = true
 tokio.workspace = true

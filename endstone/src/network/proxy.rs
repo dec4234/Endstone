@@ -12,12 +12,18 @@
 //!   signature that uses the forwarding secret.
 
 use crate::network::login::{GameProfile, ProfileProperty};
+#[cfg(feature = "velocity")]
 use hmac::{Hmac, KeyInit, Mac};
+#[cfg(feature = "velocity")]
 use sandstone::protocol::packets::packet_parts::ProtocolPropertyElement;
+#[cfg(feature = "velocity")]
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
+#[cfg(feature = "velocity")]
 use sandstone::protocol::serialization::{McDeserialize, McDeserializer, McSerialize, McSerializer};
+#[cfg(feature = "velocity")]
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use serde::Deserialize;
+#[cfg(feature = "velocity")]
 use sha2::Sha256;
 use std::net::IpAddr;
 use uuid::Uuid;
@@ -28,6 +34,7 @@ pub const VELOCITY_CHANNEL: &str = "velocity:player_info";
 /// chat signing keys, which Endstone does not use.
 pub const VELOCITY_VERSION: u8 = 1;
 /// The length of the HMAC-SHA256 signature at the start of the Velocity data.
+#[cfg(feature = "velocity")]
 const SIGNATURE_LENGTH: usize = 32;
 
 /// The player data that a proxy forwarded.
@@ -85,6 +92,7 @@ pub fn velocity_request_data() -> Vec<u8> {
 }
 
 /// Check the signature of the Velocity data with `secret`, then read it.
+#[cfg(feature = "velocity")]
 pub fn parse_velocity(secret: &[u8], data: &[u8]) -> Result<Forwarded, String> {
 	if data.len() < SIGNATURE_LENGTH {
 		return Err("the forwarded data is too short".to_string());
@@ -126,6 +134,7 @@ pub fn parse_velocity(secret: &[u8], data: &[u8]) -> Result<Forwarded, String> {
 }
 
 /// Make the Velocity data that a proxy sends, signed with `secret`. For tests and test clients.
+#[cfg(feature = "velocity")]
 pub fn encode_velocity(secret: &[u8], address: IpAddr, profile: &GameProfile) -> Vec<u8> {
 	let mut s = McSerializer::new();
 	let properties = PrefixedArray::new(
@@ -174,6 +183,7 @@ mod tests {
 		}
 	}
 
+	#[cfg(feature = "velocity")]
 	#[test]
 	fn velocity_round_trip() {
 		let address: IpAddr = "203.0.113.7".parse().unwrap();
@@ -183,6 +193,7 @@ mod tests {
 		assert_eq!(forwarded.profile, profile());
 	}
 
+	#[cfg(feature = "velocity")]
 	#[test]
 	fn velocity_refuses_a_wrong_secret_or_changed_data() {
 		let data = encode_velocity(b"secret", "::1".parse().unwrap(), &profile());

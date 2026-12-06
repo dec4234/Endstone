@@ -12,11 +12,20 @@ log.workspace = true
 anyhow.workspace = true
 uuid.workspace = true
 flate2.workspace = true
-zip.workspace = true
 tokio.workspace = true
-sha2.workspace = true
-md-5.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+# For world generation only.
+zip = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+md-5 = { workspace = true, optional = true }
+serde_json = { workspace = true, features = ["float_roundtrip"], optional = true }
+
+[features]
+default = ["world-generation", "mobs"]
+# The vanilla terrain, biomes, features and structures (`worldgen`), and `/locate`. Without it,
+# the vanilla dimensions are flat, and the build script does not get the structure templates.
+world-generation = ["dep:zip", "dep:sha2", "dep:md-5", "dep:serde_json"]
+# `MobsPlugin`: the vanilla mobs, their AI and spawning, and lightning (`mobs`, `lightning`).
+mobs = []
 
 [build-dependencies]
 zip.workspace = true

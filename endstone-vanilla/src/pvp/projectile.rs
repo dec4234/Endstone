@@ -59,6 +59,7 @@ pub(crate) fn start_flights(ctx: &mut GameContext) {
 /// Shoot an arrow from a mob (for example a skeleton): an arrow entity at `from` with the
 /// velocity `velocity`. On a hit, the damage is `damage` times the speed (rounded up), like a
 /// player arrow. The arrow moves only while `PvpPlugin` or `MobsPlugin` is enabled.
+#[cfg(feature = "mobs")]
 pub fn shoot_arrow(ctx: &mut GameContext, owner: EntityId, from: Vec3, velocity: Vec3, damage: f32) -> Option<EntityId> {
 	let instance = ctx.entities.get(owner)?.instance();
 	let ty = EntityType::from_name("arrow")?;

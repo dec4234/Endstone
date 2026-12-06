@@ -26,8 +26,11 @@ use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_login_impl::{DefaultServerLoginHandler, LoginProfile};
 use sandstone::protocol::packets::packet_parts::ProtocolPropertyElement;
-use sandstone::protocol::packets::{ClientInformationPlayPacket, EncryptionRequestPacket, LoginDisconnectPacket, LoginPluginRequestPacket, Packet};
+#[cfg(feature = "velocity")]
+use sandstone::protocol::packets::LoginPluginRequestPacket;
+use sandstone::protocol::packets::{ClientInformationPlayPacket, EncryptionRequestPacket, LoginDisconnectPacket, Packet};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
+#[cfg(feature = "velocity")]
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use sandstone::util::encryption::EncryptionError;
 use sandstone::util::encryption::rsa::{decrypt_with_private_key, encode_public_key, generate_key_pair, generate_verify_token};
@@ -286,6 +289,7 @@ async fn receive_login_start(conn: &mut CraftConnection) -> Result<String, Netwo
 
 /// Ask the proxy for the Velocity forwarding data and check it. The outer error is a network
 /// error; the inner error is a refusal.
+#[cfg(feature = "velocity")]
 async fn velocity_forwarding(conn: &mut CraftConnection, secret: &[u8]) -> Result<Result<proxy::Forwarded, String>, NetworkError> {
 	if secret.is_empty() {
 		return Ok(Err("proxy.velocity_secret is empty in the server config".to_string()));
@@ -312,7 +316,15 @@ async fn velocity_forwarding(conn: &mut CraftConnection, secret: &[u8]) -> Resul
 	}
 }
 
+/// Without the `velocity` feature, the server cannot check the Velocity data, so it refuses the
+/// login.
+#[cfg(not(feature = "velocity"))]
+async fn velocity_forwarding(_: &mut CraftConnection, _: &[u8]) -> Result<Result<proxy::Forwarded, String>, NetworkError> {
+	Ok(Err("Endstone was built without the `velocity` feature, so Velocity forwarding is not available".to_string()))
+}
+
 /// A message ID for a login plugin request. It does not need to be secret.
+#[cfg(feature = "velocity")]
 fn rand_id() -> i32 {
 	(Uuid::new_v4().as_u128() as i32) & i32::MAX
 }
