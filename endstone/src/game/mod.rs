@@ -1,6 +1,7 @@
 //! The game loop. It owns all game state and runs at a fixed tick rate.
 
 mod block;
+mod chunk_workers;
 mod chunks;
 mod damage;
 pub(crate) mod entity;
@@ -106,8 +107,8 @@ pub struct GameContext {
 	/// The last protocol entity ID.
 	next_network_id: i32,
 	saves: save::Saves,
-	/// The chunk loads and encodes on worker threads. See `chunks`.
-	chunk_work: chunks::ChunkWork,
+	/// The chunk loads and encodes on worker threads. See `chunk_workers`.
+	chunk_workers: chunk_workers::ChunkWorkers,
 	pregen: Option<pregen::Pregen>,
 	pub(crate) stop_requested: bool,
 }
@@ -141,7 +142,7 @@ impl GameContext {
 			queue: Vec::new(),
 			next_network_id: 0,
 			saves: save::Saves::default(),
-			chunk_work: chunks::ChunkWork::default(),
+			chunk_workers: chunk_workers::ChunkWorkers::default(),
 			pregen: None,
 			stop_requested: false,
 		}

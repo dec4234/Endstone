@@ -1,7 +1,9 @@
-//! Pre-generation shares the streaming load queue and persists one bounded batch at a time.
+//! Pre-generation uses the chunk workers at a lower priority than player requests, and persists
+//! one bounded batch at a time.
 
 use crate::command::{CommandResult, CommandSender};
 use crate::game::GameContext;
+use crate::game::chunk_workers::Priority;
 use crate::instance::InstanceId;
 use crate::instance::chunk::ChunkPos;
 use crate::instance::dimension::DimensionType;
@@ -99,10 +101,14 @@ impl GameContext {
 			self.stop_pregen("chunk workers were disabled");
 			return;
 		}
-		let positions = job.batch.clone();
+		if !self.start_chunk_workers() {
+			self.stop_pregen("chunk workers could not start");
+			return;
+		}
+		let Some(positions) = self.pregen.as_ref().map(|job| job.batch.clone()) else { return };
 		let mut ready = true;
 		for &pos in &positions {
-			ready &= self.request_chunk(id, pos, true);
+			ready &= self.request_chunk(id, pos, true, Priority::Pregen);
 		}
 		let Some(instance) = self.instances.get_mut(id) else { return };
 		if !ready || positions.iter().any(|&pos| instance.has_pending_save(pos)) {

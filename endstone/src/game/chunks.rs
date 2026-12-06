@@ -12,23 +12,18 @@
 //! 3. Each player gets the ready chunks, nearest first, at the speed of its client, while the
 //!    bytes of the tick are in `ChunkSendConfig::bytes_per_tick`.
 //!
-//! The workers are tokio blocking threads, at most `ChunkSendConfig::workers` loads and as many
-//! encodes at the same time. With no tokio runtime (tests), all work runs on the game thread.
+//! The workers are the threads of `chunk_workers`: at most `ChunkSendConfig::workers` loads and
+//! `ChunkSendConfig::encode_workers` encodes at the same time. The workers keep going between
+//! ticks, and this step takes their results first. With no tokio runtime (tests), all work runs
+//! on the game thread.
 
 use crate::game::GameContext;
+use crate::game::chunk_workers::{ChunkResult, EncodeJob, Limits, Priority};
 use crate::instance::chunk::ChunkPos;
-use crate::instance::stream::encode_all;
 use crate::instance::{ChunkView, InstanceId};
 use crate::player::PlayerId;
 use log::error;
 use std::collections::HashMap;
-
-/// The jobs that run on worker threads now.
-#[derive(Debug, Default)]
-pub(crate) struct ChunkWork {
-	loads: usize,
-	encodes: usize,
-}
 
 /// A chunk that players wait for: the distance (squared) to the nearest of them, and the
 /// compression thresholds of their connections.
@@ -42,6 +37,7 @@ impl GameContext {
 	/// Move the chunk view of each player that went into a new chunk, prepare the chunks that the
 	/// players wait for, and send the ready chunks at the speed of each client.
 	pub(crate) fn send_chunks(&mut self) {
+		self.finish_chunk_work();
 		let view_distance = self.config.view_distance;
 		for (_, player) in self.players.iter_mut() {
 			let Some(old) = player.chunks.view() else { continue };
@@ -108,8 +104,8 @@ impl GameContext {
 		} else {
 			config.prepare_per_tick
 		};
-		let workers = config.workers;
-		let can_spawn = config.use_workers();
+		let encode_workers = config.encode_workers > 0;
+		let can_spawn = config.use_workers() && self.start_chunk_workers();
 
 		for ((instance_id, pos), request) in queue {
 			if budget == 0 {
@@ -126,7 +122,7 @@ impl GameContext {
 					waiting = true;
 					break;
 				}
-				if self.request_chunk(instance_id, needed, can_spawn) {
+				if self.request_chunk(instance_id, needed, can_spawn, Priority::Player) {
 					budget -= 1;
 				} else {
 					waiting = true;
@@ -138,8 +134,8 @@ impl GameContext {
 
 			// The encode of the packet waits for a worker, unless it must run here.
 			let Some(instance) = self.instances.get_mut(instance_id) else { continue };
-			let inline = !can_spawn || instance.frames.take_inline(pos);
-			if !inline && self.chunk_work.encodes >= workers {
+			let inline = !can_spawn || !encode_workers || instance.frames.take_inline(pos);
+			if !inline && !self.chunk_workers.has_encode_room() {
 				continue;
 			}
 			let Some((packet, revision, lit)) = instance.build_chunk_packet(pos) else { continue };
@@ -149,21 +145,60 @@ impl GameContext {
 				continue;
 			}
 			instance.frames.start_encode(pos);
-			self.chunk_work.encodes += 1;
-			let formats = request.formats;
-			let work = tokio::task::spawn_blocking(move || encode_all(&packet, pos, &formats));
-			self.scheduler.spawn_async_then(async move { work.await.unwrap_or_default() }, move |ctx, frames| {
-				ctx.chunk_work.encodes -= 1;
-				if let Some(instance) = ctx.instances.get_mut(instance_id) {
-					instance.finish_encode(pos, revision, frames);
-				}
+			self.chunk_workers.submit_encode(EncodeJob {
+				instance: instance_id,
+				pos,
+				revision,
+				packet,
+				formats: request.formats,
 			});
 		}
 	}
 
+	/// Start the chunk workers with the limits of the config. Returns false if no worker runs.
+	pub(super) fn start_chunk_workers(&mut self) -> bool {
+		let config = &self.config.chunks;
+		self.chunk_workers.start(Limits {
+			loads: config.workers,
+			encodes: config.encode_workers,
+		})
+	}
+
+	/// Apply the results of the chunk workers to the instances.
+	fn finish_chunk_work(&mut self) {
+		for result in self.chunk_workers.take_results() {
+			match result {
+				ChunkResult::Load {
+					instance,
+					pos,
+					chunk,
+				} => {
+					if chunk.is_none() {
+						error!("Chunk load or generation failed at {}, {}: the worker stopped", pos.x, pos.z);
+						self.fail_pregen_load(instance, pos);
+					}
+					if let Some(instance) = self.instances.get_mut(instance) {
+						instance.finish_load(pos, chunk);
+					}
+				}
+				ChunkResult::Encode {
+					instance,
+					pos,
+					revision,
+					frames,
+				} => {
+					if let Some(instance) = self.instances.get_mut(instance) {
+						instance.finish_encode(pos, revision, frames);
+					}
+				}
+			}
+		}
+	}
+
 	/// Load inline only with workers disabled or when a pending save already has the data.
-	/// Returns whether the chunk is ready.
-	pub(super) fn request_chunk(&mut self, id: InstanceId, pos: ChunkPos, use_workers: bool) -> bool {
+	/// Otherwise queue a worker load if its queue has room. A player request moves a queued
+	/// pre-generation load of the chunk to the player queue. Returns whether the chunk is ready.
+	pub(super) fn request_chunk(&mut self, id: InstanceId, pos: ChunkPos, use_workers: bool, priority: Priority) -> bool {
 		let Some(instance) = self.instances.get_mut(id) else { return false };
 		if instance.is_chunk_loaded(pos) {
 			return true;
@@ -172,25 +207,16 @@ impl GameContext {
 			instance.ensure_loaded(pos);
 			return true;
 		}
-		if self.chunk_work.loads < self.config.chunks.workers
+		if instance.frames.is_loading(pos) {
+			if priority == Priority::Player {
+				self.chunk_workers.promote(id, pos);
+			}
+			return false;
+		}
+		if self.chunk_workers.has_load_room(priority)
 			&& let Some(job) = instance.worker_load(pos)
 		{
-			self.chunk_work.loads += 1;
-			let work = tokio::task::spawn_blocking(move || job.load(pos));
-			self.scheduler.spawn_async_then(work, move |ctx, result| {
-				ctx.chunk_work.loads -= 1;
-				let chunk = match result {
-					Ok(chunk) => Some(chunk),
-					Err(e) => {
-						error!("Chunk load or generation failed at {}, {}: {e}", pos.x, pos.z);
-						ctx.fail_pregen_load(id, pos);
-						None
-					}
-				};
-				if let Some(instance) = ctx.instances.get_mut(id) {
-					instance.finish_load(pos, chunk);
-				}
-			});
+			self.chunk_workers.submit_load(priority, id, pos, job);
 		}
 		false
 	}
@@ -491,6 +517,7 @@ mod tests {
 		let config = ChunkSendConfig {
 			spawn_radius: 0,
 			workers: 2,
+			encode_workers: 1,
 			..Default::default()
 		};
 		let mut ctx = GameContext::new(ServerConfig {
@@ -507,7 +534,8 @@ mod tests {
 		for _ in 0..2000 {
 			ctx.tick += 1;
 			ctx.run_scheduler();
-			assert!(ctx.chunk_work.loads <= 2 && ctx.chunk_work.encodes <= 2, "the workers are limited");
+			let (loads, encodes) = ctx.chunk_workers.running();
+			assert!(loads <= 2 && encodes <= 1, "the workers are limited");
 			ctx.send_chunks();
 			let sent = packets(&mut rx);
 			answer_all(&mut ctx, player, &sent);

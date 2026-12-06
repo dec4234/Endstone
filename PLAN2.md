@@ -169,7 +169,10 @@ During sprint flight at view distance 12, measure chunk delivery and tick times 
 visible holes and generation-related tick spikes.
 
 The worker pipeline and `/pregen` are implemented. Chunk streaming uses the `chunks.workers`
-limit for reads and generation. Explicit `Instance::load_chunk` calls are synchronous.
+limit for reads and generation and the `chunks.encode_workers` limit for packet encodes. A
+persistent worker pool takes jobs from bounded queues and puts results in a bounded result
+queue, so workers keep going between ticks. Player loads go before pre-generation loads.
+Explicit `Instance::load_chunk` calls are synchronous.
 `ChunkGenerator` now requires `Sync` because workers share the generator.
 
 `/pregen <radius>` requires operator level 4, chunk workers, and an instance with saving

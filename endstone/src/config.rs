@@ -68,9 +68,12 @@ pub struct ChunkSendConfig {
 	/// The most bytes of chunk packets that go to the connections in each tick, after
 	/// compression. At least one chunk goes out in each tick. 0 has no limit.
 	pub bytes_per_tick: usize,
-	/// The most chunk loads or generations, and the most packet encodes, that run on worker
-	/// threads at the same time (each). 0 runs the work on the game thread.
+	/// The most chunk loads or generations that run on worker threads at the same time. Player
+	/// requests go before pre-generation. 0 runs all chunk work on the game thread.
 	pub workers: usize,
+	/// The most chunk packet encodes (serialize and compress) that run on worker threads at the
+	/// same time. 0 encodes on the game thread.
+	pub encode_workers: usize,
 }
 
 impl ChunkSendConfig {
@@ -86,6 +89,7 @@ impl Default for ChunkSendConfig {
 			prepare_per_tick: 64,
 			bytes_per_tick: 2 * 1024 * 1024,
 			workers: 4,
+			encode_workers: 2,
 		}
 	}
 }
