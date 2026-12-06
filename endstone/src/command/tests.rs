@@ -382,6 +382,23 @@ fn list_and_kick() {
 }
 
 #[test]
+fn remote_commands_capture_their_output() {
+	let mut ctx = context();
+	let (_alex, _rx) = join(&mut ctx, "Alex", 0);
+	assert_eq!(ctx.execute_remote_command("list"), ["There are 1 of a max of 10 players online: Alex"]);
+	// A remote sender has level 4, and the parse errors also go back.
+	assert_eq!(ctx.execute_remote_command("/kick nobody"), ["No player was found", "kick nobody<--[HERE]"]);
+	let sender = CommandSender::Remote(ctx.remote_output.start());
+	assert_eq!(sender.permission_level(&ctx), 4);
+	assert_eq!(sender.name(&ctx), "Rcon");
+	assert_eq!(sender.player(), None);
+	// A message after the command finished goes to the log.
+	let CommandSender::Remote(id) = sender else { unreachable!() };
+	assert!(ctx.remote_output.finish(id).is_empty());
+	ctx.send_to(sender, "late");
+}
+
+#[test]
 fn player_command_event_can_cancel_and_change() {
 	let mut ctx = context();
 	let calls = register_go(&mut ctx);

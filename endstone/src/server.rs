@@ -55,6 +55,15 @@ impl Server {
 
 		let shared = Arc::new(SharedState::new(self.config.clone()));
 		let (game_tx, game_rx) = mpsc::unbounded_channel();
+		#[cfg(feature = "rcon")]
+		let remote = {
+			shared.query.set_plugins(self.plugins.names().map(str::to_string).collect());
+			crate::rcon::start(&shared, &game_tx).await?
+		};
+		#[cfg(not(feature = "rcon"))]
+		if self.config.rcon.enabled || self.config.query.enabled {
+			warn!("RCON or query is enabled in the config, but Endstone was built without the `rcon` feature");
+		}
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
 		let mut game = Game::new(self.config, shared.clone(), self.plugins);
@@ -98,6 +107,8 @@ impl Server {
 			}
 		}
 		drop(listener);
+		#[cfg(feature = "rcon")]
+		drop(remote);
 
 		// Give the connections time to send the kick message.
 		let closed = tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, async { while connections.join_next().await.is_some() {} }).await;

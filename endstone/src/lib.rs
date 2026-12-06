@@ -16,6 +16,8 @@ pub mod item;
 pub mod network;
 pub mod player;
 pub mod plugin;
+#[cfg(feature = "rcon")]
+pub(crate) mod rcon;
 pub mod scheduler;
 pub mod server;
 pub mod skin;
@@ -25,8 +27,8 @@ pub mod text;
 pub mod ui;
 
 pub use attachment::Attachments;
-pub use command::{CommandContext, CommandError, CommandResult, CommandSender};
-pub use config::{ChunkSendConfig, ForwardingMode, NetworkLimits, ProxyConfig, ServerConfig};
+pub use command::{CommandContext, CommandError, CommandResult, CommandSender, RemoteId};
+pub use config::{ChunkSendConfig, ForwardingMode, NetworkLimits, ProxyConfig, QueryConfig, RconConfig, ServerConfig};
 pub use entity::npc::{NpcClick, NpcClickKind, NpcLook, NpcNameTag, PlayerNpc};
 pub use entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, PerViewerFacing};
 pub use event::{Cancellable, Event, EventBus, Priority};

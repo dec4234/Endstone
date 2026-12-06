@@ -19,6 +19,7 @@
 - Scoreboards, teams, boss bars, titles, tab lists, sounds, particles, dialogs, and display entities.
 - Multi-block placement and vanilla rules for directional, connected, and attached blocks.
 - Admin commands, online authentication, and skin support.
+- RCON and query servers (the `rcon` crate feature, off in the config by default). RCON commands run as `CommandSender::Remote` with level 4, and the output goes back to the client. RCON needs a password, binds to localhost by default, blocks an IP address after five wrong passwords, and logs each command. Query (GameSpy 4) shows the MOTD, the players, and the plugins.
 - Swim, fly, float, and climb navigation (ladders, vines, and spider walls) with fluid and climbing physics, the core `Float` and `CloseDoors` goals, and a cancellable `MobTargetChange` event.
 - NPC name tags through teams (prefix, suffix, hidden) and text displays, checked with a vanilla client in the AI testbed.
 - Husks, strays, villagers, and zombie villagers; random mob equipment; zombie door breaking in hard difficulty; villager infection; lightning and charged creepers with head drops; experience orbs and player levels; and explosion block drops.

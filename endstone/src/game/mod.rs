@@ -110,6 +110,8 @@ pub struct GameContext {
 	/// The chunk loads and encodes on worker threads. See `chunk_workers`.
 	chunk_workers: chunk_workers::ChunkWorkers,
 	pregen: Option<pregen::Pregen>,
+	/// The messages to remote senders (RCON) while their commands run.
+	pub(crate) remote_output: crate::command::RemoteOutput,
 	pub(crate) stop_requested: bool,
 }
 
@@ -144,6 +146,7 @@ impl GameContext {
 			saves: save::Saves::default(),
 			chunk_workers: chunk_workers::ChunkWorkers::default(),
 			pregen: None,
+			remote_output: Default::default(),
 			stop_requested: false,
 		}
 	}
@@ -550,6 +553,15 @@ impl Game {
 					self.ctx.execute_command(CommandSender::Console, line);
 				}
 			}
+			#[cfg(feature = "rcon")]
+			Inbound::Remote {
+				command,
+				reply,
+			} => {
+				let output = self.ctx.execute_remote_command(command.trim());
+				// The client can disconnect before the output is ready.
+				let _ = reply.send(output);
+			}
 		}
 	}
 
@@ -658,6 +670,10 @@ impl Game {
 
 	fn update_player_count(&self) {
 		self.shared.online_players.store(self.ctx.players.len(), Ordering::Relaxed);
+		#[cfg(feature = "rcon")]
+		if self.ctx.config.query.enabled {
+			self.shared.query.set_player_names(self.ctx.players.values().map(|p| p.name.clone()).collect());
+		}
 	}
 }
 

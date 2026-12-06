@@ -38,6 +38,9 @@ pub struct SharedState {
 	/// The damage types. The configuration phase sends the custom types. The game loop has the
 	/// same registry in `ctx.damage_types`.
 	pub damage_types: DamageTypes,
+	/// The player and plugin names for the query server.
+	#[cfg(feature = "rcon")]
+	pub(crate) query: crate::rcon::QueryInfo,
 }
 
 impl SharedState {
@@ -48,6 +51,8 @@ impl SharedState {
 			sessions: Mutex::new(HashSet::new()),
 			login: LoginHooks::default(),
 			damage_types: DamageTypes::default(),
+			#[cfg(feature = "rcon")]
+			query: Default::default(),
 		}
 	}
 }

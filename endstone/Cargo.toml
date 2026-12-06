@@ -30,5 +30,8 @@ debug-scoreboard = ["dep:sysinfo", "dep:chrono"]
 # Velocity modern forwarding (`ForwardingMode::Velocity`). It adds the hmac and sha2 crates.
 # Without it, the server refuses each login in the Velocity forwarding mode.
 velocity = ["dep:hmac", "dep:sha2"]
+# The RCON server (Source RCON over TCP) and the query server (GameSpy 4 over UDP), in `[rcon]`
+# and `[query]` of the config. Both are off in the config by default. It adds no crates.
+rcon = []
 # `testing`: a game context, test players and one tick, for the tests of plugins.
 testing = []

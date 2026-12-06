@@ -108,6 +108,10 @@ pub enum Inbound {
 	Left { id: ConnectionId },
 	/// A line from the console (stdin). The game loop runs it as a command.
 	Console(String),
+	/// A command from an RCON client. The game loop runs it as `CommandSender::Remote` and
+	/// sends back the messages to that sender.
+	#[cfg(feature = "rcon")]
+	Remote { command: String, reply: tokio::sync::oneshot::Sender<Vec<String>> },
 }
 
 /// The game loop uses this to send packets to one client.

@@ -143,7 +143,7 @@ fn locate(ctx: &mut GameContext, cmd: &CommandContext, kind: Kind) -> CommandRes
 			}
 			(player.instance(), [pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32])
 		}
-		CommandSender::Console => {
+		CommandSender::Console | CommandSender::Remote(_) => {
 			let id = VanillaLevel::get(ctx)
 				.and_then(VanillaLevel::default_instance)
 				.or_else(|| ctx.instances.iter().next().map(|(id, _)| id))
@@ -219,7 +219,7 @@ fn locate_result(sender: CommandSender, query: &str, origin: [i32; 3], kind: Kin
 	} else {
 		y.to_string()
 	};
-	if sender == CommandSender::Console {
+	if sender.player().is_none() {
 		return TextComponent::new(format!("The nearest {name} is at [{x}, {displayed_y}, {z}] ({distance} blocks away)"));
 	}
 	let coordinates = TextComponent::translatable_with("chat.coordinates", [x.to_string().into(), displayed_y.into(), z.to_string().into()])

@@ -40,7 +40,7 @@ use sandstone::protocol::packets::{CommandsGraphPacket, Packet, SystemChatMessag
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The permission level of the console. Vanilla operators have levels 1 to 4.
 pub const CONSOLE_PERMISSION_LEVEL: u8 = 4;
@@ -93,28 +93,82 @@ impl CommandSource for SourceType {
 pub enum CommandSender {
 	Console,
 	Player(PlayerId),
+	/// A remote administration client, for example RCON. The messages to this sender are
+	/// captured and go back to the client. See `GameContext::execute_remote_command`.
+	Remote(RemoteId),
+}
+
+/// The ID of one remote command. Each remote command gets a new ID, so the messages of one
+/// command go back only to its client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RemoteId(u64);
+
+impl RemoteId {
+	pub fn get(self) -> u64 {
+		self.0
+	}
+}
+
+/// The messages to the remote senders whose commands run now. Only the game loop uses it, but
+/// `send_to` has only `&GameContext`, so the buffer has a lock.
+#[derive(Debug, Default)]
+pub(crate) struct RemoteOutput {
+	next_id: u64,
+	captured: Mutex<HashMap<RemoteId, Vec<String>>>,
+}
+
+impl RemoteOutput {
+	fn start(&mut self) -> RemoteId {
+		let id = RemoteId(self.next_id);
+		self.next_id = self.next_id.wrapping_add(1);
+		self.captured.get_mut().unwrap_or_else(PoisonError::into_inner).insert(id, Vec::new());
+		id
+	}
+
+	fn finish(&mut self, id: RemoteId) -> Vec<String> {
+		self.captured.get_mut().unwrap_or_else(PoisonError::into_inner).remove(&id).unwrap_or_default()
+	}
+
+	/// Returns false if the command of `id` already finished.
+	fn push(&self, id: RemoteId, line: String) -> bool {
+		let mut captured = self.captured.lock().unwrap_or_else(PoisonError::into_inner);
+		match captured.get_mut(&id) {
+			Some(lines) => {
+				lines.push(line);
+				true
+			}
+			None => false,
+		}
+	}
 }
 
 impl CommandSender {
 	pub fn player(&self) -> Option<PlayerId> {
 		match self {
-			CommandSender::Console => None,
+			CommandSender::Console | CommandSender::Remote(_) => None,
 			CommandSender::Player(id) => Some(*id),
 		}
 	}
 
-	/// The console has level 4. A player that is not online has level 0.
+	/// True for a remote administration client (RCON).
+	pub fn is_remote(&self) -> bool {
+		matches!(self, CommandSender::Remote(_))
+	}
+
+	/// The console and the remote senders have level 4. A player that is not online has level 0.
 	pub fn permission_level(&self, ctx: &GameContext) -> u8 {
 		match self {
-			CommandSender::Console => CONSOLE_PERMISSION_LEVEL,
+			CommandSender::Console | CommandSender::Remote(_) => CONSOLE_PERMISSION_LEVEL,
 			CommandSender::Player(id) => ctx.players.get(*id).map_or(0, |p| p.permission_level()),
 		}
 	}
 
-	/// The player name, or `Server` for the console.
+	/// The player name, `Server` for the console, or `Rcon` for a remote sender (the vanilla
+	/// names).
 	pub fn name(&self, ctx: &GameContext) -> String {
 		match self {
 			CommandSender::Console => "Server".to_string(),
+			CommandSender::Remote(_) => "Rcon".to_string(),
 			CommandSender::Player(id) => ctx.players.get(*id).map_or_else(|| "?".to_string(), |p| p.name.clone()),
 		}
 	}
@@ -532,18 +586,30 @@ impl GameContext {
 		}
 	}
 
-	/// Show a message to a player, or log it for the console.
+	/// Run a command as a new remote sender, and return the messages that the command sent to
+	/// that sender as plain text, one item for each message. RCON uses this. A message that
+	/// the command sends after it returns (for example, from a scheduled task) is logged.
+	pub fn execute_remote_command(&mut self, input: &str) -> Vec<String> {
+		let id = self.remote_output.start();
+		self.execute_command(CommandSender::Remote(id), input);
+		self.remote_output.finish(id)
+	}
+
+	/// Show a message to a player, or log it for the console. A remote sender gets it in the
+	/// response to its command.
 	pub fn send_to(&self, sender: CommandSender, text: impl Into<TextComponent>) {
-		let text = text.into();
-		match sender {
-			CommandSender::Console => info!("{}", text.to_plain()),
-			CommandSender::Player(_) => self.send_component_to(sender, text),
-		}
+		self.send_component_to(sender, text.into());
 	}
 
 	fn send_component_to(&self, sender: CommandSender, component: TextComponent) {
 		match sender {
 			CommandSender::Console => info!("{}", component.to_plain()),
+			CommandSender::Remote(id) => {
+				let text = component.to_plain();
+				if !self.remote_output.push(id, text.clone()) {
+					info!("[Rcon] {text}");
+				}
+			}
 			CommandSender::Player(id) => {
 				if let Some(p) = self.players.get(id) {
 					p.connection.send(SystemChatMessagePacket::new(component, false));

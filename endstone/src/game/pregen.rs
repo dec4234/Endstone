@@ -53,7 +53,7 @@ impl GameContext {
 				let position = player.position;
 				(player.instance, ChunkPos::of_block(position.x.floor() as i32, position.z.floor() as i32))
 			}
-			CommandSender::Console => {
+			CommandSender::Console | CommandSender::Remote(_) => {
 				let (id, instance) = self
 					.instances
 					.iter()

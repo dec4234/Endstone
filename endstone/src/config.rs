@@ -48,6 +48,65 @@ pub struct ServerConfig {
 	pub limits: NetworkLimits,
 	/// The chunk send limits (`[chunks]`).
 	pub chunks: ChunkSendConfig,
+	/// Remote administration with the Source RCON protocol (`[rcon]`). It needs the `rcon`
+	/// feature of the crate.
+	pub rcon: RconConfig,
+	/// The GameSpy 4 query protocol for server lists (`[query]`). It needs the `rcon` feature of
+	/// the crate.
+	pub query: QueryConfig,
+}
+
+/// The RCON server. It is off by default. Hosting panels and tools such as `mcrcon` use it to
+/// run commands. The commands run as `CommandSender::Remote` with permission level 4.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RconConfig {
+	pub enabled: bool,
+	/// The TCP address and port. The default is localhost only. Use another address only behind
+	/// a firewall: RCON sends the password and the commands without encryption.
+	pub bind_address: String,
+	/// The password. The server does not start with RCON enabled and an empty password.
+	pub password: String,
+	/// After this many wrong passwords from one IP address, the server blocks the address. 0
+	/// turns the limit off.
+	pub max_failed_logins: u32,
+	/// How long a blocked IP address stays blocked, in seconds. The count of wrong passwords
+	/// also goes back to 0 after this time with no wrong password.
+	pub block_secs: u64,
+	/// The most RCON connections at the same time.
+	pub max_connections: usize,
+}
+
+impl Default for RconConfig {
+	fn default() -> Self {
+		Self {
+			enabled: false,
+			bind_address: "127.0.0.1:25575".to_string(),
+			password: String::new(),
+			max_failed_logins: 5,
+			block_secs: 300,
+			max_connections: 8,
+		}
+	}
+}
+
+/// The query server (GameSpy 4 over UDP), for server lists. It is off by default. It shows the
+/// MOTD, the player count, the player names and the plugin names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueryConfig {
+	pub enabled: bool,
+	/// The UDP address and port. Vanilla uses the port of the game.
+	pub bind_address: String,
+}
+
+impl Default for QueryConfig {
+	fn default() -> Self {
+		Self {
+			enabled: false,
+			bind_address: "0.0.0.0:25565".to_string(),
+		}
+	}
 }
 
 /// How fast the server prepares and sends chunks. The limits are for the whole server, so many
@@ -177,6 +236,8 @@ impl Default for ServerConfig {
 			proxy: ProxyConfig::default(),
 			limits: NetworkLimits::default(),
 			chunks: ChunkSendConfig::default(),
+			rcon: RconConfig::default(),
+			query: QueryConfig::default(),
 		}
 	}
 }

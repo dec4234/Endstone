@@ -2,15 +2,15 @@
 
 See [PLAN.md](PLAN.md) for shipped features and the short backlog. Milestone numbers are kept
 for reference. Milestones 13 (physics), 14 (damage, survival, and PvP follow-ups), 15 (entity AI and NPC
-follow-ups), and 18 (player UI) have moved into PLAN.md.
+follow-ups), 17 (RCON and query), and 18 (player UI) have moved into PLAN.md.
 
 Keep game state on the game loop and expose Rust types, typed events, IDs, and attachments to
 plugins. Put optional vanilla mechanics in `endstone-vanilla`.
 
 Start with repeatable verification (24) and persistent worlds (25). The minigame toolkit (21)
 can build on existing templates and UI while those milestones proceed. Use the verification
-harness to establish a baseline before pursuing scale (22). World generation (16), remote
-administration (17), custom content (19), and permissions (20) can proceed independently.
+harness to establish a baseline before pursuing scale (22). World generation (16), custom
+content (19), and permissions (20) can proceed independently.
 
 ## Milestone 15: Entity AI and NPC follow-ups (remaining)
 
@@ -198,27 +198,12 @@ chunks. All four region files had identical hashes after a restart and repeat.
   The server reported 20 TPS, mean tick times of 1.2 to 1.5 ms, a sampled maximum of 3.2 ms,
   and zero ticks over 50 ms.
 
-## Milestone 17: Remote administration (RCON and Query)
+## Milestone 17: Remote administration (remaining)
 
-RCON is useful because many hosting panels (Pterodactyl and others) and tools use it. It is
-small. Make it an optional plugin, off by default.
+RCON and query are in the `rcon` feature of `endstone` (see PLAN.md).
 
-1. RCON server: TCP, the Source RCON protocol (login, command, response, fragments for long
-   responses).
-2. Send RCON commands through the same command system as the console. Add a
-   `CommandSender::Remote` so that a command can see where it came from and permission checks
-   work.
-3. Capture the command output (the messages that the command sends to the sender) and return it
-   in the response.
-4. Security: password required (refuse to start with an empty password), bind to localhost by
-   default, limit failed logins for each IP address, log each command.
-5. Query protocol (UDP, GameSpy 4) for server lists: MOTD, player count, player names, plugins.
-   Off by default.
-6. Optional: a small HTTP admin API (JSON) as an alternative to RCON, for web panels. Do this
-   only if a user asks for it.
-
-Done when: `mcrcon` connects with the password, runs `/list`, and gets the output. A wrong
-password is refused, and five wrong passwords block the IP address for a time.
+1. Optional: a small HTTP admin API (JSON) as an alternative to RCON, for web panels. Do this
+   only if a user asks for it. `GameContext::execute_remote_command` gives the output.
 
 ## Milestone 19: Custom content and registries
 
