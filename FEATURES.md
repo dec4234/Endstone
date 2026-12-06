@@ -218,18 +218,18 @@ seeds are the same as before the change.
 
 ## 6. Enable the generator and verify the full path
 
-- [ ] Add `NetherGenerator` to `vanilla_generator_with_templates` and mark
+- [x] Add `NetherGenerator` to `vanilla_generator_with_templates` and mark
   the Nether as vanilla terrain through `has_vanilla_terrain`. Use the
   existing seeded `VanillaPlugin::open` path, template overrides, and chunk
   workers. Keep the explicit flat generator available. Exercise generation
   of missing chunks and loading of existing chunks through Anvil's
   `DIM-1` path, including a save and reopen of generated structure data.
-- [ ] Connect Nether biome and structure lookups through the same
+- [x] Connect Nether biome and structure lookups through the same
   `ChunkGenerator` methods as the other dimensions. Verify `/locate` and
   entry into a fresh Nether through the `world_generation` example. Give
   the example's dimension transfer a usable arrival position inside the
   generated Nether and keep `ExampleTools` registered.
-- [ ] Run the commands below. Require exact biome, noise, surface, and
+- [x] Run the commands below. Require exact biome, noise, surface, and
   carver comparisons on the stage fixtures and matching starts, references,
   and piece bounds in the structure fixtures. Compare finished block
   states, all four saved heightmaps, loot tables, spawners, and
@@ -246,6 +246,41 @@ cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --g
 cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
 cargo test --workspace
 ```
+
+`vanilla_generator_with_templates` gives the Nether `NetherGenerator`, and
+`has_vanilla_terrain` is true for it. The 26.3 level layout keeps the Nether
+regions in `dimensions/minecraft/the_nether/region`, not in `DIM-1`, so the test
+uses that folder. A unit test opens a level with the seed `12345` through
+`VanillaPlugin::open`. It generates the fortress chunk `(6, -32)`, saves it, and
+opens the level again. The chunk then comes from the region file with the same
+blocks and block entities, and `/locate` with the loader finds the same
+fortress. Another unit test finds each of the four Nether structures with
+`locate_structure`. The `world_generation` example sends a player to the
+generator's arrival position, the first place to stand near 0, 0 (`11, 81, 0`
+for the seed `Endstone`).
+
+`check-data` and `stages` passed. In the three seeds, the Nether biomes, the
+noise, surface, and carvers stages, the four heightmaps of the finished chunks,
+the structure tries, starts, start boxes, and references, the block entity
+types, loot tables, and spawners matched. Of the different blocks in the
+finished chunks, 99.7%, 97.7%, and 99.6% are explained, as in step 5. The one
+unexplained block in the structure pieces is the red mushroom of step 5 at
+`-294, 53, 261` of the seed `Endstone`. The mobs of the reference server moved
+during the ticks, so the entity positions do not match. The overworld and End
+rows did not change.
+
+`bench --seed Endstone` now measures the Nether after the overworld
+(`--dimension` selects one). The times for one chunk on one thread:
+
+| Dimension | Biomes | Noise | Surface | Carvers | Finished | Finished, 4 workers |
+|---|---:|---:|---:|---:|---:|---:|
+| Overworld | 0.29 ms | 4.36 ms | 8.20 ms | 8.36 ms | 28.92 ms | 12.17 ms |
+| Nether | 0.05 ms | 1.38 ms | 3.66 ms | 3.77 ms | 10.53 ms | 4.49 ms |
+
+The stages of the Nether are the same in each order. With the reverse order,
+133 blocks in 28 of the 64 Nether chunks are different (127 with 4 workers),
+and no block entity or generated entity is different. These are the
+overlapping decorations of step 5.
 
 Run the workspace tests with `../ironcraft/sandstone` available. When adding
 reference areas, regenerate the saved vanilla chunks with the existing

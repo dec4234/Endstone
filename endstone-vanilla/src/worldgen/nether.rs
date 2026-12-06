@@ -485,4 +485,21 @@ mod tests {
 		}
 		assert_eq!(generator.locate_biome(&["minecraft:plains"], [0, 64, 0]), None);
 	}
+
+	/// `/locate structure` finds the fortress of the vanilla structure dump at chunk 6, -32 of the
+	/// seed 12345, and each Nether structure has a start in the chunk of its result. It finds no
+	/// overworld structure.
+	#[test]
+	fn locate_structure_finds_the_nether_structures() {
+		let generator = NetherGenerator::new(12345, DimensionType::THE_NETHER);
+		let fortress = generator.locate_structure(&["minecraft:fortress"], [100, 64, -500], None).unwrap().unwrap();
+		assert_eq!(ChunkPos::of_block(fortress.position[0], fortress.position[2]), ChunkPos::new(6, -32));
+		for name in ["minecraft:fortress", "minecraft:bastion_remnant", "minecraft:ruined_portal_nether", "minecraft:nether_fossil"] {
+			let hit = generator.locate_structure(&[name], [0, 64, 0], None).unwrap().unwrap_or_else(|| panic!("{name} not found"));
+			assert_eq!(hit.name, name);
+			let starts = generator.structure_starts(ChunkPos::of_block(hit.position[0], hit.position[2]));
+			assert!(starts.iter().any(|s| s.structure.name == name), "{name} at {:?}", hit.position);
+		}
+		assert!(generator.locate_structure(&["minecraft:village_plains"], [0, 64, 0], None).unwrap().is_none());
+	}
 }

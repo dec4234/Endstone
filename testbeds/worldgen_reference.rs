@@ -16,9 +16,9 @@
 //! #    router probes with the Rust overworld router. The reports go to
 //! #    target/worldgen-reference/26.3/reports/.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator flat
-//! # 4. Compare the vanilla generators of Endstone (the overworld and the End with their
-//! #    features, and the Nether through the carvers stage), with the overworld spawn and a check of each
-//! #    difference of the finished overworld chunks. `--dimension the_end` (or `overworld`,
+//! # 4. Compare the vanilla generators of Endstone (the overworld, the Nether, and the End with
+//! #    their features and structures), with the overworld spawn and a check of each difference
+//! #    of the finished overworld and Nether chunks. `--dimension the_end` (or `overworld`,
 //! #    `the_nether`) checks one dimension.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
 //! # Only the stage references (StageDump.java, no server and no EULA), for worlds that exist.
@@ -31,9 +31,9 @@
 //! #    structures, and start pools, and the template pools, processor lists, and pool aliases)
 //! #    with the extracted data pack.
 //! cargo run -p endstone-testbeds --bin worldgen_reference -- check-data
-//! # 6. Measure the overworld generator in release mode (no reference data needed): the time of
-//! #    each stage, the spawn search, and the finished chunks with different worker counts and
-//! #    request orders.
+//! # 6. Measure the overworld and Nether generators in release mode (no reference data needed): the
+//! #    time of each stage, the spawn search, and the finished chunks with different worker counts
+//! #    and request orders. `--dimension overworld` or `--dimension the_nether` measures one of them.
 //! cargo run --release -p endstone-testbeds --bin worldgen_reference -- bench --seed Endstone
 //! ```
 //!
@@ -1150,8 +1150,8 @@ fn spawn_check(overworld: &OverworldGenerator, storage: &LevelStorage) -> anyhow
 	Ok(check)
 }
 
-/// Measure the overworld generator in release mode and compare fresh generators with different
-/// worker counts and request orders.
+/// Measure the overworld and Nether generators in release mode and compare fresh generators with
+/// different worker counts and request orders. `--dimension` selects one of them.
 fn bench(options: &Options) -> anyhow::Result<()> {
 	use endstone::instance::dimension::DimensionType;
 	if cfg!(debug_assertions) {
@@ -1159,42 +1159,71 @@ fn bench(options: &Options) -> anyhow::Result<()> {
 	}
 	let seed_text = options.seeds.first().context("no seed")?;
 	let seed = parse_seed(seed_text).unwrap_or(0);
-	let dimension = DimensionType::OVERWORLD;
-	let started = Instant::now();
-	let generator = OverworldGenerator::new(seed, dimension);
-	println!("Seed `{seed_text}` ({seed}): new generator {:.1} ms", ms(started.elapsed()));
+	let selected = |name: &str| options.dimensions.is_empty() || options.dimensions.iter().any(|d| d.trim_start_matches("minecraft:") == name.trim_start_matches("minecraft:"));
+	for dimension in [DimensionType::OVERWORLD, DimensionType::THE_NETHER] {
+		if !selected(dimension.name) {
+			continue;
+		}
+		println!("{}:", dimension.name);
+		if dimension.name == DimensionType::OVERWORLD.name {
+			let started = Instant::now();
+			let generator = OverworldGenerator::new(seed, dimension);
+			println!("Seed `{seed_text}` ({seed}): new generator {:.1} ms", ms(started.elapsed()));
+			let started = Instant::now();
+			let origin = generator.spawn_origin();
+			let search = started.elapsed();
+			let started = Instant::now();
+			let spawn = generator.initial_spawn();
+			println!(
+				"Spawn: {}, {}, {} (origin {}, {}): noise search {:.1} ms, with the chunk search {:.1} ms",
+				spawn.0,
+				spawn.1,
+				spawn.2,
+				origin.0,
+				origin.1,
+				ms(search),
+				ms(started.elapsed())
+			);
+			bench_chunks(dimension, || OverworldGenerator::new(seed, dimension), |g, pos, stage, chunk| {
+				g.generate_stage(pos, stage, chunk);
+			})?;
+		} else {
+			let started = Instant::now();
+			let generator = NetherGenerator::new(seed, dimension);
+			println!("Seed `{seed_text}` ({seed}): new generator {:.1} ms", ms(started.elapsed()));
+			let started = Instant::now();
+			let spawn = generator.spawn_point();
+			println!("Arrival position: {}, {}, {}: search {:.1} ms", spawn.x, spawn.y, spawn.z, ms(started.elapsed()));
+			bench_chunks(dimension, || NetherGenerator::new(seed, dimension), |g, pos, stage, chunk| {
+				g.generate_stage(pos, stage, chunk);
+			})?;
+		}
+	}
+	Ok(())
+}
 
-	let started = Instant::now();
-	let origin = generator.spawn_origin();
-	let search = started.elapsed();
-	let started = Instant::now();
-	let spawn = generator.initial_spawn();
-	println!(
-		"Spawn: {}, {}, {} (origin {}, {}): noise search {:.1} ms, with the chunk search {:.1} ms",
-		spawn.0,
-		spawn.1,
-		spawn.2,
-		origin.0,
-		origin.1,
-		ms(search),
-		ms(started.elapsed())
-	);
-
+/// The time of each stage and of the finished chunks of one generator, and the differences of
+/// the finished chunks with other worker counts and request orders.
+fn bench_chunks<G: ChunkGenerator>(
+	dimension: endstone::instance::dimension::DimensionType,
+	new: impl Fn() -> G,
+	generate_stage: impl Fn(&G, endstone::ChunkPos, Stage, &mut Chunk),
+) -> anyhow::Result<()> {
 	// A square of 8 x 8 chunks away from the spawn chunks, so that no cache holds them.
 	let chunks: Vec<endstone::ChunkPos> = (0..64).map(|i| endstone::ChunkPos::new(100 + i % 8, -40 + i / 8)).collect();
 	println!("{} chunks, one thread, the mean time for one chunk:", chunks.len());
 	for stage in Stage::ALL {
-		let generator = OverworldGenerator::new(seed, dimension);
+		let generator = new();
 		let started = Instant::now();
 		for pos in &chunks {
 			let mut chunk = Chunk::new(*pos, &dimension);
-			generator.generate_stage(*pos, stage, &mut chunk);
+			generate_stage(&generator, *pos, stage, &mut chunk);
 		}
 		println!("  up to the {} stage: {:.2} ms", stage.name(), ms(started.elapsed()) / chunks.len() as f64);
 	}
 	// The finished chunks: the 8 x 8 chunks need the terrain of 12 x 12 chunks and the features of
 	// 10 x 10 chunks.
-	let generator = OverworldGenerator::new(seed, dimension);
+	let generator = new();
 	let started = Instant::now();
 	let baseline: std::collections::HashMap<_, _> = chunks
 		.iter()
@@ -1209,7 +1238,7 @@ fn bench(options: &Options) -> anyhow::Result<()> {
 	let rules = HeightmapRules::vanilla();
 	let reverse: Vec<_> = chunks.iter().rev().copied().collect();
 	for (workers, requests, order) in [(1, &chunks, "original"), (1, &reverse, "reverse"), (4, &reverse, "reverse")] {
-		let generator = &OverworldGenerator::new(seed, dimension);
+		let generator = &new();
 		let started = Instant::now();
 		let candidates = std::thread::scope(|scope| {
 			let jobs: Vec<_> = (0..workers)

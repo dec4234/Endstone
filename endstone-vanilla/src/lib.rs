@@ -89,10 +89,10 @@ pub fn has_vanilla_terrain(dimension: &DimensionType) -> bool {
 ///
 /// The overworld has the vanilla biomes, terrain, aquifers, surface, and caves, the ores and the
 /// snow and ice of the feature stage, and the vanilla world spawn (`ChunkGenerator::spawn_point`).
-/// The nether has the stages up to the carvers, the structures (the fortresses, the bastions,
-/// the fossils, and the ruined portals), and the features of its five biomes. The End has its
-/// features. The other features and the structures come in milestone 16.3 (see `FEATURES.md`). The generators run on the game loop (milestone 16.4 moves them to worker
-/// threads).
+/// The nether has the vanilla biomes, terrain, surface, and caves, the structures (the
+/// fortresses, the bastions, the fossils, and the ruined portals), and the features of its five
+/// biomes. The End has its islands, features, and end cities. Chunk streaming runs the
+/// generators on the configured worker threads.
 pub fn vanilla_generator(dimension: &DimensionType, seed: i64) -> Box<dyn ChunkGenerator> {
 	vanilla_generator_with_templates(dimension, seed, None)
 }
@@ -378,6 +378,7 @@ impl Plugin for VanillaPlugin {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use endstone::ChunkPos;
 
 	#[test]
 	fn vanilla_has_three_dimensions() {
@@ -403,6 +404,55 @@ mod tests {
 			}
 		);
 		drop(plugin);
+		std::fs::remove_dir_all(&dir).unwrap();
+	}
+
+	/// The seeded `open` path gives the Nether the vanilla generator. A missing chunk is
+	/// generated, and a saved chunk loads from the Nether region folder after the level opens
+	/// again, with the blocks and block entities of its fortress. `/locate` with the loader still
+	/// finds the fortress.
+	#[test]
+	fn the_nether_generates_saves_and_reopens() {
+		let dir = std::env::temp_dir().join(format!("endstone-vanilla-nether-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let storage = LevelStorage::new(&dir);
+		let mut level = LevelData::new("world");
+		level.seed = 12345;
+		std::fs::create_dir_all(&dir).unwrap();
+		level.write(&storage.level_dat()).unwrap();
+
+		// The vanilla structure dump has a fortress at chunk 6, -32 of the seed 12345.
+		let pos = ChunkPos::new(6, -32);
+		let nether = |plugin: VanillaPlugin| plugin.instances.into_iter().find(|i| i.name() == Some(DimensionKey::THE_NETHER)).unwrap();
+		let mut instance = nether(VanillaPlugin::open(&dir).unwrap());
+		assert!(!instance.flat);
+		let generated = instance.load_chunk(pos).clone();
+		assert_eq!(instance.chunk_performance().generated, 1);
+		let bricks = (generated.min_y()..generated.max_y()).flat_map(|y| (0..16u8).flat_map(move |z| (0..16u8).map(move |x| (x, y, z)))).filter(|&(x, y, z)| generated.block(x, y, z).and_then(endstone::instance::block::block_name) == Some("minecraft:nether_bricks")).count();
+		assert!(bricks > 0, "the fortress is in the chunk");
+		let loader = instance.loader().unwrap();
+		loader.save(&generated).unwrap();
+		loader.flush().unwrap();
+		drop((loader, instance));
+		assert!(storage.region_dir(&DimensionKey::new(DimensionKey::THE_NETHER)).join("r.0.-1.mca").exists());
+
+		let mut instance = nether(VanillaPlugin::open(&dir).unwrap());
+		let loaded = instance.load_chunk(pos).clone();
+		assert_eq!(instance.chunk_performance().loaded, 1);
+		assert_eq!(instance.chunk_performance().generated, 0);
+		for y in generated.min_y()..generated.max_y() {
+			for z in 0..16u8 {
+				for x in 0..16u8 {
+					assert_eq!(loaded.block(x, y, z), generated.block(x, y, z), "{x} {y} {z}");
+				}
+			}
+		}
+		let entities = |c: &endstone::Chunk| c.block_entities().map(|(at, e)| (at, e.kind())).collect::<Vec<_>>();
+		assert_eq!(entities(&loaded), entities(&generated));
+		let loader = instance.loader();
+		let fortress = instance.generator().locate_structure(&["minecraft:fortress"], [100, 64, -500], loader.as_deref()).unwrap().unwrap();
+		assert_eq!(ChunkPos::of_block(fortress.position[0], fortress.position[2]), pos);
+		drop((loader, instance));
 		std::fs::remove_dir_all(&dir).unwrap();
 	}
 }
