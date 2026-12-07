@@ -105,7 +105,7 @@ impl Plugin for Scale {
 		});
 
 		ctx.scheduler.run_every(TIMINGS_TICKS, |ctx, _| {
-			for line in ctx.timings().report(&ctx.events, ctx.tick_budget()) {
+			for line in ctx.timings().summary(&ctx.events, ctx.tick_budget()) {
 				info!("{line}");
 			}
 			ctx.timings_mut().reset();

@@ -20,6 +20,11 @@
 //! - `/worldgen`: show the seed, your biome, and the generator of each dimension.
 //! - `/locate structure stronghold` or `/locate biome cherry_grove`: find a destination.
 //! - Place a bell and run `/locate poi meeting` to find it.
+//!
+//! Add your Minecraft username to `operators` in `endstone.toml` with `op_permission_level`
+//! of at least 3 and restart to see `/timings` in-game. Use `/timings report` to write an HTML report.
+//! For a clickable link in local play, set `port = "8090"` and `bind_host = "127.0.0.1"` under
+//! `[timings]` in `endstone.toml` before starting the server.
 
 use endstone::command::{ArgumentType, CommandResult, argument, literal};
 use endstone::event::PlayerPreJoin;

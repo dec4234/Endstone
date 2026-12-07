@@ -569,12 +569,20 @@ impl GameContext {
 
 		match self.commands.parse(self, sender, &input) {
 			Ok((executor, args)) => {
+				#[cfg(feature = "timings")]
+				let started = std::time::Instant::now();
 				let command = CommandContext {
 					sender,
 					input,
 					args,
 				};
-				if let Err(e) = (executor.0)(self, &command) {
+				let result = (executor.0)(self, &command);
+				#[cfg(feature = "timings")]
+				if self.timings.is_enabled() {
+					let name = command.input.split_whitespace().next().unwrap_or_default().to_lowercase();
+					self.timings.record_command(&name, started.elapsed());
+				}
+				if let Err(e) = result {
 					self.send_to(sender, e.0.color(TextColor::Red));
 				}
 			}

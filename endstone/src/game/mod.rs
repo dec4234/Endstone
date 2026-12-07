@@ -13,6 +13,7 @@ pub(crate) mod path;
 mod physics;
 mod pregen;
 mod save;
+#[cfg(feature = "timings")]
 pub mod timings;
 mod ui;
 
@@ -24,6 +25,7 @@ use crate::entity::damage::DamageTypes;
 use crate::entity::path::Pathfinder;
 use crate::event::{CookieReceived, Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
 use crate::game::metrics::TickMetrics;
+#[cfg(feature = "timings")]
 use crate::game::timings::Timings;
 use crate::instance::placement::PlacementRules;
 use crate::instance::{InstanceId, Instances};
@@ -106,6 +108,7 @@ pub struct GameContext {
 	/// The tick times and the packet counts. See `metrics`.
 	metrics: TickMetrics,
 	/// The time of each system and listener. See `timings`.
+	#[cfg(feature = "timings")]
 	pub(crate) timings: Timings,
 	queue: Vec<GameCommand>,
 	/// The last protocol entity ID.
@@ -122,6 +125,8 @@ pub struct GameContext {
 impl GameContext {
 	pub(crate) fn new(config: ServerConfig) -> Self {
 		Self {
+			#[cfg(feature = "timings")]
+			timings: Timings::new(&config.timings),
 			config,
 			players: Players::default(),
 			instances: Instances::new(),
@@ -145,7 +150,6 @@ impl GameContext {
 			tab_list: TabList::default(),
 			tick: 0,
 			metrics: TickMetrics::default(),
-			timings: Timings::default(),
 			queue: Vec::new(),
 			next_network_id: 0,
 			saves: save::Saves::default(),
@@ -170,10 +174,12 @@ impl GameContext {
 	}
 
 	/// The time of each game-loop system and each listener (`/timings`).
+	#[cfg(feature = "timings")]
 	pub fn timings(&self) -> &Timings {
 		&self.timings
 	}
 
+	#[cfg(feature = "timings")]
 	pub fn timings_mut(&mut self) -> &mut Timings {
 		&mut self.timings
 	}
@@ -185,13 +191,33 @@ impl GameContext {
 
 	/// Run one system of the tick, and add its time to the timings.
 	pub(crate) fn timed(&mut self, system: &'static str, f: impl FnOnce(&mut Self)) {
-		if !self.timings.is_enabled() {
+		#[cfg(feature = "timings")]
+		if self.timings.is_enabled() {
+			let started = Instant::now();
 			f(self);
+			self.timings.record_system(system, started.elapsed());
 			return;
 		}
-		let started = Instant::now();
+		#[cfg(not(feature = "timings"))]
+		let _ = system;
 		f(self);
-		self.timings.record_system(system, started.elapsed());
+	}
+
+	/// End the tick for the timings, and add a history entry if one is due.
+	#[cfg(feature = "timings")]
+	fn end_timings_tick(&mut self, work: Duration, lag_limit: Duration) {
+		self.timings.end_tick(work, lag_limit);
+		if self.timings.sample_due() {
+			let sample = timings::HistorySample {
+				players: self.players.len(),
+				entities: self.entities.len(),
+				chunks: self.instances.iter().map(|(_, i)| i.loaded_chunk_count()).sum(),
+				instances: self.instances.len(),
+				..Default::default()
+			};
+			let packets = self.metrics.packets_received();
+			self.timings.push_sample(sample, packets);
+		}
 	}
 
 	/// A tick that takes longer than this is slow (`ServerConfig::slow_tick_warning_ms`, or the
@@ -254,6 +280,20 @@ impl GameContext {
 	/// Fire `PacketIn`, then do the default handling of a PLAY packet. Add new packet handlers
 	/// here.
 	pub(crate) fn handle_packet(&mut self, id: PlayerId, packet: Packet) {
+		#[cfg(feature = "timings")]
+		if self.timings.is_enabled() && self.timings.is_verbose() {
+			let packet_id = packet.packet_id().0;
+			// The name comes from the Debug text, so make it only for the first packet of a type.
+			let name = (!self.timings.knows_packet(packet_id)).then(|| packet_name(&packet));
+			let started = Instant::now();
+			self.handle_packet_untimed(id, packet);
+			self.timings.record_packet(packet_id, || name.unwrap_or_default(), started.elapsed());
+			return;
+		}
+		self.handle_packet_untimed(id, packet);
+	}
+
+	fn handle_packet_untimed(&mut self, id: PlayerId, packet: Packet) {
 		let Some(instance) = self.players.get(id).map(|p| p.instance()) else { return };
 		let mut event = PacketIn::new(id, instance, packet);
 		self.fire(&mut event);
@@ -452,6 +492,15 @@ impl GameContext {
 	}
 }
 
+/// The name of a packet type from its Debug text: `ChatCommand(ChatCommandPacket { .. })` gives
+/// `ChatCommand`.
+#[cfg(feature = "timings")]
+fn packet_name(packet: &Packet) -> String {
+	let text = format!("{packet:?}");
+	let end = text.find(['(', ' ', '{']).unwrap_or(text.len());
+	format!("{} (0x{:02X})", &text[..end], packet.packet_id().0)
+}
+
 pub struct Game {
 	ctx: GameContext,
 	shared: Arc<SharedState>,
@@ -481,6 +530,8 @@ impl Game {
 			return;
 		}
 		self.plugins.enable(&mut self.ctx);
+		#[cfg(feature = "timings")]
+		self.ctx.timings.set_plugins(self.plugins.names().map(str::to_string).collect());
 		// The clients get the registries once, so the types cannot change after this.
 		self.ctx.damage_types.freeze();
 	}
@@ -525,9 +576,12 @@ impl Game {
 					}
 				}
 			}
+			#[cfg(feature = "timings")]
 			if self.ctx.timings.is_enabled() {
 				self.ctx.timings.record_system("inbound packets", inbound_started.elapsed());
 			}
+			#[cfg(not(feature = "timings"))]
+			let _ = inbound_started;
 			if disconnected {
 				break 'run;
 			}
@@ -536,7 +590,8 @@ impl Game {
 			let limit = self.ctx.slow_tick_limit();
 			let work = started.elapsed();
 			self.ctx.metrics.record(started, work, limit);
-			self.ctx.timings.end_tick(work);
+			#[cfg(feature = "timings")]
+			self.ctx.end_timings_tick(work, limit);
 			self.publish_stats();
 			if self.ctx.stop_requested {
 				info!("Stopping server");
@@ -689,17 +744,13 @@ impl Game {
 	/// chunks and the entities (the sync pass needs the chunks that the clients have).
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
-		let started = Instant::now();
-		self.keep_alive();
-		if self.ctx.timings.is_enabled() {
-			self.ctx.timings.record_system("keep alive", started.elapsed());
-		}
+		self.ctx.timed("keep alive", |ctx| Self::keep_alive(&mut ctx.players));
 		self.ctx.run_tick();
 	}
 
-	fn keep_alive(&mut self) {
+	fn keep_alive(players: &mut Players) {
 		let now = Instant::now();
-		for (_, player) in self.ctx.players.iter_mut() {
+		for (_, player) in players.iter_mut() {
 			let ka = &mut player.keep_alive;
 			if let Some((_, sent)) = ka.pending {
 				if now - sent > KEEP_ALIVE_TIMEOUT {

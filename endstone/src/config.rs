@@ -59,6 +59,9 @@ pub struct ServerConfig {
 	/// The GameSpy 4 query protocol for server lists (`[query]`). It needs the `rcon` feature of
 	/// the crate.
 	pub query: QueryConfig,
+	/// The timings and their HTML reports (`[timings]`). It needs the `timings` feature of the
+	/// crate.
+	pub timings: TimingsConfig,
 }
 
 /// How the server writes packets to the clients.
@@ -136,6 +139,85 @@ impl Default for RconConfig {
 			block_secs: 300,
 			max_connections: 8,
 		}
+	}
+}
+
+/// The timings (`/timings`) and their HTML reports. `/timings off` and `/timings report` write a
+/// report to `folder`. If `port` is set, the server also shows the reports on that HTTP port.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimingsConfig {
+	/// If true, the timings measure from the start of the server. `/timings on` and
+	/// `/timings off` change this while the server runs.
+	pub enabled: bool,
+	/// If true, the timings also measure each packet type and each entity type.
+	/// `/timings verbon` and `/timings verboff` change this while the server runs.
+	pub verbose: bool,
+	/// The folder of the HTML reports.
+	pub folder: String,
+	/// The TCP port of the web viewer for the reports. Empty (the default): no web viewer, and
+	/// the reports are only local files. The viewer has no authentication, and the reports show
+	/// the player names and the config (without passwords and secrets).
+	pub port: String,
+	/// The address that the web viewer binds to. The default is all addresses.
+	pub bind_host: String,
+	/// The host name or address in the report links. Empty: `bind_host`, or `localhost` if
+	/// `bind_host` is all addresses. Set it to the address that players use.
+	pub public_host: String,
+	/// The time of one history entry (TPS, tick time, players, entities, chunks, memory), in
+	/// seconds.
+	pub history_interval_secs: u64,
+	/// The most history entries. Older entries are removed.
+	pub history_length: usize,
+}
+
+impl Default for TimingsConfig {
+	fn default() -> Self {
+		Self {
+			enabled: true,
+			verbose: true,
+			folder: "timings".to_string(),
+			port: String::new(),
+			bind_host: "0.0.0.0".to_string(),
+			public_host: String::new(),
+			history_interval_secs: 60,
+			history_length: 240,
+		}
+	}
+}
+
+impl TimingsConfig {
+	/// The port of the web viewer, or `None` if `port` is empty.
+	///
+	/// # Errors
+	/// If `port` is not a port number from 1 to 65535.
+	pub fn web_port(&self) -> anyhow::Result<Option<u16>> {
+		let port = self.port.trim();
+		if port.is_empty() {
+			return Ok(None);
+		}
+		match port.parse::<u16>() {
+			Ok(0) | Err(_) => anyhow::bail!("timings.port must be empty or a port number from 1 to 65535, not {port:?}"),
+			Ok(p) => Ok(Some(p)),
+		}
+	}
+
+	/// The URL of a report file on the web viewer, or `None` if there is no web viewer.
+	pub fn report_url(&self, file_name: &str) -> Option<String> {
+		let port = self.web_port().ok()??;
+		let host = match self.public_host.trim() {
+			"" => match self.bind_host.trim() {
+				"" | "0.0.0.0" | "::" | "[::]" => "localhost",
+				host => host,
+			},
+			host => host,
+		};
+		let host = if host.contains(':') && !host.starts_with('[') {
+			format!("[{host}]")
+		} else {
+			host.to_string()
+		};
+		Some(format!("http://{host}:{port}/{file_name}"))
 	}
 }
 
@@ -289,6 +371,7 @@ impl Default for ServerConfig {
 			chunks: ChunkSendConfig::default(),
 			rcon: RconConfig::default(),
 			query: QueryConfig::default(),
+			timings: TimingsConfig::default(),
 		}
 	}
 }
@@ -342,5 +425,24 @@ velocity_secret = \"s\"
 		assert_eq!(old.network.compression_level, 6);
 		assert!(old.network.batch_packets);
 		assert!(!old.metrics.enabled);
+		assert!(old.timings.enabled);
+		assert_eq!(old.timings.web_port().unwrap(), None);
+	}
+
+	#[test]
+	fn timings_port_and_report_url() {
+		let mut t = TimingsConfig::default();
+		assert_eq!(t.report_url("a.html"), None, "an empty port gives local files only");
+		t.port = "8080".to_string();
+		assert_eq!(t.web_port().unwrap(), Some(8080));
+		assert_eq!(t.report_url("a.html").as_deref(), Some("http://localhost:8080/a.html"));
+		t.public_host = "play.example.com".to_string();
+		assert_eq!(t.report_url("a.html").as_deref(), Some("http://play.example.com:8080/a.html"));
+		t.public_host = "::1".to_string();
+		assert_eq!(t.report_url("a.html").as_deref(), Some("http://[::1]:8080/a.html"));
+		for bad in ["0", "70000", "http"] {
+			t.port = bad.to_string();
+			assert!(t.web_port().is_err(), "{bad}");
+		}
 	}
 }

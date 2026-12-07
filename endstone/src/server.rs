@@ -71,6 +71,12 @@ impl Server {
 		if self.config.metrics.enabled {
 			warn!("Metrics are enabled in the config, but Endstone was built without the `prometheus` feature");
 		}
+		#[cfg(feature = "timings")]
+		let timings_web = crate::timings_web::start(&self.config.timings).await?;
+		#[cfg(not(feature = "timings"))]
+		if !self.config.timings.port.trim().is_empty() {
+			warn!("The timings port is set in the config, but Endstone was built without the `timings` feature");
+		}
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
 		let mut game = Game::new(self.config, shared.clone(), self.plugins);
@@ -118,6 +124,8 @@ impl Server {
 		drop(remote);
 		#[cfg(feature = "prometheus")]
 		drop(metrics);
+		#[cfg(feature = "timings")]
+		drop(timings_web);
 
 		// Give the connections time to send the kick message.
 		let closed = tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, async { while connections.join_next().await.is_some() {} }).await;

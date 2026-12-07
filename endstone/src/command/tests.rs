@@ -260,7 +260,11 @@ fn permission_hides_and_blocks_commands() {
 		graph.node(graph.root()).children.iter().filter_map(|c| graph.node(*c).name().map(str::to_string)).collect()
 	};
 	assert_eq!(roots(&ctx, user), ["list"]);
-	assert_eq!(roots(&ctx, op), ["list", "kick", "tps", "timings", "stop", "pregen"]);
+	let op_roots: Vec<&str> = ["list", "kick", "tps", "timings", "stop", "pregen"]
+		.into_iter()
+		.filter(|n| cfg!(feature = "timings") || *n != "timings")
+		.collect();
+	assert_eq!(roots(&ctx, op), op_roots);
 
 	ctx.execute_command(CommandSender::Player(user), "stop");
 	assert!(!ctx.stop_requested);
@@ -464,18 +468,24 @@ fn chat(message: &str) -> Packet {
 	Packet::ChatMessage(ChatMessagePacket::new(message.into(), 0, 0, PrefixedOptional::new(None), VarInt(0), BitSet::new(20), 0))
 }
 
+#[cfg(feature = "timings")]
 #[test]
 fn timings_command_reports_systems_and_turns_off() {
 	let mut ctx = context();
+	let folder = std::env::temp_dir().join(format!("endstone-timings-command-{}", std::process::id()));
+	ctx.config.timings.folder = folder.to_string_lossy().into_owned();
+	ctx.config.timings.port = "8090".into();
+	ctx.config.timings.bind_host = "127.0.0.1".into();
 	let (op, mut rx) = join(&mut ctx, "Op", 4);
 	let sender = CommandSender::Player(op);
 	ctx.events.set_owner(Some("ticker"));
 	ctx.events.on(|_, _: &mut crate::event::ServerTick| {});
-	ctx.events.set_owner(None);
+	ctx.swap_owner(None);
+	let limit = std::time::Duration::from_millis(50);
 	for _ in 0..3 {
 		ctx.tick += 1;
 		ctx.run_tick();
-		ctx.timings.end_tick(std::time::Duration::from_millis(1));
+		ctx.timings.end_tick(std::time::Duration::from_millis(1), limit);
 	}
 	messages(&mut rx);
 
@@ -485,14 +495,41 @@ fn timings_command_reports_systems_and_turns_off() {
 	assert!(lines.iter().any(|l| l.starts_with("  entity sync:")), "{lines:?}");
 	assert!(lines.iter().any(|l| l.starts_with("  ticker ServerTick #")), "{lines:?}");
 
+	// The command itself is timed.
+	assert!(ctx.timings().commands().any(|(name, stat)| name == "timings" && stat.calls == 1));
+
+	// `off` stops the timings and writes the report (at once: the test has no runtime).
 	ctx.execute_command(sender, "timings off");
 	assert!(!ctx.timings().is_enabled());
+	let chat: Vec<_> = packets(&mut rx)
+		.into_iter()
+		.filter_map(|packet| match packet {
+			Packet::SystemChatMessage(message) => Some(message.content),
+			_ => None,
+		})
+		.collect();
+	assert!(chat.iter().any(|message| plain(message).starts_with("Timings report: ")));
+	let reports = crate::game::timings::report::list_reports(&folder);
+	assert_eq!(reports.len(), 1, "{reports:?}");
+	let url = format!("http://127.0.0.1:8090/{}", reports[0]);
+	let open = crate::ClickEvent::open_url(url);
+	assert!(chat.iter().flat_map(|message| message.extra.iter().flatten()).any(|link| link.click_event.as_deref() == Some(&open)));
+	let html = std::fs::read_to_string(folder.join(&reports[0])).unwrap();
+	assert!(html.contains("\"plugin\":\"ticker\""), "the report has the plugin");
+	let _ = std::fs::remove_dir_all(&folder);
+
 	ctx.tick += 1;
 	ctx.run_tick();
 	assert!(ctx.timings().systems().all(|(_, stat)| stat.calls == 3), "no system is timed while off");
+	ctx.execute_command(sender, "timings off");
+	assert_eq!(messages(&mut rx), ["Timings are already off"]);
 	ctx.execute_command(sender, "timings on");
 	assert!(ctx.timings().is_enabled());
 	assert_eq!(ctx.timings().ticks(), 0, "on resets");
+	ctx.execute_command(sender, "timings report");
+	assert!(messages(&mut rx).iter().any(|l| l.contains("No tick was measured")));
+	ctx.execute_command(sender, "timings verboff");
+	assert!(!ctx.timings().is_verbose());
 	// Players without level 3 cannot use it.
 	let (user, _user_rx) = join(&mut ctx, "User", 2);
 	ctx.execute_command(CommandSender::Player(user), "timings off");

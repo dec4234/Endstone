@@ -13,39 +13,21 @@
 //! loop.
 
 use crate::game::metrics::ServerStats;
+use crate::http::{HttpServer, Response};
 use crate::network::connection::SharedState;
-use log::{debug, info};
+use log::info;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
-use tokio::task::JoinHandle;
+use tokio::net::TcpListener;
 
-/// The longest request that the endpoint reads.
-const MAX_REQUEST: usize = 8 * 1024;
-/// The time for a client to send its request.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most scrapes at the same time.
 const MAX_CONNECTIONS: usize = 8;
 
-/// The task of the endpoint. Dropping this value stops it.
-pub(crate) struct MetricsServer {
-	task: JoinHandle<()>,
-}
-
-impl Drop for MetricsServer {
-	fn drop(&mut self) {
-		self.task.abort();
-	}
-}
-
-/// Bind and start the endpoint if the config turns it on.
+/// Bind and start the endpoint if the config turns it on. Dropping the result stops it.
 ///
 /// # Errors
 /// If the socket cannot bind.
-pub(crate) async fn start(shared: &Arc<SharedState>) -> anyhow::Result<Option<MetricsServer>> {
+pub(crate) async fn start(shared: &Arc<SharedState>) -> anyhow::Result<Option<HttpServer>> {
 	let config = &shared.config.metrics;
 	if !config.enabled {
 		return Ok(None);
@@ -54,61 +36,12 @@ pub(crate) async fn start(shared: &Arc<SharedState>) -> anyhow::Result<Option<Me
 	info!("Prometheus metrics on http://{}/metrics", config.bind_address);
 	shared.stats.want_game_stats();
 	let shared = shared.clone();
-	let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-	let task = tokio::spawn(async move {
-		loop {
-			let (stream, addr) = match listener.accept().await {
-				Ok(accepted) => accepted,
-				Err(e) => {
-					debug!("Metrics endpoint: accept failed: {e}");
-					continue;
-				}
-			};
-			// Too many scrapes at the same time: close the new connection.
-			let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
-			let shared = shared.clone();
-			tokio::spawn(async move {
-				if let Err(e) = serve(stream, &shared).await {
-					debug!("Metrics endpoint: request from {addr} failed: {e}");
-				}
-				drop(permit);
-			});
-		}
+	let handler = Arc::new(move |method: &str, path: &str| match (method, path) {
+		("GET", "/metrics") => Response::new("200 OK", "text/plain; version=0.0.4; charset=utf-8", render(&shared.stats, shared.config.tps)),
+		("GET", _) => Response::text("404 Not Found", "Use /metrics\n"),
+		_ => Response::text("405 Method Not Allowed", "Use GET\n"),
 	});
-	Ok(Some(MetricsServer {
-		task,
-	}))
-}
-
-/// Read one request and send one response, then close.
-async fn serve(mut stream: TcpStream, shared: &SharedState) -> std::io::Result<()> {
-	let mut request = Vec::with_capacity(512);
-	let read = async {
-		let mut buf = [0u8; 1024];
-		while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < MAX_REQUEST {
-			let n = stream.read(&mut buf).await?;
-			if n == 0 {
-				break;
-			}
-			request.extend_from_slice(&buf[..n]);
-		}
-		Ok::<_, std::io::Error>(())
-	};
-	tokio::time::timeout(REQUEST_TIMEOUT, read).await.map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
-
-	let line = request.split(|&b| b == b'\r' || b == b'\n').next().unwrap_or_default();
-	let mut parts = line.split(|&b| b == b' ');
-	let (method, path) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
-	let path = path.split(|&b| b == b'?').next().unwrap_or_default();
-	let (status, content_type, body) = match (method, path) {
-		(b"GET", b"/metrics") => ("200 OK", "text/plain; version=0.0.4; charset=utf-8", render(&shared.stats, shared.config.tps)),
-		(b"GET", _) => ("404 Not Found", "text/plain; charset=utf-8", "Use /metrics\n".to_string()),
-		_ => ("405 Method Not Allowed", "text/plain; charset=utf-8", "Use GET\n".to_string()),
-	};
-	let head = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-	stream.write_all(head.as_bytes()).await?;
-	stream.write_all(body.as_bytes()).await?;
-	stream.shutdown().await
+	Ok(Some(crate::http::serve(listener, "Metrics endpoint", MAX_CONNECTIONS, handler)))
 }
 
 /// The metrics in the Prometheus text format.
@@ -194,22 +127,13 @@ mod tests {
 	async fn endpoint_answers_scrapes() {
 		let mut config = ServerConfig::default();
 		config.metrics.enabled = true;
-		// Find a free port.
-		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-		let addr = listener.local_addr().unwrap();
-		drop(listener);
+		let addr = crate::http::tests::free_addr().await;
 		config.metrics.bind_address = addr.to_string();
 		let shared = Arc::new(SharedState::new(config));
 		let _server = start(&shared).await.unwrap().expect("the endpoint is on");
 		assert!(shared.stats.wants_game_stats());
 
-		let get = |path: &'static str| async move {
-			let mut stream = TcpStream::connect(addr).await.unwrap();
-			stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
-			let mut response = String::new();
-			stream.read_to_string(&mut response).await.unwrap();
-			response
-		};
+		let get = |path: &'static str| crate::http::tests::get(addr, path);
 		let ok = get("/metrics").await;
 		assert!(ok.starts_with("HTTP/1.1 200 OK"), "{ok}");
 		assert!(ok.contains("endstone_players 0"));

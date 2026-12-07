@@ -16,6 +16,13 @@ use tokio::task::AbortHandle;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TaskId(u64);
 
+impl TaskId {
+	/// The number of the task. Each task of a scheduler has a different number.
+	pub fn raw(self) -> u64 {
+		self.0
+	}
+}
+
 type OnceFn = Box<dyn FnOnce(&mut GameContext) + Send>;
 type RepeatFn = Box<dyn FnMut(&mut GameContext, TaskId) + Send>;
 
@@ -29,6 +36,30 @@ struct Task {
 	period: u64,
 	/// `None` while the task runs.
 	f: Option<TaskFn>,
+	info: TaskInfo,
+}
+
+/// The kind of a task, for the timings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "period")]
+pub enum TaskKind {
+	/// `run_later`.
+	Once,
+	/// `run_every`, with its period in ticks.
+	Repeat(u64),
+	/// The completion of `spawn_async` or `spawn_async_then` on the game loop.
+	Async,
+}
+
+/// Who scheduled a task and what it is, for the timings.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(feature = "timings"), allow(dead_code))]
+pub(crate) struct TaskInfo {
+	/// The plugin that scheduled the task (an owner index of `EventBus`).
+	pub owner: Option<usize>,
+	/// The type name of the closure.
+	pub name: &'static str,
+	pub kind: TaskKind,
 }
 
 /// The work to do on the game loop when a future completes.
@@ -40,7 +71,10 @@ pub struct Scheduler {
 	next_id: u64,
 	/// A `BTreeMap`, so that the tasks run in the order that they were scheduled.
 	tasks: BTreeMap<TaskId, Task>,
-	running_async: HashMap<TaskId, AbortHandle>,
+	running_async: HashMap<TaskId, (AbortHandle, TaskInfo)>,
+	/// The plugin that new tasks belong to. The game context keeps it the same as the owner of
+	/// new listeners (`EventBus::set_owner`).
+	pub(crate) owner: Option<usize>,
 	completed_tx: mpsc::UnboundedSender<Completion>,
 	completed_rx: mpsc::UnboundedReceiver<Completion>,
 }
@@ -59,6 +93,7 @@ impl Scheduler {
 			next_id: 0,
 			tasks: BTreeMap::new(),
 			running_async: HashMap::new(),
+			owner: None,
 			completed_tx,
 			completed_rx,
 		}
@@ -70,15 +105,25 @@ impl Scheduler {
 		id
 	}
 
+	fn info<F>(&self, kind: TaskKind) -> TaskInfo {
+		TaskInfo {
+			owner: self.owner,
+			name: std::any::type_name::<F>(),
+			kind,
+		}
+	}
+
 	/// Run `f` one time, after `ticks` ticks. 0 and 1 both run at the next tick.
-	pub fn run_later(&mut self, ticks: u64, f: impl FnOnce(&mut GameContext) + Send + 'static) -> TaskId {
+	pub fn run_later<F: FnOnce(&mut GameContext) + Send + 'static>(&mut self, ticks: u64, f: F) -> TaskId {
 		let id = self.next_id();
+		let info = self.info::<F>(TaskKind::Once);
 		self.tasks.insert(
 			id,
 			Task {
 				next_run: self.now + ticks.max(1),
 				period: 0,
 				f: Some(TaskFn::Once(Box::new(f))),
+				info,
 			},
 		);
 		id
@@ -86,15 +131,17 @@ impl Scheduler {
 
 	/// Run `f` every `ticks` ticks, first at `ticks` ticks from now, until the task is cancelled.
 	/// `f` gets the ID of its task, so it can cancel itself. 0 is the same as 1 (every tick).
-	pub fn run_every(&mut self, ticks: u64, f: impl FnMut(&mut GameContext, TaskId) + Send + 'static) -> TaskId {
+	pub fn run_every<F: FnMut(&mut GameContext, TaskId) + Send + 'static>(&mut self, ticks: u64, f: F) -> TaskId {
 		let id = self.next_id();
 		let period = ticks.max(1);
+		let info = self.info::<F>(TaskKind::Repeat(period));
 		self.tasks.insert(
 			id,
 			Task {
 				next_run: self.now + period,
 				period,
 				f: Some(TaskFn::Repeat(Box::new(f))),
+				info,
 			},
 		);
 		id
@@ -103,8 +150,9 @@ impl Scheduler {
 	/// Run a future on the tokio runtime (for example a database query or an HTTP request). When
 	/// it completes, the game loop fires `AsyncComplete<T>` with the output. Do not change the
 	/// game state in the future: send the result back and change the state in the listener.
-	pub fn spawn_async<T: Send + 'static>(&mut self, future: impl Future<Output = T> + Send + 'static) -> TaskId {
-		self.spawn_inner(future, |ctx, task, output| {
+	pub fn spawn_async<T: Send + 'static, Fut: Future<Output = T> + Send + 'static>(&mut self, future: Fut) -> TaskId {
+		let info = self.info::<Fut>(TaskKind::Async);
+		self.spawn_inner(info, future, |ctx, task, output| {
 			ctx.fire(&mut AsyncComplete {
 				task,
 				output,
@@ -114,18 +162,19 @@ impl Scheduler {
 
 	/// The same as `spawn_async`, but run `then` on the game loop with the output, and fire no
 	/// event.
-	pub fn spawn_async_then<T: Send + 'static>(&mut self, future: impl Future<Output = T> + Send + 'static, then: impl FnOnce(&mut GameContext, T) + Send + 'static) -> TaskId {
-		self.spawn_inner(future, move |ctx, _, output| then(ctx, output))
+	pub fn spawn_async_then<T: Send + 'static, F: FnOnce(&mut GameContext, T) + Send + 'static>(&mut self, future: impl Future<Output = T> + Send + 'static, then: F) -> TaskId {
+		let info = self.info::<F>(TaskKind::Async);
+		self.spawn_inner(info, future, move |ctx, _, output| then(ctx, output))
 	}
 
-	fn spawn_inner<T: Send + 'static>(&mut self, future: impl Future<Output = T> + Send + 'static, then: impl FnOnce(&mut GameContext, TaskId, T) + Send + 'static) -> TaskId {
+	fn spawn_inner<T: Send + 'static>(&mut self, info: TaskInfo, future: impl Future<Output = T> + Send + 'static, then: impl FnOnce(&mut GameContext, TaskId, T) + Send + 'static) -> TaskId {
 		let id = self.next_id();
 		let tx = self.completed_tx.clone();
 		let handle = tokio::spawn(async move {
 			let output = future.await;
 			let _ = tx.send((id, Box::new(move |ctx: &mut GameContext| then(ctx, id, output))));
 		});
-		self.running_async.insert(id, handle.abort_handle());
+		self.running_async.insert(id, (handle.abort_handle(), info));
 		id
 	}
 
@@ -136,7 +185,7 @@ impl Scheduler {
 			return true;
 		}
 		match self.running_async.remove(&id) {
-			Some(handle) => {
+			Some((handle, _)) => {
 				handle.abort();
 				true
 			}
@@ -174,8 +223,8 @@ impl GameContext {
 	pub(crate) fn run_async_completions(&mut self) {
 		while let Ok((id, then)) = self.scheduler.completed_rx.try_recv() {
 			// A cancelled future can complete before the abort, so check that it is still wanted.
-			if self.scheduler.running_async.remove(&id).is_some() {
-				then(self);
+			if let Some((_, info)) = self.scheduler.running_async.remove(&id) {
+				self.run_task(id, info, then);
 			}
 		}
 	}
@@ -188,14 +237,16 @@ impl GameContext {
 		let due: Vec<TaskId> = self.scheduler.tasks.iter().filter(|(_, t)| t.next_run <= self.tick).map(|(id, _)| *id).collect();
 		for id in due {
 			// An earlier task can cancel this one.
-			let Some(f) = self.scheduler.tasks.get_mut(&id).and_then(|t| t.f.take()) else { continue };
+			let Some((f, info)) = self.scheduler.tasks.get_mut(&id).and_then(|t| Some((t.f.take()?, t.info))) else {
+				continue;
+			};
 			match f {
 				TaskFn::Once(f) => {
 					self.scheduler.tasks.remove(&id);
-					f(self);
+					self.run_task(id, info, f);
 				}
 				TaskFn::Repeat(mut f) => {
-					f(self, id);
+					self.run_task(id, info, |ctx| f(ctx, id));
 					// If the task cancelled itself, it is not in the map now.
 					if let Some(task) = self.scheduler.tasks.get_mut(&id) {
 						task.next_run = self.tick + task.period;
@@ -204,6 +255,26 @@ impl GameContext {
 				}
 			}
 		}
+	}
+}
+
+impl GameContext {
+	/// Run one task with its plugin as the owner of new listeners and tasks, and add its time to
+	/// the timings.
+	fn run_task(&mut self, id: TaskId, info: TaskInfo, f: impl FnOnce(&mut GameContext)) {
+		let outer = self.swap_owner(info.owner);
+		#[cfg(feature = "timings")]
+		if self.timings.is_enabled() {
+			let started = std::time::Instant::now();
+			f(self);
+			self.timings.record_task(id, info.owner, info.name, info.kind, started.elapsed());
+			self.swap_owner(outer);
+			return;
+		}
+		#[cfg(not(feature = "timings"))]
+		let _ = id;
+		f(self);
+		self.swap_owner(outer);
 	}
 }
 

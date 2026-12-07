@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-endstone = { workspace = true, features = ["debug-scoreboard", "velocity", "rcon"] }
+endstone = { workspace = true, features = ["debug-scoreboard", "velocity", "rcon", "timings"] }
 endstone-admin.workspace = true
 
 [dev-dependencies]

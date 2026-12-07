@@ -256,9 +256,19 @@ impl GameContext {
 	/// Run `EntityBehavior::tick` of each entity with a behavior. Dead entities do nothing.
 	pub(crate) fn tick_entities(&mut self) {
 		for id in self.entities.ids() {
-			let Some(mut behavior) = self.entities.get_mut(id).filter(|e| !e.is_dead()).and_then(|e| e.behavior.take()) else {
+			let Some((mut behavior, entity_type)) = self.entities.get_mut(id).filter(|e| !e.is_dead()).and_then(|e| Some((e.behavior.take()?, e.entity_type()))) else {
 				continue;
 			};
+			#[cfg(feature = "timings")]
+			if self.timings.is_enabled() && self.timings.is_verbose() {
+				let started = std::time::Instant::now();
+				behavior.tick(self, id);
+				self.timings.record_entity(entity_type.name(), started.elapsed());
+				self.give_back_behavior(id, behavior);
+				continue;
+			}
+			#[cfg(not(feature = "timings"))]
+			let _ = entity_type;
 			behavior.tick(self, id);
 			self.give_back_behavior(id, behavior);
 		}

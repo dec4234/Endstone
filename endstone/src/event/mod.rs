@@ -243,6 +243,11 @@ impl EventBus {
 		});
 	}
 
+	/// The owner index of the plugin that new listeners belong to now.
+	pub(crate) fn current_owner(&self) -> Option<usize> {
+		self.current_owner
+	}
+
 	/// The name of the plugin with this owner index (see `ListenerTiming::owner`).
 	pub fn owner_name(&self, owner: usize) -> Option<&str> {
 		self.owners.get(owner).map(String::as_str)
@@ -362,6 +367,12 @@ impl<E: Event> ListenerBuilder<'_, E> {
 }
 
 impl GameContext {
+	/// Set the plugin that new listeners and new tasks belong to. Returns the previous one.
+	pub(crate) fn swap_owner(&mut self, owner: Option<usize>) -> Option<usize> {
+		self.scheduler.owner = owner;
+		std::mem::replace(&mut self.events.current_owner, owner)
+	}
+
 	/// Send an event to its listeners, in priority order. After this returns, read the event to
 	/// see what the listeners changed (for example `is_cancelled`).
 	///
@@ -376,7 +387,8 @@ impl GameContext {
 			if !listener.filter.matches(event) || self.events.removed.contains(&listener.id) {
 				continue;
 			}
-			let outer_owner = std::mem::replace(&mut self.events.current_owner, listener.owner);
+			let outer_owner = self.swap_owner(listener.owner);
+			#[cfg(feature = "timings")]
 			if self.timings.is_enabled() {
 				// The listeners of the events that this listener fires add their time to
 				// `nested`, so the time of this listener does not include them.
@@ -387,10 +399,11 @@ impl GameContext {
 				let own = elapsed.saturating_sub(self.timings.nested);
 				self.timings.nested = outer_nested + elapsed;
 				self.timings.record_listener(listener.id, listener.owner, std::any::type_name::<E>(), own);
-			} else {
-				(listener.handler)(self, event);
+				self.swap_owner(outer_owner);
+				continue;
 			}
-			self.events.current_owner = outer_owner;
+			(listener.handler)(self, event);
+			self.swap_owner(outer_owner);
 		}
 		self.events.restore(list);
 	}
@@ -521,6 +534,7 @@ mod tests {
 		assert_eq!(ctx.events.len(), 3);
 	}
 
+	#[cfg(feature = "timings")]
 	#[test]
 	fn listener_timings_have_the_owner_and_exclude_nested_events() {
 		struct Inner;

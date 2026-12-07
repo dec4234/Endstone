@@ -10,6 +10,8 @@ pub mod config;
 pub mod entity;
 pub mod event;
 pub mod game;
+#[cfg(any(feature = "prometheus", feature = "timings"))]
+pub(crate) mod http;
 pub mod instance;
 pub mod inventory;
 pub mod item;
@@ -26,11 +28,13 @@ pub mod skin;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
+#[cfg(feature = "timings")]
+pub(crate) mod timings_web;
 pub mod ui;
 
 pub use attachment::Attachments;
 pub use command::{CommandContext, CommandError, CommandResult, CommandSender, RemoteId};
-pub use config::{ChunkSendConfig, ForwardingMode, MetricsConfig, NetworkConfig, NetworkLimits, ProxyConfig, QueryConfig, RconConfig, ServerConfig};
+pub use config::{ChunkSendConfig, ForwardingMode, MetricsConfig, NetworkConfig, NetworkLimits, ProxyConfig, QueryConfig, RconConfig, ServerConfig, TimingsConfig};
 pub use entity::npc::{NpcClick, NpcClickKind, NpcLook, NpcNameTag, PlayerNpc};
 pub use entity::{Entity, EntityBehavior, EntityId, EntityRef, EntityType, PerViewerFacing};
 pub use event::{Cancellable, Event, EventBus, Priority};

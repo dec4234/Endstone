@@ -10,7 +10,7 @@ publish = false
 # The examples for users are in `examples/`.
 
 [dependencies]
-endstone = { workspace = true, features = ["debug-scoreboard", "velocity", "rcon", "prometheus"] }
+endstone = { workspace = true, features = ["debug-scoreboard", "velocity", "rcon", "prometheus", "timings"] }
 endstone-examples = { path = "../examples" }
 endstone-vanilla = { workspace = true, features = ["world-generation", "mobs"] }
 endstone-skins.workspace = true
