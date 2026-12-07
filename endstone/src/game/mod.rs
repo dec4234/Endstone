@@ -13,6 +13,7 @@ pub(crate) mod path;
 mod physics;
 mod pregen;
 mod save;
+pub mod timings;
 mod ui;
 
 use crate::attachment::Attachments;
@@ -23,6 +24,7 @@ use crate::entity::damage::DamageTypes;
 use crate::entity::path::Pathfinder;
 use crate::event::{CookieReceived, Event, EventBus, InstanceTick, PacketIn, PlayerChat, PlayerJoin, PlayerLeave, PlayerMove, PlayerPreJoin, ServerTick};
 use crate::game::metrics::TickMetrics;
+use crate::game::timings::Timings;
 use crate::instance::placement::PlacementRules;
 use crate::instance::{InstanceId, Instances};
 use crate::network::auth::LoginHooks;
@@ -103,6 +105,8 @@ pub struct GameContext {
 	pub tick: u64,
 	/// The tick times and the packet counts. See `metrics`.
 	metrics: TickMetrics,
+	/// The time of each system and listener. See `timings`.
+	pub(crate) timings: Timings,
 	queue: Vec<GameCommand>,
 	/// The last protocol entity ID.
 	next_network_id: i32,
@@ -141,6 +145,7 @@ impl GameContext {
 			tab_list: TabList::default(),
 			tick: 0,
 			metrics: TickMetrics::default(),
+			timings: Timings::default(),
 			queue: Vec::new(),
 			next_network_id: 0,
 			saves: save::Saves::default(),
@@ -164,11 +169,36 @@ impl GameContext {
 		&self.metrics
 	}
 
+	/// The time of each game-loop system and each listener (`/timings`).
+	pub fn timings(&self) -> &Timings {
+		&self.timings
+	}
+
+	pub fn timings_mut(&mut self) -> &mut Timings {
+		&mut self.timings
+	}
+
+	/// The time of one tick at `config.tps`.
+	pub fn tick_budget(&self) -> Duration {
+		Duration::from_secs(1) / self.config.tps.max(1)
+	}
+
+	/// Run one system of the tick, and add its time to the timings.
+	pub(crate) fn timed(&mut self, system: &'static str, f: impl FnOnce(&mut Self)) {
+		if !self.timings.is_enabled() {
+			f(self);
+			return;
+		}
+		let started = Instant::now();
+		f(self);
+		self.timings.record_system(system, started.elapsed());
+	}
+
 	/// A tick that takes longer than this is slow (`ServerConfig::slow_tick_warning_ms`, or the
 	/// time of one tick).
 	fn slow_tick_limit(&self) -> Duration {
 		match self.config.slow_tick_warning_ms {
-			0 => Duration::from_secs(1) / self.config.tps.max(1),
+			0 => self.tick_budget(),
 			ms => Duration::from_millis(ms),
 		}
 	}
@@ -480,6 +510,8 @@ impl Game {
 			let started = Instant::now();
 			self.ctx.metrics.start_tick();
 
+			let mut disconnected = false;
+			let inbound_started = Instant::now();
 			loop {
 				match rx.try_recv() {
 					Ok(msg) => {
@@ -487,13 +519,25 @@ impl Game {
 						self.ctx.apply_commands();
 					}
 					Err(mpsc::error::TryRecvError::Empty) => break,
-					Err(mpsc::error::TryRecvError::Disconnected) => break 'run,
+					Err(mpsc::error::TryRecvError::Disconnected) => {
+						disconnected = true;
+						break;
+					}
 				}
+			}
+			if self.ctx.timings.is_enabled() {
+				self.ctx.timings.record_system("inbound packets", inbound_started.elapsed());
+			}
+			if disconnected {
+				break 'run;
 			}
 
 			self.tick();
 			let limit = self.ctx.slow_tick_limit();
-			self.ctx.metrics.record(started, started.elapsed(), limit);
+			let work = started.elapsed();
+			self.ctx.metrics.record(started, work, limit);
+			self.ctx.timings.end_tick(work);
+			self.publish_stats();
 			if self.ctx.stop_requested {
 				info!("Stopping server");
 				break 'run;
@@ -645,7 +689,11 @@ impl Game {
 	/// chunks and the entities (the sync pass needs the chunks that the clients have).
 	fn tick(&mut self) {
 		self.ctx.tick += 1;
+		let started = Instant::now();
 		self.keep_alive();
+		if self.ctx.timings.is_enabled() {
+			self.ctx.timings.record_system("keep alive", started.elapsed());
+		}
 		self.ctx.run_tick();
 	}
 
@@ -668,6 +716,27 @@ impl Game {
 		}
 	}
 
+	/// Copy the numbers of this tick to the shared stats, for the metrics endpoint.
+	fn publish_stats(&self) {
+		let stats = &self.shared.stats;
+		if !stats.wants_game_stats() {
+			return;
+		}
+		let m = &self.ctx.metrics;
+		stats.set_game(crate::game::metrics::GameStats {
+			tick: self.ctx.tick,
+			last_tick_time: m.last_tick_time(),
+			mean_tick_time: m.mean_tick_time(),
+			max_tick_time: m.max_tick_time(),
+			tps: m.tps().unwrap_or(0.0),
+			slow_ticks: m.slow_ticks(),
+			players: self.ctx.players.len(),
+			entities: self.ctx.entities.len(),
+			instances: self.ctx.instances.len(),
+			loaded_chunks: self.ctx.instances.iter().map(|(_, i)| i.loaded_chunk_count()).sum(),
+		});
+	}
+
 	fn update_player_count(&self) {
 		self.shared.online_players.store(self.ctx.players.len(), Ordering::Relaxed);
 		#[cfg(feature = "rcon")]
@@ -682,39 +751,43 @@ impl GameContext {
 	/// after the keep-alive.
 	pub(crate) fn run_tick(&mut self) {
 		let ctx = self;
-		ctx.run_scheduler();
+		ctx.timed("scheduler", Self::run_scheduler);
 		let tick = ctx.tick;
-		ctx.fire(&mut ServerTick {
-			tick,
+		ctx.timed("server tick event", |ctx| {
+			ctx.fire(&mut ServerTick {
+				tick,
+			})
 		});
 		if ctx.events.has_listeners::<InstanceTick>() {
-			let instances: Vec<InstanceId> = ctx.instances.iter().map(|(id, _)| id).collect();
-			for instance in instances {
-				ctx.fire(&mut InstanceTick {
-					instance,
-					tick,
-				});
-			}
+			ctx.timed("instance tick events", |ctx| {
+				let instances: Vec<InstanceId> = ctx.instances.iter().map(|(id, _)| id).collect();
+				for instance in instances {
+					ctx.fire(&mut InstanceTick {
+						instance,
+						tick,
+					});
+				}
+			});
 		}
-		ctx.tick_paths();
-		ctx.tick_entities();
-		ctx.tick_physics();
-		ctx.tick_items();
-		ctx.tick_deaths();
-		ctx.apply_commands();
-		ctx.sync_respawn_screens();
-		ctx.sync_weather();
-		ctx.sync_commands();
-		ctx.sync_blocks();
-		ctx.send_chunks();
-		ctx.spawn_generated_entities();
-		ctx.sync_inventories();
-		ctx.sync_entities();
-		ctx.sync_ui();
+		ctx.timed("path searches", Self::tick_paths);
+		ctx.timed("entity behaviors", Self::tick_entities);
+		ctx.timed("entity physics", Self::tick_physics);
+		ctx.timed("item entities", Self::tick_items);
+		ctx.timed("deaths", Self::tick_deaths);
+		ctx.timed("queued commands", Self::apply_commands);
+		ctx.timed("respawn screens", Self::sync_respawn_screens);
+		ctx.timed("weather", Self::sync_weather);
+		ctx.timed("command tree", Self::sync_commands);
+		ctx.timed("block changes", Self::sync_blocks);
+		ctx.timed("chunk sending", Self::send_chunks);
+		ctx.timed("generated entities", Self::spawn_generated_entities);
+		ctx.timed("inventories", Self::sync_inventories);
+		ctx.timed("entity sync", Self::sync_entities);
+		ctx.timed("player UI", Self::sync_ui);
 		if tick.is_multiple_of(CHUNK_UNLOAD_INTERVAL) {
-			ctx.unload_unused_chunks();
+			ctx.timed("chunk unloading", Self::unload_unused_chunks);
 		}
-		ctx.autosave();
+		ctx.timed("autosave", Self::autosave);
 	}
 }
 

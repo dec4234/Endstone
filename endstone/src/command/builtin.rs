@@ -43,6 +43,39 @@ pub(crate) fn register(commands: &mut Commands) {
 		Ok(())
 	}));
 
+	let timings = |action: &'static str| {
+		move |ctx: &mut crate::GameContext, cmd: &crate::command::CommandContext| {
+			match action {
+				"on" => {
+					ctx.timings_mut().set_enabled(true);
+					cmd.reply(ctx, "Timings are on and were reset");
+				}
+				"off" => {
+					ctx.timings_mut().set_enabled(false);
+					cmd.reply(ctx, "Timings are off");
+				}
+				"reset" => {
+					ctx.timings_mut().reset();
+					cmd.reply(ctx, "Timings were reset");
+				}
+				_ => {
+					for line in ctx.timings().report(&ctx.events, ctx.tick_budget()) {
+						cmd.reply(ctx, line);
+					}
+				}
+			}
+			Ok(())
+		}
+	};
+	commands.register(
+		literal("timings")
+			.permission(3)
+			.executes(timings("report"))
+			.then(literal("on").executes(timings("on")))
+			.then(literal("off").executes(timings("off")))
+			.then(literal("reset").executes(timings("reset"))),
+	);
+
 	commands.register(literal("stop").permission(4).executes(|ctx, cmd| {
 		cmd.reply(ctx, TextComponent::new("Stopping the server").color(TextColor::Yellow));
 		ctx.shutdown();

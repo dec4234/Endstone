@@ -53,6 +53,7 @@ impl Server {
 		let listener = CraftListener::bind(&self.config.bind_address, self.config.limits.max_connections_per_ip).await?;
 		info!("Endstone listening on {}", self.config.bind_address);
 
+		crate::network::set_compression_level(self.config.network.compression_level);
 		let shared = Arc::new(SharedState::new(self.config.clone()));
 		let (game_tx, game_rx) = mpsc::unbounded_channel();
 		#[cfg(feature = "rcon")]
@@ -63,6 +64,12 @@ impl Server {
 		#[cfg(not(feature = "rcon"))]
 		if self.config.rcon.enabled || self.config.query.enabled {
 			warn!("RCON or query is enabled in the config, but Endstone was built without the `rcon` feature");
+		}
+		#[cfg(feature = "prometheus")]
+		let metrics = crate::prometheus::start(&shared).await?;
+		#[cfg(not(feature = "prometheus"))]
+		if self.config.metrics.enabled {
+			warn!("Metrics are enabled in the config, but Endstone was built without the `prometheus` feature");
 		}
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
@@ -109,6 +116,8 @@ impl Server {
 		drop(listener);
 		#[cfg(feature = "rcon")]
 		drop(remote);
+		#[cfg(feature = "prometheus")]
+		drop(metrics);
 
 		// Give the connections time to send the kick message.
 		let closed = tokio::time::timeout(CONNECTION_CLOSE_TIMEOUT, async { while connections.join_next().await.is_some() {} }).await;

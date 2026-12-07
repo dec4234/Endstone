@@ -46,6 +46,11 @@ pub struct ServerConfig {
 	pub proxy: ProxyConfig,
 	/// The network limits (`[limits]`).
 	pub limits: NetworkLimits,
+	/// The compression level and packet batching (`[network]`).
+	pub network: NetworkConfig,
+	/// The Prometheus metrics endpoint (`[metrics]`). It needs the `prometheus` feature of the
+	/// crate.
+	pub metrics: MetricsConfig,
 	/// The chunk send limits (`[chunks]`).
 	pub chunks: ChunkSendConfig,
 	/// Remote administration with the Source RCON protocol (`[rcon]`). It needs the `rcon`
@@ -54,6 +59,50 @@ pub struct ServerConfig {
 	/// The GameSpy 4 query protocol for server lists (`[query]`). It needs the `rcon` feature of
 	/// the crate.
 	pub query: QueryConfig,
+}
+
+/// How the server writes packets to the clients.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+	/// The zlib level of compressed packets, from 0 (no compression, fastest) to 9 (smallest,
+	/// slowest). The default 6 is the zlib default. A low level uses less CPU and more bandwidth.
+	/// `compression_threshold` selects which packets are compressed.
+	pub compression_level: u32,
+	/// If true, a connection writes all the packets that are ready in one socket write. This
+	/// uses fewer system calls and fewer TCP segments when many packets go out in one tick.
+	pub batch_packets: bool,
+	/// The most bytes in one batched write. A batch is at least one packet.
+	pub max_batch_bytes: usize,
+}
+
+impl Default for NetworkConfig {
+	fn default() -> Self {
+		Self {
+			compression_level: 6,
+			batch_packets: true,
+			max_batch_bytes: 64 * 1024,
+		}
+	}
+}
+
+/// A Prometheus endpoint (`GET /metrics`) with the tick time, the TPS, the players, the entities,
+/// the loaded chunks and the packets in and out. It is off by default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MetricsConfig {
+	pub enabled: bool,
+	/// The TCP address and port. The default is localhost only.
+	pub bind_address: String,
+}
+
+impl Default for MetricsConfig {
+	fn default() -> Self {
+		Self {
+			enabled: false,
+			bind_address: "127.0.0.1:9225".to_string(),
+		}
+	}
 }
 
 /// The RCON server. It is off by default. Hosting panels and tools such as `mcrcon` use it to
@@ -235,6 +284,8 @@ impl Default for ServerConfig {
 			slow_tick_warning_ms: 0,
 			proxy: ProxyConfig::default(),
 			limits: NetworkLimits::default(),
+			network: NetworkConfig::default(),
+			metrics: MetricsConfig::default(),
 			chunks: ChunkSendConfig::default(),
 			rcon: RconConfig::default(),
 			query: QueryConfig::default(),
@@ -288,5 +339,8 @@ velocity_secret = \"s\"
 		assert_eq!(old.limits.login_timeout_secs, 30);
 		assert_eq!(old.limits.max_connections_per_ip.get(), 64);
 		assert!(!old.accepts_transfers);
+		assert_eq!(old.network.compression_level, 6);
+		assert!(old.network.batch_packets);
+		assert!(!old.metrics.enabled);
 	}
 }

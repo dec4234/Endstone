@@ -118,7 +118,7 @@ impl Filter {
 
 /// The ID of a listener. Use it to remove the listener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ListenerId(u64);
+pub struct ListenerId(pub(crate) u64);
 
 type Handler<E> = Box<dyn FnMut(&mut GameContext, &mut E) + Send>;
 
@@ -127,6 +127,8 @@ struct Listener<E> {
 	priority: Priority,
 	filter: Filter,
 	ignore_cancelled: bool,
+	/// The index of the plugin that added the listener in `EventBus::owners`.
+	owner: Option<usize>,
 	handler: Handler<E>,
 }
 
@@ -174,6 +176,11 @@ pub struct EventBus {
 	/// type runs). They are removed when the list goes back.
 	removed: HashSet<ListenerId>,
 	next_id: u64,
+	/// The names of the plugins that own listeners. `Timings` keeps an index into this list.
+	owners: Vec<String>,
+	/// The plugin that new listeners belong to: the plugin that is being enabled, or the owner
+	/// of the listener that runs now.
+	current_owner: Option<usize>,
 }
 
 impl EventBus {
@@ -221,6 +228,24 @@ impl EventBus {
 		for id in ids {
 			self.remove(id);
 		}
+	}
+
+	/// Set the plugin that the next listeners belong to, for `/timings`. The plugin manager sets
+	/// it while a plugin is enabled, and the bus sets it while a listener runs, so a listener
+	/// that adds a listener gives it its own plugin. `None` clears it.
+	pub fn set_owner(&mut self, plugin: Option<&str>) {
+		self.current_owner = plugin.map(|name| match self.owners.iter().position(|o| o == name) {
+			Some(i) => i,
+			None => {
+				self.owners.push(name.to_string());
+				self.owners.len() - 1
+			}
+		});
+	}
+
+	/// The name of the plugin with this owner index (see `ListenerTiming::owner`).
+	pub fn owner_name(&self, owner: usize) -> Option<&str> {
+		self.owners.get(owner).map(String::as_str)
 	}
 
 	/// True if there is a listener for `E`.
@@ -329,6 +354,7 @@ impl<E: Event> ListenerBuilder<'_, E> {
 			priority: self.priority,
 			filter: self.filter,
 			ignore_cancelled: self.ignore_cancelled,
+			owner: self.bus.current_owner,
 			handler: Box::new(handler),
 		});
 		id
@@ -350,7 +376,21 @@ impl GameContext {
 			if !listener.filter.matches(event) || self.events.removed.contains(&listener.id) {
 				continue;
 			}
-			(listener.handler)(self, event);
+			let outer_owner = std::mem::replace(&mut self.events.current_owner, listener.owner);
+			if self.timings.is_enabled() {
+				// The listeners of the events that this listener fires add their time to
+				// `nested`, so the time of this listener does not include them.
+				let outer_nested = std::mem::take(&mut self.timings.nested);
+				let started = std::time::Instant::now();
+				(listener.handler)(self, event);
+				let elapsed = started.elapsed();
+				let own = elapsed.saturating_sub(self.timings.nested);
+				self.timings.nested = outer_nested + elapsed;
+				self.timings.record_listener(listener.id, listener.owner, std::any::type_name::<E>(), own);
+			} else {
+				(listener.handler)(self, event);
+			}
+			self.events.current_owner = outer_owner;
 		}
 		self.events.restore(list);
 	}
@@ -479,6 +519,36 @@ mod tests {
 		assert_eq!(logged(&ctx), ["first", "added"]);
 		assert!(ctx.events.removed.is_empty());
 		assert_eq!(ctx.events.len(), 3);
+	}
+
+	#[test]
+	fn listener_timings_have_the_owner_and_exclude_nested_events() {
+		struct Inner;
+		impl Event for Inner {}
+		let mut ctx = ctx();
+		ctx.events.set_owner(Some("outer_plugin"));
+		let outer = ctx.events.on::<Ping>(|ctx, _| {
+			// A listener that the outer listener adds belongs to the same plugin.
+			if !ctx.events.has_listeners::<Inner>() {
+				ctx.events.on::<Inner>(|_, _| std::thread::sleep(std::time::Duration::from_millis(20)));
+			}
+			ctx.fire(&mut Inner);
+		});
+		ctx.events.set_owner(None);
+		let plain = ctx.events.on::<Ping>(|_, _| {});
+
+		ctx.fire(&mut ping());
+		ctx.fire(&mut ping());
+		let timings: HashMap<_, _> = ctx.timings().listeners().map(|(id, t)| (id, t.clone())).collect();
+		let (inner_id, inner) = timings.iter().find(|(_, t)| t.event == "Inner").unwrap();
+		assert!(*inner_id != outer && *inner_id != plain);
+		assert_eq!(inner.stat.calls, 2);
+		assert_eq!(ctx.events.owner_name(inner.owner.unwrap()), Some("outer_plugin"));
+		let outer = &timings[&outer];
+		assert_eq!((outer.event, outer.stat.calls), ("Ping", 2));
+		assert_eq!(ctx.events.owner_name(outer.owner.unwrap()), Some("outer_plugin"));
+		assert!(outer.stat.total < inner.stat.total, "the outer time does not include the inner listener");
+		assert_eq!(timings[&plain].owner, None);
 	}
 
 	#[test]

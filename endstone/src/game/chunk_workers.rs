@@ -11,6 +11,11 @@
 //! The workers take jobs in this order: packet encodes, chunk lights, chunk loads for players,
 //! then chunk loads for pre-generation. Loads (with generation) have one limit. Encodes and lights
 //! share the other limit (`Limits::encodes`), and its job queue room.
+//!
+//! A job queue holds about one tick of work for each slot (`QUEUED_WORK`), from the mean time of
+//! the last jobs of its kind. Thus cheap jobs (a flat chunk takes less than 1 ms) keep the
+//! workers busy for the whole tick, and expensive jobs (vanilla generation) keep a short queue, so
+//! the order of the queue (nearest chunk first) stays current.
 
 use crate::instance::chunk::ChunkPos;
 use crate::instance::stream::{ChunkJob, ChunkPacketParts, LightJob, LitChunk, Revision, encode_all};
@@ -22,11 +27,30 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
-/// The jobs that can wait in each queue, for each slot of the job kind.
-const QUEUED_PER_SLOT: usize = 2;
-/// The results that can wait for the game loop, for each slot.
-const RESULTS_PER_SLOT: usize = 4;
+/// The fewest jobs that can wait in each queue, for each slot of the job kind.
+const MIN_QUEUED_PER_SLOT: usize = 2;
+/// The most jobs that can wait in each queue, for each slot of the job kind.
+const MAX_QUEUED_PER_SLOT: usize = 64;
+/// The work that a queue holds for each slot: about one tick at 20 TPS.
+const QUEUED_WORK: Duration = Duration::from_millis(50);
+/// The job time before the first job of a kind ends.
+const START_JOB_TIME: Duration = Duration::from_millis(5);
+/// The results that can wait for the game loop, for each slot. It is more than the queue can
+/// hold, so a worker never waits for the game loop.
+const RESULTS_PER_SLOT: usize = MAX_QUEUED_PER_SLOT + 2;
+
+/// The jobs that a queue can hold: `QUEUED_WORK` of work for each slot, from the mean job time.
+fn queue_room(slots: usize, job_time: Duration) -> usize {
+	let per_slot = (QUEUED_WORK.as_nanos() / job_time.as_nanos().max(1)) as usize;
+	slots * per_slot.clamp(MIN_QUEUED_PER_SLOT, MAX_QUEUED_PER_SLOT)
+}
+
+/// Add a job time to a mean of the last jobs (an exponential mean with weight 1/8).
+fn update_mean(mean: &mut Duration, time: Duration) {
+	*mean = (*mean * 7 + time) / 8;
+}
 
 /// Who waits for a chunk load. Player loads go before pre-generation loads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +164,9 @@ struct Queues {
 	pregen: VecDeque<LoadJob>,
 	running_loads: usize,
 	running_encodes: usize,
+	/// The mean time of the last loads, and of the last encodes and lights.
+	load_time: Duration,
+	encode_time: Duration,
 	closed: bool,
 }
 
@@ -153,6 +180,8 @@ impl Queues {
 			pregen: VecDeque::new(),
 			running_loads: 0,
 			running_encodes: 0,
+			load_time: START_JOB_TIME,
+			encode_time: START_JOB_TIME,
 			closed: false,
 		}
 	}
@@ -178,17 +207,23 @@ impl Queues {
 		None
 	}
 
-	fn finish(&mut self, result: &ChunkResult) {
+	fn finish(&mut self, result: &ChunkResult, time: Duration) {
 		match result {
 			ChunkResult::Load {
 				..
-			} => self.running_loads = self.running_loads.saturating_sub(1),
+			} => {
+				self.running_loads = self.running_loads.saturating_sub(1);
+				update_mean(&mut self.load_time, time);
+			}
 			ChunkResult::Encode {
 				..
 			}
 			| ChunkResult::Light {
 				..
-			} => self.running_encodes = self.running_encodes.saturating_sub(1),
+			} => {
+				self.running_encodes = self.running_encodes.saturating_sub(1);
+				update_mean(&mut self.encode_time, time);
+			}
 		}
 	}
 
@@ -200,11 +235,11 @@ impl Queues {
 	}
 
 	fn has_load_room(&self, priority: Priority) -> bool {
-		self.lane(priority).len() < QUEUED_PER_SLOT * self.limits.loads
+		self.lane(priority).len() < queue_room(self.limits.loads, self.load_time)
 	}
 
 	fn has_encode_room(&self) -> bool {
-		self.encodes.len() + self.lights.len() < QUEUED_PER_SLOT * self.limits.encodes
+		self.encodes.len() + self.lights.len() < queue_room(self.limits.encodes, self.encode_time)
 	}
 
 	fn promote(&mut self, instance: InstanceId, pos: ChunkPos) {
@@ -377,8 +412,9 @@ fn work(shared: &Shared, results: &SyncSender<ChunkResult>) {
 				queues = shared.wake.wait(queues).unwrap_or_else(PoisonError::into_inner);
 			}
 		};
+		let started = Instant::now();
 		let result = job.run();
-		shared.lock().finish(&result);
+		shared.lock().finish(&result, started.elapsed());
 		// The free slot can take a job that waits for a slot of this kind.
 		shared.wake.notify_all();
 		if results.send(result).is_err() {
@@ -394,7 +430,6 @@ mod tests {
 	use crate::instance::generator::{FlatGenerator, FlatLayer};
 	use crate::instance::{Instance, Instances};
 	use sandstone::protocol::game::world::block_states::STONE;
-	use std::time::{Duration, Instant};
 
 	fn instances() -> (Instances, InstanceId) {
 		let mut instances = Instances::new();
@@ -427,11 +462,14 @@ mod tests {
 		let Some(Job::Load(first)) = queues.take() else { panic!("a load runs") };
 		assert_eq!(first.pos, ChunkPos::new(2, 0), "the player load runs first");
 		assert!(queues.take().is_none(), "the load limit is full");
-		queues.finish(&ChunkResult::Load {
-			instance: id,
-			pos: first.pos,
-			chunk: None,
-		});
+		queues.finish(
+			&ChunkResult::Load {
+				instance: id,
+				pos: first.pos,
+				chunk: None,
+			},
+			Duration::from_millis(1),
+		);
 		let Some(Job::Load(second)) = queues.take() else { panic!("a load runs") };
 		assert_eq!(second.pos, ChunkPos::new(1, 0));
 	}
@@ -443,6 +481,8 @@ mod tests {
 			loads: 1,
 			encodes: 0,
 		});
+		// Slow loads: the queue has the smallest room.
+		queues.load_time = Duration::from_secs(1);
 		for x in 1..=4 {
 			queues.pregen.push_back(load(&instances, id, x));
 		}
@@ -455,6 +495,22 @@ mod tests {
 		queues.promote(id, ChunkPos::new(2, 0));
 		assert_eq!(positions(&queues.player), [ChunkPos::new(3, 0), ChunkPos::new(1, 0)], "the player queue is bounded");
 		assert_eq!(positions(&queues.pregen), [ChunkPos::new(2, 0), ChunkPos::new(4, 0)]);
+	}
+
+	#[test]
+	fn the_queue_room_follows_the_job_time() {
+		assert_eq!(queue_room(2, Duration::from_secs(1)), 2 * MIN_QUEUED_PER_SLOT, "slow jobs keep a short queue");
+		assert_eq!(queue_room(2, Duration::from_millis(5)), 20, "one tick of work for each slot");
+		assert_eq!(queue_room(2, Duration::ZERO), 2 * MAX_QUEUED_PER_SLOT);
+		assert_eq!(queue_room(0, Duration::from_millis(1)), 0);
+
+		let mut mean = Duration::from_millis(8);
+		update_mean(&mut mean, Duration::ZERO);
+		assert_eq!(mean, Duration::from_millis(7));
+		for _ in 0..100 {
+			update_mean(&mut mean, Duration::from_micros(100));
+		}
+		assert!(mean < Duration::from_micros(110), "the mean follows the new job times: {mean:?}");
 	}
 
 	#[test]

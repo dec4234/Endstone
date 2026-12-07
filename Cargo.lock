@@ -553,6 +553,7 @@ dependencies = [
  "sandstone",
  "sha1",
  "simple_logger",
+ "sysinfo",
  "tokio",
  "uuid",
  "zip",

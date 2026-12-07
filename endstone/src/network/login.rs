@@ -25,9 +25,9 @@ use sandstone::mojang_api::generate_server_id;
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
 use sandstone::network::server::server_login_impl::{DefaultServerLoginHandler, LoginProfile};
-use sandstone::protocol::packets::packet_parts::ProtocolPropertyElement;
 #[cfg(feature = "velocity")]
 use sandstone::protocol::packets::LoginPluginRequestPacket;
+use sandstone::protocol::packets::packet_parts::ProtocolPropertyElement;
 use sandstone::protocol::packets::{ClientInformationPlayPacket, EncryptionRequestPacket, LoginDisconnectPacket, Packet};
 use sandstone::protocol_types::datatypes::chat::TextComponent;
 #[cfg(feature = "velocity")]

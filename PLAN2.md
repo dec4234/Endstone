@@ -2,15 +2,16 @@
 
 See [PLAN.md](PLAN.md) for shipped features and the short backlog. Milestone numbers are kept
 for reference. Milestones 13 (physics), 14 (damage, survival, and PvP follow-ups), 15 (entity AI and NPC
-follow-ups), 17 (RCON and query), and 18 (player UI) have moved into PLAN.md.
+follow-ups), 17 (RCON and query), 18 (player UI), and 22 (performance and scale) have moved into
+PLAN.md. See [PERFORMANCE.md](PERFORMANCE.md) for the scale benchmark.
 
 Keep game state on the game loop and expose Rust types, typed events, IDs, and attachments to
 plugins. Put optional vanilla mechanics in `endstone-vanilla`.
 
 Start with repeatable verification (24) and persistent worlds (25). The minigame toolkit (21)
-can build on existing templates and UI while those milestones proceed. Use the verification
-harness to establish a baseline before pursuing scale (22). World generation (16), custom
-content (19), and permissions (20) can proceed independently.
+can build on existing templates and UI while those milestones proceed. The `bot_swarm` testbed
+from milestone 22 can be a start for the client harness of milestone 24. World generation (16),
+custom content (19), and permissions (20) can proceed independently.
 
 ## Milestone 15: Entity AI and NPC follow-ups (remaining)
 
@@ -247,19 +248,6 @@ not in the core.
 
 Done when: the example game runs three matches at the same time on one server, and each arena
 resets after its match.
-
-## Milestone 22: Performance and scale
-
-1. Use the headless client from milestone 24 to benchmark movement, chat, and block breaking
-   across instances. Record tick latency, memory, and chunk delivery latency.
-2. Profile shared game-loop work and evaluate per-instance workers if measurements justify it.
-   Define ownership for plugin state and cross-instance transfers before changing the tick model.
-3. Metrics: a Prometheus endpoint (tick time, TPS, players, entities, loaded chunks, packets in
-   and out). Optional, off by default.
-4. A `/timings` style command that shows the time for each plugin listener and each system.
-5. Packet batching and compression level options.
-
-Done when: 300 bots in 10 instances keep 20 TPS on a normal desktop CPU.
 
 ## Milestone 23: Special block follow-ups
 

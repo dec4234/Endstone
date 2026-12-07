@@ -260,7 +260,7 @@ fn permission_hides_and_blocks_commands() {
 		graph.node(graph.root()).children.iter().filter_map(|c| graph.node(*c).name().map(str::to_string)).collect()
 	};
 	assert_eq!(roots(&ctx, user), ["list"]);
-	assert_eq!(roots(&ctx, op), ["list", "kick", "tps", "stop", "pregen"]);
+	assert_eq!(roots(&ctx, op), ["list", "kick", "tps", "timings", "stop", "pregen"]);
 
 	ctx.execute_command(CommandSender::Player(user), "stop");
 	assert!(!ctx.stop_requested);
@@ -462,4 +462,39 @@ fn chat(message: &str) -> Packet {
 	use sandstone::protocol::serialization::serializer_types::PrefixedOptional;
 	use sandstone::util::java::bitset::BitSet;
 	Packet::ChatMessage(ChatMessagePacket::new(message.into(), 0, 0, PrefixedOptional::new(None), VarInt(0), BitSet::new(20), 0))
+}
+
+#[test]
+fn timings_command_reports_systems_and_turns_off() {
+	let mut ctx = context();
+	let (op, mut rx) = join(&mut ctx, "Op", 4);
+	let sender = CommandSender::Player(op);
+	ctx.events.set_owner(Some("ticker"));
+	ctx.events.on(|_, _: &mut crate::event::ServerTick| {});
+	ctx.events.set_owner(None);
+	for _ in 0..3 {
+		ctx.tick += 1;
+		ctx.run_tick();
+		ctx.timings.end_tick(std::time::Duration::from_millis(1));
+	}
+	messages(&mut rx);
+
+	ctx.execute_command(sender, "timings");
+	let lines = messages(&mut rx);
+	assert!(lines[0].starts_with("Timings: 3 ticks"), "{lines:?}");
+	assert!(lines.iter().any(|l| l.starts_with("  entity sync:")), "{lines:?}");
+	assert!(lines.iter().any(|l| l.starts_with("  ticker ServerTick #")), "{lines:?}");
+
+	ctx.execute_command(sender, "timings off");
+	assert!(!ctx.timings().is_enabled());
+	ctx.tick += 1;
+	ctx.run_tick();
+	assert!(ctx.timings().systems().all(|(_, stat)| stat.calls == 3), "no system is timed while off");
+	ctx.execute_command(sender, "timings on");
+	assert!(ctx.timings().is_enabled());
+	assert_eq!(ctx.timings().ticks(), 0, "on resets");
+	// Players without level 3 cannot use it.
+	let (user, _user_rx) = join(&mut ctx, "User", 2);
+	ctx.execute_command(CommandSender::Player(user), "timings off");
+	assert!(ctx.timings().is_enabled());
 }

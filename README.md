@@ -15,4 +15,4 @@ Connect to `localhost:25565` with a Minecraft 26.3 client.
 - [Examples](examples/README.md) demonstrate the public API with small servers.
 - [Testbeds](testbeds/README.md) contain servers and headless clients for manual testing.
 
-See [PLAN.md](PLAN.md) for project status and remaining work.
+See [PLAN.md](PLAN.md) for project status and remaining work, and [PERFORMANCE.md](PERFORMANCE.md) for the scale benchmark.

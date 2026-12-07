@@ -26,7 +26,10 @@ impl PluginManager {
 
 	pub fn enable(&mut self, ctx: &mut GameContext) {
 		for plugin in &mut self.plugins {
+			// The listeners that the plugin adds belong to it in `/timings`.
+			ctx.events.set_owner(Some(plugin.name()));
 			plugin.on_enable(ctx);
+			ctx.events.set_owner(None);
 			info!("Enabled plugin {}", plugin.name());
 		}
 	}

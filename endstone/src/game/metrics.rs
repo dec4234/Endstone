@@ -3,6 +3,8 @@
 
 use log::warn;
 use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The number of ticks that the mean, the maximum and the TPS use.
@@ -119,6 +121,86 @@ impl TickMetrics {
 	/// Start the packet count of a new tick.
 	pub(crate) fn start_tick(&mut self) {
 		self.packets_last_tick = 0;
+	}
+}
+
+/// The numbers of the game loop at the end of a tick, for the metrics endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GameStats {
+	pub tick: u64,
+	pub last_tick_time: Duration,
+	pub mean_tick_time: Duration,
+	pub max_tick_time: Duration,
+	/// 0 before the second tick.
+	pub tps: f64,
+	pub slow_ticks: u64,
+	pub players: usize,
+	pub entities: usize,
+	pub instances: usize,
+	pub loaded_chunks: usize,
+}
+
+/// Counters that the connection tasks and the game loop share. The connection tasks count the
+/// packets and the bytes. The game loop copies its numbers here at the end of each tick, but only
+/// if a reader asked for them (`want_game_stats`).
+#[derive(Debug, Default)]
+pub struct ServerStats {
+	packets_received: AtomicU64,
+	packets_sent: AtomicU64,
+	bytes_sent: AtomicU64,
+	/// The socket writes. With packet batching, one write has many packets.
+	writes: AtomicU64,
+	wants_game_stats: AtomicBool,
+	game: Mutex<GameStats>,
+}
+
+impl ServerStats {
+	/// The PLAY packets from clients that passed the packet guard.
+	pub fn packets_received(&self) -> u64 {
+		self.packets_received.load(Ordering::Relaxed)
+	}
+
+	/// The PLAY packets to clients.
+	pub fn packets_sent(&self) -> u64 {
+		self.packets_sent.load(Ordering::Relaxed)
+	}
+
+	/// The bytes of the PLAY packets to clients, after compression.
+	pub fn bytes_sent(&self) -> u64 {
+		self.bytes_sent.load(Ordering::Relaxed)
+	}
+
+	/// The socket writes of PLAY packets.
+	pub fn writes(&self) -> u64 {
+		self.writes.load(Ordering::Relaxed)
+	}
+
+	pub(crate) fn count_received(&self) {
+		self.packets_received.fetch_add(1, Ordering::Relaxed);
+	}
+
+	pub(crate) fn count_write(&self, packets: u64, bytes: u64) {
+		self.packets_sent.fetch_add(packets, Ordering::Relaxed);
+		self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
+		self.writes.fetch_add(1, Ordering::Relaxed);
+	}
+
+	/// Ask the game loop to copy its numbers here at the end of each tick.
+	pub fn want_game_stats(&self) {
+		self.wants_game_stats.store(true, Ordering::Relaxed);
+	}
+
+	pub(crate) fn wants_game_stats(&self) -> bool {
+		self.wants_game_stats.load(Ordering::Relaxed)
+	}
+
+	/// The numbers of the last tick. All zero until `want_game_stats` is called and a tick ends.
+	pub fn game(&self) -> GameStats {
+		*self.game.lock().unwrap_or_else(|e| e.into_inner())
+	}
+
+	pub(crate) fn set_game(&self, stats: GameStats) {
+		*self.game.lock().unwrap_or_else(|e| e.into_inner()) = stats;
 	}
 }
 

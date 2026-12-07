@@ -5,7 +5,7 @@ use crate::entity::damage::DamageTypes;
 use crate::network::auth::LoginHooks;
 use crate::network::guard::{PacketGuard, Verdict};
 use crate::network::login::{Handshake, LoginResult, login};
-use crate::network::{ConnectionHandle, ConnectionId, Inbound, Outbound};
+use crate::network::{ConnectionHandle, ConnectionId, Frame, Inbound, Outbound};
 use log::{debug, error, info};
 use sandstone::network::CraftConnection;
 use sandstone::network::network_error::NetworkError;
@@ -38,6 +38,8 @@ pub struct SharedState {
 	/// The damage types. The configuration phase sends the custom types. The game loop has the
 	/// same registry in `ctx.damage_types`.
 	pub damage_types: DamageTypes,
+	/// The packet counters and the numbers of the last tick, for the metrics endpoint.
+	pub stats: crate::game::metrics::ServerStats,
 	/// The player and plugin names for the query server.
 	#[cfg(feature = "rcon")]
 	pub(crate) query: crate::rcon::QueryInfo,
@@ -51,6 +53,7 @@ impl SharedState {
 			sessions: Mutex::new(HashSet::new()),
 			login: LoginHooks::default(),
 			damage_types: DamageTypes::default(),
+			stats: Default::default(),
 			#[cfg(feature = "rcon")]
 			query: Default::default(),
 		}
@@ -205,6 +208,7 @@ async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState
 			match received {
 				Ok(packet) => match guard.check(now, &packet) {
 					Verdict::Accept => {
+						shared.stats.count_received();
 						if game_tx
 							.send(Inbound::Packet {
 								id,
@@ -240,19 +244,58 @@ async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState
 			}
 		}
 	};
+	let network = &shared.config.network;
+	let max_batch = if network.batch_packets {
+		network.max_batch_bytes
+	} else {
+		0
+	};
 	let write = async {
-		loop {
-			match out_rx.recv().await {
-				Some(Outbound::Packet(packet)) => writer.send_packet(packet).await?,
-				Some(Outbound::Frame(frame)) => {
-					if frame.compression() != writer.compression_threshold {
-						// The stream would be broken after this frame.
-						error!("Connection {id} got a frame for another compression threshold");
+		let mut batch = Vec::new();
+		let mut closing = false;
+		while !closing {
+			// Wait for one message, then take the messages that are ready, up to the batch limit.
+			let Some(mut message) = out_rx.recv().await else { break };
+			let mut packets = 0;
+			loop {
+				match message {
+					Outbound::Packet(packet) => {
+						let frame = Frame::encode(&packet, writer.compression_threshold)?;
+						batch.extend_from_slice(frame.bytes());
+						packets += 1;
+					}
+					Outbound::Frame(frame) => {
+						if frame.compression() != writer.compression_threshold {
+							// The stream would be broken after this frame.
+							error!("Connection {id} got a frame for another compression threshold");
+							closing = true;
+							break;
+						}
+						batch.extend_from_slice(frame.bytes());
+						packets += 1;
+					}
+					Outbound::Disconnect => {
+						closing = true;
 						break;
 					}
-					writer.send_frame(frame.bytes()).await?;
 				}
-				Some(Outbound::Disconnect) | None => break,
+				if batch.len() >= max_batch {
+					break;
+				}
+				match out_rx.try_recv() {
+					Ok(next) => message = next,
+					Err(_) => break,
+				}
+			}
+			if !batch.is_empty() {
+				// The writer encrypts the batch as one stream, the same as separate frames.
+				writer.send_frame(&batch).await?;
+				shared.stats.count_write(packets, batch.len() as u64);
+				batch.clear();
+				// A large chunk frame does not keep its memory on each connection.
+				if batch.capacity() > 4 * max_batch.max(16 * 1024) {
+					batch = Vec::new();
+				}
 			}
 		}
 		// Outbound::Disconnect, or the game loop dropped the handle.

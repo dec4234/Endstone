@@ -18,6 +18,7 @@ cargo run -p endstone-testbeds --bin entities
 | [network](network.rs) | Proxy forwarding, transfer policy, cookies, and tick metrics. |
 | [pathfinding](pathfinding.rs) | Maze and obstacle navigation, replanning after block changes, and search budgets. |
 | [player_bots](player_bots.rs) | Server-side player NPC load test with an adjustable crowd. Use `--release` for timing. |
+| [scale](scale.rs) | The scale benchmark: 10 flat instances, logs of TPS, tick time, memory, and CPU, the timings report, and Prometheus metrics. Use `--release`. See [PERFORMANCE.md](../PERFORMANCE.md). |
 | [pvp](pvp.rs) | Modern and legacy melee, projectiles, shields, and totems. |
 | [survival](survival.rs) | Environmental damage, food, status effects, difficulty, and hurt cooldown. |
 | [templates](templates.rs) | Map round-trips, schematic pasting, and resetting independent arena copies. |
@@ -25,6 +26,7 @@ cargo run -p endstone-testbeds --bin entities
 | Headless client | What to check |
 | --- | --- |
 | [bad_client](bad_client.rs) | Login and packet rejection with the network testbed. |
+| [bot_swarm](bot_swarm.rs) | Many bots that walk, chat, and break blocks, with login, chunk, chat, and block latency. Use it with `scale`. |
 | [status_ping](status_ping.rs) | Server-list status response. |
 | [walker_bot](walker_bot.rs) | Player movement and visibility with an offline test server such as `entities`. |
 

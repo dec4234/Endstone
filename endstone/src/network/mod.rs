@@ -8,14 +8,73 @@ pub mod login;
 pub mod proxy;
 
 use crate::network::login::GameProfile;
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use sandstone::network::network_error::NetworkError;
-use sandstone::network::{ConnectionRole, decode_frame, encode_frame};
+use sandstone::network::{ConnectionRole, decode_frame};
 use sandstone::protocol::packets::Packet;
 use sandstone::protocol::packets::packet_definer::PacketState;
+use sandstone::protocol::serialization::{McDeserialize, McDeserializer, McSerialize, McSerializer};
+use sandstone::protocol_types::datatypes::var_types::VarInt;
 use std::fmt::{Debug, Display, Formatter};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::mpsc;
+
+/// The zlib level of the frames that `Frame::encode` makes. The server sets it from
+/// `NetworkConfig::compression_level` when it starts. It is for the whole process, because the
+/// chunk workers encode frames with no access to the config.
+static COMPRESSION_LEVEL: AtomicU32 = AtomicU32::new(6);
+
+/// The highest zlib level.
+pub const MAX_COMPRESSION_LEVEL: u32 = 9;
+
+/// Set the zlib level of all frames that are encoded after this call. Values above 9 use 9.
+pub fn set_compression_level(level: u32) {
+	COMPRESSION_LEVEL.store(level.min(MAX_COMPRESSION_LEVEL), Ordering::Relaxed);
+}
+
+/// The zlib level of new frames.
+pub fn compression_level() -> u32 {
+	COMPRESSION_LEVEL.load(Ordering::Relaxed)
+}
+
+/// Serialize `packet` into one frame (not encrypted): the length prefix, and the compression
+/// header if `threshold` is set. The same format as `sandstone::network::encode_frame`, with a
+/// zlib level.
+fn encode_frame(packet: &Packet, threshold: Option<u32>, level: u32) -> Result<Vec<u8>, NetworkError> {
+	let mut serializer = McSerializer::new();
+	packet.mc_serialize(&mut serializer)?;
+	let output = serializer.output;
+	let Some(threshold) = threshold else {
+		return Ok(output);
+	};
+
+	// Remove the length prefix: the frame gets a new one.
+	let mut prefix = McDeserializer::new(&output);
+	VarInt::mc_deserialize(&mut prefix)?;
+	let body = &output[prefix.index..];
+	let body_len = i32::try_from(body.len()).map_err(|_| NetworkError::PacketTooLarge)?;
+
+	let mut inner = McSerializer::new();
+	if body.len() >= threshold as usize {
+		VarInt(body_len).mc_serialize(&mut inner)?;
+		let mut encoder = ZlibEncoder::new(inner.output, Compression::new(level));
+		encoder.write_all(body)?;
+		inner.output = encoder.finish()?;
+	} else {
+		VarInt(0).mc_serialize(&mut inner)?;
+		inner.output.extend_from_slice(body);
+	}
+
+	let inner_len = i32::try_from(inner.output.len()).map_err(|_| NetworkError::PacketTooLarge)?;
+	let mut frame = McSerializer::new();
+	VarInt(inner_len).mc_serialize(&mut frame)?;
+	frame.output.extend_from_slice(&inner.output);
+	Ok(frame.output)
+}
 
 /// A unique ID for each connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -37,10 +96,11 @@ pub struct Frame {
 }
 
 impl Frame {
-	/// Serialize and compress a packet for connections with this compression threshold.
+	/// Serialize and compress a packet for connections with this compression threshold, at the
+	/// zlib level of `set_compression_level`.
 	pub fn encode(packet: &Packet, compression: Option<u32>) -> Result<Self, NetworkError> {
 		Ok(Self {
-			bytes: encode_frame(packet, compression)?.into(),
+			bytes: encode_frame(packet, compression, compression_level())?.into(),
 			compression,
 		})
 	}
@@ -184,5 +244,34 @@ impl ConnectionHandle {
 
 	pub fn disconnect(&self) {
 		let _ = self.tx.send(Outbound::Disconnect);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use sandstone::protocol::packets::SystemChatMessagePacket;
+	use sandstone::protocol_types::datatypes::chat::TextComponent;
+
+	fn chat(len: usize) -> Packet {
+		SystemChatMessagePacket::new(TextComponent::new("a".repeat(len)), false).into()
+	}
+
+	#[test]
+	fn frames_decode_at_each_level_and_match_sandstone() {
+		for packet in [chat(10), chat(5000)] {
+			for threshold in [None, Some(256)] {
+				let sandstone = sandstone::network::encode_frame(&packet, threshold).unwrap();
+				assert_eq!(encode_frame(&packet, threshold, 6).unwrap(), sandstone, "level 6 is the zlib default");
+				for level in 0..=MAX_COMPRESSION_LEVEL {
+					let bytes = encode_frame(&packet, threshold, level).unwrap();
+					let decoded = decode_frame(&bytes, threshold, usize::MAX, PacketState::PLAY, ConnectionRole::CLIENT).unwrap();
+					assert_eq!(format!("{decoded:?}"), format!("{packet:?}"));
+				}
+			}
+		}
+		let fast = encode_frame(&chat(5000), Some(256), 0).unwrap();
+		let small = encode_frame(&chat(5000), Some(256), 9).unwrap();
+		assert!(fast.len() > small.len(), "level 0 stores the data");
 	}
 }

@@ -10,7 +10,7 @@ publish = false
 # The examples for users are in `examples/`.
 
 [dependencies]
-endstone = { workspace = true, features = ["debug-scoreboard", "velocity", "rcon"] }
+endstone = { workspace = true, features = ["debug-scoreboard", "velocity", "rcon", "prometheus"] }
 endstone-examples = { path = "../examples" }
 endstone-vanilla = { workspace = true, features = ["world-generation", "mobs"] }
 endstone-skins.workspace = true
@@ -23,6 +23,8 @@ uuid = { workspace = true, features = ["v5"] }
 flate2.workspace = true
 zip.workspace = true
 sha1 = "0.11"
+# The memory of the scale testbed.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [[bin]]
 name = "entities"
@@ -80,6 +82,15 @@ path = "mobs.rs"
 [[bin]]
 name = "player_bots"
 path = "player_bots.rs"
+
+# The milestone 22 benchmark: a server with many instances, and a headless bot swarm.
+[[bin]]
+name = "scale"
+path = "scale.rs"
+
+[[bin]]
+name = "bot_swarm"
+path = "bot_swarm.rs"
 
 # A tool, not a server: make vanilla reference worlds and compare world generation with them.
 [[bin]]
