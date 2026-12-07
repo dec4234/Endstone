@@ -1,0 +1,96 @@
+[package]
+name = "scaffolding-testbeds"
+description = "Test servers and headless clients for manual Scaffolding tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Each test is a binary: `cargo run -p scaffolding-testbeds --bin <name>`.
+# The examples for users are in `examples/`.
+
+[dependencies]
+scaffolding = { workspace = true, features = ["full"] }
+scaffolding-example-tools.workspace = true
+sandstone.workspace = true
+tokio.workspace = true
+log.workspace = true
+simple_logger.workspace = true
+anyhow.workspace = true
+uuid = { workspace = true, features = ["v5"] }
+flate2.workspace = true
+zip.workspace = true
+sha1.workspace = true
+# The memory of the scale testbed.
+sysinfo.workspace = true
+
+[[bin]]
+name = "entities"
+path = "entities.rs"
+
+[[bin]]
+name = "survival"
+path = "survival.rs"
+
+[[bin]]
+name = "menus"
+path = "menus.rs"
+
+[[bin]]
+name = "walker_bot"
+path = "walker_bot.rs"
+
+# Headless client: ping a server and print the status.
+[[bin]]
+name = "status_ping"
+path = "status_ping.rs"
+
+[[bin]]
+name = "templates"
+path = "templates.rs"
+
+[[bin]]
+name = "network"
+path = "network.rs"
+
+[[bin]]
+name = "bad_client"
+path = "bad_client.rs"
+
+[[bin]]
+name = "lighting"
+path = "lighting.rs"
+
+[[bin]]
+name = "pvp"
+path = "pvp.rs"
+
+[[bin]]
+name = "pathfinding"
+path = "pathfinding.rs"
+
+[[bin]]
+name = "ai"
+path = "ai.rs"
+
+[[bin]]
+name = "mobs"
+path = "mobs.rs"
+
+[[bin]]
+name = "player_bots"
+path = "player_bots.rs"
+
+# The milestone 22 benchmark: a server with many instances, and a headless bot swarm.
+[[bin]]
+name = "scale"
+path = "scale.rs"
+
+[[bin]]
+name = "bot_swarm"
+path = "bot_swarm.rs"
+
+# A tool, not a server: make vanilla reference worlds and compare world generation with them.
+[[bin]]
+name = "worldgen_reference"
+path = "worldgen_reference.rs"

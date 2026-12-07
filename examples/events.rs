@@ -6,13 +6,13 @@
 //! - Walk away from the spawn point. At `RADIUS` blocks, the server stops you.
 //! - Type `count` in the chat to see how many of your moves the server stopped.
 
-use endstone::event::{PlayerChat, PlayerJoin, PlayerMove, PlayerPreJoin};
-use endstone::instance::dimension::DimensionType;
-use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
-use endstone::{Cancellable, Event, GameContext, Instance, Plugin, Priority, Server, ServerConfig};
-use endstone_examples::ExampleTools;
 use log::info;
+use scaffolding::event::{PlayerChat, PlayerJoin, PlayerMove, PlayerPreJoin};
+use scaffolding::instance::dimension::DimensionType;
+use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
+use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
+use scaffolding::{Cancellable, Event, GameContext, Instance, Plugin, Priority, Server, ServerConfig};
+use scaffolding_example_tools::ExampleTools;
 
 /// Players cannot go farther than this horizontal distance from the spawn point.
 const RADIUS: f64 = 16.0;
@@ -103,7 +103,7 @@ impl Plugin for Events {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-	let config = ServerConfig::load_or_create("endstone.toml")?;
+	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	Server::builder(config).plugin(Events).plugin(ExampleTools).build().run().await
 }

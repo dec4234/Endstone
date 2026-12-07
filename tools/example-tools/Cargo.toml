@@ -1,0 +1,15 @@
+[package]
+name = "scaffolding-example-tools"
+description = "Shared tools for the Scaffolding examples and testbeds: the debug scoreboard and test commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+scaffolding-core.workspace = true
+scaffolding-debug.workspace = true
+scaffolding-admin.workspace = true
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }

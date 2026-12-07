@@ -1,11 +1,17 @@
-# Endstone examples
+# Scaffolding examples
 
-These small servers introduce Endstone's public API. Start with [hello_world.rs](hello_world.rs) for the server and plugin setup.
+These small servers introduce Scaffolding's public API. Start with [hello_world.rs](hello_world.rs) for the server and plugin setup.
 
-Run from the workspace root and connect with a supported Minecraft Java Edition client to the address in `endstone.toml` (localhost port 25565 by default).
+Run from the workspace root and connect with a supported Minecraft Java Edition client to the address in `scaffolding.toml` (localhost port 25565 by default).
 
 ```sh
-cargo run -p endstone-examples --example hello_world
+cargo run --example hello_world
+```
+
+The `vanilla`, `world_generation` and `server_plugins` examples use optional crate features. Run them with `--features full`:
+
+```sh
+cargo run --release --features full --example vanilla
 ```
 
 | Example | What it demonstrates |
@@ -20,4 +26,4 @@ cargo run -p endstone-examples --example hello_world
 | [world_generation](world_generation.rs) | Explore the vanilla Overworld (terrain, caves, ores, snow and ice, and the world spawn), a flat Nether, and the End with its features from one world seed. |
 | [player_ui](player_ui.rs) | Show a sidebar, a boss bar countdown, titles, the tab list, teams, sounds, particles, holograms and a dialog form. |
 
-See the [testbeds](../testbeds/README.md) for manual scenarios and headless clients.
+See the [testbeds](../tools/testbeds/README.md) for manual scenarios and headless clients.

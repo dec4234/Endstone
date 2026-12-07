@@ -1,22 +1,22 @@
 //! A vanilla-style server: the three vanilla dimensions, vanilla player data and
 //! vanilla commands, and the vanilla placement rules (fences connect, doors open, torches hang on
-//! walls). All of it comes from the optional `endstone-vanilla` crate.
+//! walls). All of it comes from the optional `scaffolding-vanilla` crate.
 //!
-//! Run with `cargo run --release --example vanilla`. The world folder is `level-name` in
-//! `endstone.toml`. The structures (villages, mansions, and others) use the vanilla templates that
-//! Endstone includes. To use other templates, pass a server jar after `--`. Add your player name
-//! to `operators` in `endstone.toml` to try `/locate structure #village`.
+//! Run with `cargo run --release --features full --example vanilla`. The world folder is `level-name` in
+//! `scaffolding.toml`. The structures (villages, mansions, and others) use the vanilla templates that
+//! Scaffolding includes. To use other templates, pass a server jar after `--`. Add your player name
+//! to `operators` in `scaffolding.toml` to try `/locate structure #village`.
 
-use endstone::plugin::builtin::LoggingPlugin;
-use endstone::{Server, ServerConfig};
-use endstone_examples::ExampleTools;
-use endstone_vanilla::worldgen::structure::template::StructureTemplates;
-use endstone_vanilla::{BlocksPlugin, VanillaPlugin};
+use scaffolding::plugin::builtin::LoggingPlugin;
+use scaffolding::vanilla::worldgen::structure::template::StructureTemplates;
+use scaffolding::vanilla::{BlocksPlugin, VanillaPlugin};
+use scaffolding::{Server, ServerConfig};
+use scaffolding_example_tools::ExampleTools;
 use std::path::Path;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-	let config = ServerConfig::load_or_create("endstone.toml")?;
+	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 
 	// `VanillaPlugin` opens (or makes) the world folder. `BlocksPlugin` adds the placement rules.

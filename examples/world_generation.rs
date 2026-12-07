@@ -3,7 +3,7 @@
 //! Players start at the vanilla world spawn of the Overworld. The Overworld has the vanilla
 //! biomes, terrain, features, and structures. The Nether has its biomes, terrain, features,
 //! fortresses, bastions, fossils, and ruined portals. The End has its islands, biomes, features,
-//! and end cities. The structures use the vanilla templates that Endstone includes.
+//! and end cities. The structures use the vanilla templates that Scaffolding includes.
 //!
 //! Chunk streaming uses the configured workers for generation. Use `--release`.
 //!
@@ -11,8 +11,8 @@
 //! use the `vanilla` example with its Anvil world storage.
 //! Players join in Creative mode and can double-tap jump to fly.
 //!
-//! Run with `cargo run --release --example world_generation -- [seed] [server.jar]`.
-//! The seed is a number or text (default `Endstone`). A server jar is optional: pass one only to
+//! Run with `cargo run --release --features full --example world_generation -- [seed] [server.jar]`.
+//! The seed is a number or text (default `Scaffolding`). A server jar is optional: pass one only to
 //! use its templates in place of the built-in templates. Then in the game:
 //! - `/dimension <overworld|the_nether|the_end>`: go to the spawn point of a dimension.
 //! - In the End, try `/tp 1100 100 0` to fly over the outer islands.
@@ -21,28 +21,28 @@
 //! - `/locate structure stronghold` or `/locate biome cherry_grove`: find a destination.
 //! - Place a bell and run `/locate poi meeting` to find it.
 //!
-//! Add your Minecraft username to `operators` in `endstone.toml` with `op_permission_level`
+//! Add your Minecraft username to `operators` in `scaffolding.toml` with `op_permission_level`
 //! of at least 3 and restart to see `/timings` in-game. Use `/timings report` to write an HTML report.
 //! For a clickable link in local play, set `port = "8090"` and `bind_host = "127.0.0.1"` under
-//! `[timings]` in `endstone.toml` before starting the server.
+//! `[timings]` in `scaffolding.toml` before starting the server.
 
-use endstone::command::{ArgumentType, CommandResult, argument, literal};
-use endstone::event::PlayerPreJoin;
-use endstone::instance::dimension::DimensionType;
-use endstone::instance::generator::biome_name;
-use endstone::player::gamemode::GameMode;
-use endstone::plugin::builtin::LoggingPlugin;
-use endstone::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
-use endstone_examples::ExampleTools;
-use endstone_vanilla::commands::locate_command;
-use endstone_vanilla::worldgen::seed::parse_seed;
-use endstone_vanilla::worldgen::structure::template::StructureTemplates;
-use endstone_vanilla::{has_vanilla_terrain, vanilla_generator_with_templates};
+use scaffolding::command::{ArgumentType, CommandResult, argument, literal};
+use scaffolding::event::PlayerPreJoin;
+use scaffolding::instance::dimension::DimensionType;
+use scaffolding::instance::generator::biome_name;
+use scaffolding::player::gamemode::GameMode;
+use scaffolding::plugin::builtin::LoggingPlugin;
+use scaffolding::vanilla::commands::locate_command;
+use scaffolding::vanilla::worldgen::seed::parse_seed;
+use scaffolding::vanilla::worldgen::structure::template::StructureTemplates;
+use scaffolding::vanilla::{has_vanilla_terrain, vanilla_generator_with_templates};
+use scaffolding::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
+use scaffolding_example_tools::ExampleTools;
 use std::path::Path;
 use std::sync::Arc;
 
 /// The default seed text, the same as one of the reference worlds of milestone 16.
-const DEFAULT_SEED: &str = "Endstone";
+const DEFAULT_SEED: &str = "Scaffolding";
 
 struct Dimension {
 	name: &'static str,
@@ -137,7 +137,7 @@ fn show_info(ctx: &GameContext, player: PlayerId) -> CommandResult {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-	let config = ServerConfig::load_or_create("endstone.toml")?;
+	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 
 	let mut args = std::env::args_os().skip(1);

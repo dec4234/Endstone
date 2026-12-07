@@ -1,19 +1,99 @@
+[package]
+name = "scaffolding"
+description = "A Rust framework for custom Minecraft: Java Edition servers, such as minigames and lobbies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+
 [workspace]
 resolver = "3"
-members = ["endstone", "endstone-vanilla", "endstone-admin", "endstone-online", "endstone-skins", "examples", "testbeds"]
+members = ["crates/*", "tools/*"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
+[features]
+# The features of the core engine, and the bundled plugins that are on by default.
+default = ["velocity", "timings", "debug"]
+# All features, for development and for the examples.
+full = ["velocity", "rcon", "prometheus", "timings", "debug", "admin", "online", "skins", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
+
+# Core engine features (`scaffolding-core`).
+# Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
+# login in the Velocity forwarding mode.
+velocity = ["scaffolding-core/velocity"]
+# The RCON server and the query server, in `[rcon]` and `[query]` of the config.
+rcon = ["scaffolding-core/rcon"]
+# The Prometheus metrics endpoint, in `[metrics]` of the config.
+prometheus = ["scaffolding-core/prometheus"]
+# `/timings`, `ctx.timings()`, the HTML reports and their web viewer, in `[timings]` of the config.
+timings = ["scaffolding-core/timings"]
+# `scaffolding::testing`: a game context, test players and one tick, for the tests of plugins.
+testing = ["scaffolding-core/testing"]
+
+# Bundled plugins. Each one is a crate that uses only the public API.
+# `scaffolding::debug`: the debug scoreboard (TPS, tick time, memory and CPU).
+debug = ["dep:scaffolding-debug"]
+# `scaffolding::admin`: operator commands, bans, operators and the whitelist.
+admin = ["dep:scaffolding-admin"]
+# `scaffolding::online`: online mode with Mojang authentication.
+online = ["dep:scaffolding-online"]
+# `scaffolding::skins`: get skins from Mojang and put them on players and NPCs.
+skins = ["dep:scaffolding-skins"]
+
+# Vanilla mechanics (`scaffolding::vanilla`): the vanilla folder layout, Anvil storage, player
+# data, survival, death and respawn. The features below add more vanilla parts.
+vanilla = ["dep:scaffolding-vanilla"]
+# The vanilla terrain, biomes, features and structures, and `/locate`. The build gets the
+# structure templates from the vanilla server jar.
+world-generation = ["vanilla", "scaffolding-vanilla/world-generation"]
+# `MobsPlugin`: the vanilla mobs, their AI and spawning, and lightning.
+mobs = ["vanilla", "scaffolding-vanilla/mobs"]
+# `BlocksPlugin`: the vanilla placement rules of blocks.
+blocks = ["vanilla", "scaffolding-vanilla/blocks"]
+# `PvpPlugin`: vanilla combat, armor, projectiles and combat tags.
+pvp = ["vanilla", "scaffolding-vanilla/pvp"]
+
+[dependencies]
+scaffolding-core.workspace = true
+scaffolding-debug = { workspace = true, optional = true }
+scaffolding-admin = { workspace = true, optional = true }
+scaffolding-online = { workspace = true, optional = true }
+scaffolding-skins = { workspace = true, optional = true }
+scaffolding-vanilla = { workspace = true, optional = true }
+
+[dev-dependencies]
+scaffolding-example-tools.workspace = true
+tokio.workspace = true
+log.workspace = true
+simple_logger.workspace = true
+anyhow.workspace = true
+
+[[example]]
+name = "vanilla"
+required-features = ["vanilla", "world-generation", "blocks"]
+
+[[example]]
+name = "world_generation"
+required-features = ["world-generation"]
+
+[[example]]
+name = "server_plugins"
+required-features = ["admin", "online", "skins"]
+
 [workspace.dependencies]
 # The library crates use no default features of each other, so a server picks its own features.
-endstone = { path = "endstone", default-features = false }
-endstone-vanilla = { path = "endstone-vanilla", default-features = false }
-endstone-admin = { path = "endstone-admin" }
-endstone-online = { path = "endstone-online" }
-endstone-skins = { path = "endstone-skins" }
+scaffolding = { path = ".", default-features = false }
+scaffolding-core = { path = "crates/scaffolding-core", default-features = false }
+scaffolding-vanilla = { path = "crates/scaffolding-vanilla", default-features = false }
+scaffolding-debug = { path = "crates/scaffolding-debug" }
+scaffolding-admin = { path = "crates/scaffolding-admin" }
+scaffolding-online = { path = "crates/scaffolding-online" }
+scaffolding-skins = { path = "crates/scaffolding-skins" }
+scaffolding-example-tools = { path = "tools/example-tools" }
 # Use the GitHub version of sandstone. Cargo.lock pins the commit; run `cargo update -p sandstone` to move it.
 sandstone = { git = "https://github.com/dec4234/sandstone" }
 tokio = { version = "1", features = ["full"] }
@@ -32,6 +112,8 @@ base64 = "0.23"
 hmac = "0.13"
 sha2 = "0.11"
 md-5 = "0.11"
+sha1 = "0.11"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # Use the local sandstone copy in ../ironcraft while its command changes are not on GitHub.
 # Remove this block, then run `cargo update -p sandstone`, to use the GitHub version again.

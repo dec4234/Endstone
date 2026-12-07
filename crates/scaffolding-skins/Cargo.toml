@@ -1,0 +1,16 @@
+[package]
+name = "scaffolding-skins"
+description = "Skins for Scaffolding: get any skin from Mojang and put it on any player or player-type entity (NPC)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+log.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+tokio.workspace = true

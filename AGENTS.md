@@ -1,12 +1,18 @@
-# Endstone
+# Scaffolding
 
-Endstone is a Rust library for building custom Minecraft Java Edition servers, such as minigames and lobbies. Sandstone handles the protocol, packets, encryption, and login. Endstone targets one Minecraft version at a time.
+Scaffolding is a Rust library for building custom Minecraft Java Edition servers, such as minigames and lobbies. Sandstone handles the protocol, packets, encryption, and login. Scaffolding targets one Minecraft version at a time.
 
 ## Workspace
 
-- `endstone` is the server engine. Optional vanilla mechanics and Anvil storage live in `endstone-vanilla`.
-- `endstone-admin`, `endstone-online`, and `endstone-skins` provide administration, online authentication, and skin support.
-- `examples/` demonstrates the public API. `testbeds/` contains manual test servers and clients.
+- The root package `scaffolding` is the facade crate. It re-exports `scaffolding-core` and each bundled plugin crate as a module behind a crate feature (`debug`, `admin`, `online`, `skins`, `vanilla`). The `full` feature turns on all features.
+- `crates/scaffolding-core` is the server engine. Keep it free of optional gameplay. Put engine options (`velocity`, `timings`, `rcon`, `prometheus`, `testing`) behind its features.
+- `crates/` also holds the bundled plugin crates. Each one uses only the public API of `scaffolding-core`:
+  - `scaffolding-vanilla`: vanilla mechanics and Anvil storage, with the features `world-generation`, `mobs`, `blocks` and `pvp`.
+  - `scaffolding-admin`, `scaffolding-online`, `scaffolding-skins`: administration, online authentication, and skin support.
+  - `scaffolding-debug`: the debug scoreboard.
+- `examples/` are the examples of the root package and demonstrate the public API. Examples that need optional features list them in `required-features`.
+- `tools/example-tools` has `ExampleTools`. `tools/testbeds/` contains manual test servers and clients.
+- Add a new optional part as a crate feature, or as a new crate in `crates/` with a matching feature in the root `Cargo.toml`.
 
 ## Development
 

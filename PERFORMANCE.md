@@ -18,8 +18,8 @@ This file records the scale benchmark, the tools that measure the server, and th
 Run the benchmark in two terminals:
 
 ```sh
-cargo run --release -p endstone-testbeds --bin scale
-cargo run --release -p endstone-testbeds --bin bot_swarm -- --bots 300 --duration 120
+cargo run --release -p scaffolding-testbeds --bin scale
+cargo run --release -p scaffolding-testbeds --bin bot_swarm -- --bots 300 --duration 120
 ```
 
 ## Result (2026-12-06)

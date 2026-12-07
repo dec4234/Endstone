@@ -1,4 +1,4 @@
-# Endstone extended plan
+# Scaffolding extended plan
 
 See [PLAN.md](PLAN.md) for shipped features and the short backlog. Milestone numbers are kept
 for reference. Milestones 13 (physics), 14 (damage, survival, and PvP follow-ups), 15 (entity AI and NPC
@@ -6,7 +6,7 @@ follow-ups), 17 (RCON and query), 18 (player UI), and 22 (performance and scale)
 PLAN.md. See [PERFORMANCE.md](PERFORMANCE.md) for the scale benchmark.
 
 Keep game state on the game loop and expose Rust types, typed events, IDs, and attachments to
-plugins. Put optional vanilla mechanics in `endstone-vanilla`.
+plugins. Put optional vanilla mechanics in `scaffolding-vanilla`.
 
 Start with repeatable verification (24) and persistent worlds (25). The minigame toolkit (21)
 can build on existing templates and UI while those milestones proceed. The `bot_swarm` testbed
@@ -25,14 +25,14 @@ The main work is in PLAN.md. These parts are left:
 
 ## Milestone 16: Vanilla world generation
 
-Build an optional terrain generator in `endstone-vanilla` using the existing `ChunkGenerator`
+Build an optional terrain generator in `scaffolding-vanilla` using the existing `ChunkGenerator`
 interface. Aim for fresh worlds that match Minecraft Java Edition for the same version, seed,
 preset, and dimension. Start with the default Overworld, then extend the same approach to the
 Nether and End. Keep `FlatGenerator` and `VoidGenerator` available for custom servers.
 
 ### 16.1 Seed compatibility and reference worlds
 
-1. Pin the reference to the Minecraft Java Edition version Endstone targets. Use that version's
+1. Pin the reference to the Minecraft Java Edition version Scaffolding targets. Use that version's
    vanilla worldgen data for noise settings, density functions, biome parameters, surface rules,
    features, and structures where available. Port the generation logic those settings depend on.
 2. Match Java's 64-bit seed handling, including negative seeds and text-to-seed conversion if
@@ -45,7 +45,7 @@ Nether and End. Keep `FlatGenerator` and `VoidGenerator` available for custom se
 
 Status: done.
 
-- `endstone_vanilla::worldgen::random` ports `LegacyRandomSource`, `XoroshiroRandomSource`,
+- `scaffolding_vanilla::worldgen::random` ports `LegacyRandomSource`, `XoroshiroRandomSource`,
   `WorldgenRandom`, `PositionalRandomFactory`, and `RandomSupport`. `worldgen::seed` ports
   `WorldOptions.parseSeed` (with Java trim and Unicode digits), `BiomeManager.obfuscateSeed`,
   and the stage seeds of `RandomState` (noises, named sources, aquifer and other positional
@@ -69,7 +69,7 @@ Status: done.
 - Since 26.1, vanilla keeps the seed in `data/minecraft/world_gen_settings.dat`. `LevelData::read`
   now reads it from there first, and `LevelData::write` sets the seed in that file. A new file
   gets the vanilla 26.3 default settings (noise generators for the three dimensions), so vanilla
-  opens a world that Endstone made with the same seed.
+  opens a world that Scaffolding made with the same seed.
 
 ### 16.2 Terrain, biomes, and caves
 
@@ -150,7 +150,7 @@ End; the nether is not part of it) and the status of each part.
   finished chunk runs one vanilla postprocessing pass (fluid ticks, bubble columns, and shape
   updates). Finished Overworld block states match at 99.86%, 99.94%, and 99.89%, and the loot
   tables and spawners of the reference areas all match. A finished chunk takes 26.9 ms with
-  one worker (seed `Endstone`), approximately 3% more than before F8.
+  one worker (seed `Scaffolding`), approximately 3% more than before F8.
 - `EndGenerator` and `OverworldGenerator` now give finished chunks. A chunk is finished when it
   and its 8 neighbors are decorated, as in vanilla. A finished overworld chunk takes
   approximately 27 ms (8.7 ms for the terrain alone), so 16.4 is more important now.
@@ -187,12 +187,12 @@ chunks. All four region files had identical hashes after a restart and repeat.
   block states matched at 99.26%, 99.60%, and 99.38%. The seed `12345` reference still has
   an unmatched Overworld structure start. All 43 End reference chunks per seed matched
   on block states and heightmaps. The areas have no end city. The Nether uses flat terrain.
-- `worldgen_reference bench --seed Endstone` measured 21.8–23.2 ms per finished chunk
+- `worldgen_reference bench --seed Scaffolding` measured 21.8–23.2 ms per finished chunk
   with one worker and 7.9–9.9 ms with four over the same 64 reverse-order requests.
   A fresh generator reproduced all chunks when given the original serial request order.
   Biome grids matched across the runs. Finished feature blocks and derived heightmaps
   still vary with request order and worker scheduling. This is tracked in 16.3.
-- In the release `world_generation` example with four workers, seed `Endstone`, and
+- In the release `world_generation` example with four workers, seed `Scaffolding`, and
   view distance 12, a 20-second Creative sprint flight covered 426 blocks and delivered
   650 chunks. The client held 600 to 625 of 625 view chunks at the sampling points.
   Three screenshots during a further flight showed no visible holes inside the fog line.
@@ -201,7 +201,7 @@ chunks. All four region files had identical hashes after a restart and repeat.
 
 ## Milestone 17: Remote administration (remaining)
 
-RCON and query are in the `rcon` feature of `endstone` (see PLAN.md).
+RCON and query are in the `rcon` feature of `scaffolding` (see PLAN.md).
 
 1. Optional: a small HTTP admin API (JSON) as an alternative to RCON, for web panels. Do this
    only if a user asks for it. `GameContext::execute_remote_command` gives the output.
@@ -234,7 +234,7 @@ updates the command list with no rejoin.
 
 ## Milestone 21: Minigame toolkit (optional crate)
 
-This shows the value of Endstone. Put it in an optional crate (for example `endstone-minigame`),
+This shows the value of Scaffolding. Put it in an optional crate (for example `scaffolding-minigame`),
 not in the core.
 
 1. Arenas from instance templates: make an instance for each game, reset or remove it at

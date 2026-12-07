@@ -1,0 +1,13 @@
+[package]
+name = "scaffolding-debug"
+description = "Debug tools for Scaffolding: a sidebar with the TPS, the tick time, the memory and the CPU usage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+log.workspace = true
+tokio.workspace = true
+sysinfo.workspace = true
+chrono.workspace = true

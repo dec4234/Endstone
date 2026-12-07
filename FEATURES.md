@@ -26,7 +26,7 @@ with structures, features, and the generator factory.
   biome feature lists to `check-data`; reuse its existing checks for structure
   sets, biome tags, template pools, and processors. Verify the heightmap rules
   against saved vanilla chunks before using candidate heightmaps as a gate.
-  [Reference testbed](testbeds/worldgen_reference.rs) · [Comparison code](endstone-vanilla/src/worldgen/reference.rs)
+  [Reference testbed](tools/testbeds/worldgen_reference.rs) · [Comparison code](crates/scaffolding-vanilla/src/worldgen/reference.rs)
 
 The original flat Nether baseline used 18 chunks per seed. The candidate matched
 0% of the saved columns in each of the four heightmaps. The heightmap rules
@@ -36,7 +36,7 @@ reconstructed every saved vanilla column.
 | --- | ---: | ---: |
 | `12345` | 50.00% | 69.12% |
 | `-8712331004995642117` | 49.31% | 63.14% |
-| `Endstone` | 100.00% | 68.16% |
+| `Scaffolding` | 100.00% | 68.16% |
 
 The full baseline reports are in `target/worldgen-reference/26.3/nether-baseline/`.
 The expanded suite has 100 Nether chunks per seed. All 307,200 saved heightmap
@@ -64,7 +64,7 @@ and biome feature lists are pinned data-pack fixtures for later generator stages
   noise stage through the same comparison entry point as the Overworld.
   Verify the lava cutoff, untouched space above the roof, and matching
   heightmaps and block states for the noise stage.
-  [Seeded noises](endstone-vanilla/src/worldgen/noises.rs) · [Density sampler](endstone-vanilla/src/worldgen/sampler.rs) · [Overworld generator](endstone-vanilla/src/worldgen/overworld.rs)
+  [Seeded noises](crates/scaffolding-vanilla/src/worldgen/noises.rs) · [Density sampler](crates/scaffolding-vanilla/src/worldgen/sampler.rs) · [Overworld generator](crates/scaffolding-vanilla/src/worldgen/overworld.rs)
 
 `worldgen_reference compare --generator vanilla --dimension the_nether`
 matched all 307,200 biome cells, 19,660,800 noise-stage block states, and
@@ -89,7 +89,7 @@ matched. The comparison covers the Nether through noise fill.
   blocks, lava versus air, heightmap refresh, and fluid postprocessing
   marks. Compare the surface and carved chunks separately, including
   bedrock, lava pockets, and tunnels crossing chunk boundaries.
-  [Material rules](endstone-vanilla/src/worldgen/material.rs) · [Surface system](endstone-vanilla/src/worldgen/surface.rs) · [Carvers](endstone-vanilla/src/worldgen/carver.rs)
+  [Material rules](crates/scaffolding-vanilla/src/worldgen/material.rs) · [Surface system](crates/scaffolding-vanilla/src/worldgen/surface.rs) · [Carvers](crates/scaffolding-vanilla/src/worldgen/carver.rs)
 
 The surface and carvers stages matched vanilla in all 300 Nether chunks of the
 three seeds: 19,660,800 block states and 307,200 heightmap columns for each stage.
@@ -125,8 +125,8 @@ of these chunks.
   piece bounds, transforms, clipping, and region writes from existing
   structures. Check the piece graph and placement before comparing bridge
   supports, chests, blaze spawners, and postprocessing across chunk edges.
-  [Structure starts](endstone-vanilla/src/worldgen/structure/start.rs) · [Jigsaw assembler](endstone-vanilla/src/worldgen/structure/jigsaw.rs) · [Terrain adaptation](endstone-vanilla/src/worldgen/structure/beardifier.rs)
-  · [Fortress pieces](endstone-vanilla/src/worldgen/structure/fortress.rs) · [Nether generator](endstone-vanilla/src/worldgen/nether.rs)
+  [Structure starts](crates/scaffolding-vanilla/src/worldgen/structure/start.rs) · [Jigsaw assembler](crates/scaffolding-vanilla/src/worldgen/structure/jigsaw.rs) · [Terrain adaptation](crates/scaffolding-vanilla/src/worldgen/structure/beardifier.rs)
+  · [Fortress pieces](crates/scaffolding-vanilla/src/worldgen/structure/fortress.rs) · [Nether generator](crates/scaffolding-vanilla/src/worldgen/nether.rs)
 
 The structure tries, starts, and start boxes matched the vanilla structure dump
 in all three seeds (37,249 chunks for each seed): 28,704 tries and 2,919 starts
@@ -172,9 +172,9 @@ chest is in a reference area yet. A unit test checks the boxes of two fortresses
   updates using Nether rules. Compare decorated chunks before and after
   generation postprocessing where needed to distinguish generation
   differences from subsequent vanilla ticks.
-  [Feature pipeline](endstone-vanilla/src/worldgen/feature/mod.rs) · [Postprocessing](endstone-vanilla/src/worldgen/feature/postprocess.rs)
-  · [Nether features](endstone-vanilla/src/worldgen/feature/nether.rs) · [Basalt features](endstone-vanilla/src/worldgen/feature/basalt.rs)
-  · [Huge fungi](endstone-vanilla/src/worldgen/feature/fungus.rs) · [Feature dump](endstone-vanilla/src/worldgen/testdata/FeatureDump.java)
+  [Feature pipeline](crates/scaffolding-vanilla/src/worldgen/feature/mod.rs) · [Postprocessing](crates/scaffolding-vanilla/src/worldgen/feature/postprocess.rs)
+  · [Nether features](crates/scaffolding-vanilla/src/worldgen/feature/nether.rs) · [Basalt features](crates/scaffolding-vanilla/src/worldgen/feature/basalt.rs)
+  · [Huge fungi](crates/scaffolding-vanilla/src/worldgen/feature/fungus.rs) · [Feature dump](crates/scaffolding-vanilla/src/worldgen/testdata/FeatureDump.java)
 
 `features.py` now also writes the Nether placed features and the biome lists
 (`nether.rs`). `check-data` compares the feature lists of the Nether biomes with
@@ -237,13 +237,13 @@ seeds are the same as before the change.
   chunk order, then compare reversed order and worker counts using the
   existing benchmark. Investigate unexplained differences and record
   confirmed differences from later ticks or overlapping decorations.
-  [Generator factory](endstone-vanilla/src/lib.rs) · [World generation example](examples/world_generation.rs)
+  [Generator factory](crates/scaffolding-vanilla/src/lib.rs) · [World generation example](examples/world_generation.rs)
 
 ```sh
-cargo run --release -p endstone-testbeds --bin worldgen_reference -- check-data
-cargo run --release -p endstone-testbeds --bin worldgen_reference -- stages
-cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla --dimension the_nether
-cargo run --release -p endstone-testbeds --bin worldgen_reference -- compare --generator vanilla
+cargo run --release -p scaffolding-testbeds --bin worldgen_reference -- check-data
+cargo run --release -p scaffolding-testbeds --bin worldgen_reference -- stages
+cargo run --release -p scaffolding-testbeds --bin worldgen_reference -- compare --generator vanilla --dimension the_nether
+cargo run --release -p scaffolding-testbeds --bin worldgen_reference -- compare --generator vanilla
 cargo test --workspace
 ```
 
@@ -257,7 +257,7 @@ blocks and block entities, and `/locate` with the loader finds the same
 fortress. Another unit test finds each of the four Nether structures with
 `locate_structure`. The `world_generation` example sends a player to the
 generator's arrival position, the first place to stand near 0, 0 (`11, 81, 0`
-for the seed `Endstone`).
+for the seed `Scaffolding`).
 
 `check-data` and `stages` passed. In the three seeds, the Nether biomes, the
 noise, surface, and carvers stages, the four heightmaps of the finished chunks,
@@ -265,11 +265,11 @@ the structure tries, starts, start boxes, and references, the block entity
 types, loot tables, and spawners matched. Of the different blocks in the
 finished chunks, 99.7%, 97.7%, and 99.6% are explained, as in step 5. The one
 unexplained block in the structure pieces is the red mushroom of step 5 at
-`-294, 53, 261` of the seed `Endstone`. The mobs of the reference server moved
+`-294, 53, 261` of the seed `Scaffolding`. The mobs of the reference server moved
 during the ticks, so the entity positions do not match. The overworld and End
 rows did not change.
 
-`bench --seed Endstone` now measures the Nether after the overworld
+`bench --seed Scaffolding` now measures the Nether after the overworld
 (`--dimension` selects one). The times for one chunk on one thread:
 
 | Dimension | Biomes | Noise | Surface | Carvers | Finished | Finished, 4 workers |

@@ -1,0 +1,11 @@
+[package]
+name = "scaffolding-online"
+description = "Online mode for Scaffolding: Mojang account authentication, with the Mojang skins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+log.workspace = true
+uuid.workspace = true

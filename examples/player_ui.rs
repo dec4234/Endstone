@@ -12,17 +12,17 @@
 //! - `/form` opens a dialog form. The text that you type comes back to the server in a handler.
 //! - `/debugscoreboard` shows the debug sidebar in front of the game sidebar, and hides it again.
 
-use endstone::command::literal;
-use endstone::entity::display::{self, BlockDisplay, ItemDisplay, TextDisplay};
-use endstone::event::{PlayerJoin, PlayerPreJoin, ServerTick};
-use endstone::instance::dimension::DimensionType;
-use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIAMOND_BLOCK, DIRT, GRASS_BLOCK};
-use endstone::ui::{
+use scaffolding::command::literal;
+use scaffolding::entity::display::{self, BlockDisplay, ItemDisplay, TextDisplay};
+use scaffolding::event::{PlayerJoin, PlayerPreJoin, ServerTick};
+use scaffolding::instance::dimension::DimensionType;
+use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
+use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, DIAMOND_BLOCK, DIRT, GRASS_BLOCK};
+use scaffolding::ui::{
 	BossBar, BossBarColor, BossBarId, BossBarStyle, Button, Dialog, DisplaySlot, Input, Objective, Particle, ParticleEffect, Sidebar, SidebarLine, Sound, SoundCategory, TabEntry, Team, Title,
 };
-use endstone::{EntityId, GameContext, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
-use endstone_examples::ExampleTools;
+use scaffolding::{EntityId, GameContext, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use scaffolding_example_tools::ExampleTools;
 
 /// The length of one round, in ticks.
 const ROUND_TICKS: u64 = 200;
@@ -67,7 +67,7 @@ impl Plugin for PlayerUi {
 		ctx.scoreboard.add("rounds", Objective::new("Rounds"));
 		ctx.scoreboard.set_display(DisplaySlot::List, Some("rounds"));
 		ctx.tab_list
-			.add(TabEntry::new("endstone").display(TextComponent::new("Made with Endstone").color(TextColor::Aqua)).order(-1));
+			.add(TabEntry::new("scaffolding").display(TextComponent::new("Made with Scaffolding").color(TextColor::Aqua)).order(-1));
 
 		// A team with a prefix and no friendly fire.
 		ctx.teams.add(
@@ -87,7 +87,7 @@ impl Plugin for PlayerUi {
 			let Some(player) = ctx.players.get_mut(e.player) else { return };
 			let name = player.name.clone();
 			player.set_tab_list(
-				TextComponent::new("Endstone").color(TextColor::Gold).bold(true),
+				TextComponent::new("Scaffolding").color(TextColor::Gold).bold(true),
 				TextComponent::new("Type /form to open a dialog").color(TextColor::Gray),
 			);
 			player
@@ -125,7 +125,7 @@ fn form() -> Dialog {
 			player.play_sound(&Sound::new("minecraft:entity.player.levelup").category(SoundCategory::Player));
 		}
 	});
-	Dialog::notice("Endstone form", submit)
+	Dialog::notice("Scaffolding form", submit)
 		.body("This dialog is a form. The server gets the values when you click Send.")
 		.input(Input::text("name", "Your text").max_length(32).initial_text("Hello"))
 		.input(Input::options("color", "Color", [("red", "Red"), ("green", "Green"), ("blue", "Blue")]))
@@ -191,7 +191,7 @@ fn update(ctx: &mut GameContext, tick: u64) {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-	let config = ServerConfig::load_or_create("endstone.toml")?;
+	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	Server::builder(config).plugin(PlayerUi).plugin(ExampleTools).build().run().await
 }

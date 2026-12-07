@@ -1,0 +1,41 @@
+[package]
+name = "scaffolding-vanilla"
+description = "Optional vanilla parts for Scaffolding: vanilla folder layout, player data and the vanilla dimensions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+sandstone.workspace = true
+log.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+flate2.workspace = true
+tokio.workspace = true
+# For world generation only.
+zip = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+md-5 = { workspace = true, optional = true }
+serde_json = { workspace = true, features = ["float_roundtrip"], optional = true }
+
+[features]
+default = ["world-generation", "mobs", "blocks", "pvp"]
+# The vanilla terrain, biomes, features and structures (`worldgen`), and `/locate`. Without it,
+# the vanilla dimensions are flat, and the build script does not get the structure templates.
+world-generation = ["blocks", "dep:zip", "dep:sha2", "dep:md-5", "dep:serde_json"]
+# `MobsPlugin`: the vanilla mobs, their AI and spawning, and lightning (`mobs`, `lightning`).
+mobs = ["pvp"]
+# `BlocksPlugin`: the vanilla placement rules of blocks (`blocks`). Fences and walls connect,
+# doors have two halves and open, and torches hang on walls.
+blocks = []
+# `PvpPlugin`: vanilla combat, armor, projectiles and combat tags (`pvp`). Without it, `/tp`
+# does not check combat tags.
+pvp = []
+
+[build-dependencies]
+zip.workspace = true
+sha1.workspace = true
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }

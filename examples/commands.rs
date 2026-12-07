@@ -6,13 +6,13 @@
 //! - `/whisper <player> <message>`: send a private message to an online player.
 //! - Click the command names in the welcome message to put them in the chat input.
 
-use endstone::command::{ArgumentType, CommandResult, argument, literal};
-use endstone::event::{PlayerJoin, PlayerPreJoin};
-use endstone::instance::dimension::DimensionType;
-use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
-use endstone::{ClickEvent, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
-use endstone_examples::ExampleTools;
+use scaffolding::command::{ArgumentType, CommandResult, argument, literal};
+use scaffolding::event::{PlayerJoin, PlayerPreJoin};
+use scaffolding::instance::dimension::DimensionType;
+use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
+use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
+use scaffolding::{ClickEvent, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
+use scaffolding_example_tools::ExampleTools;
 
 /// The colors that `/color` accepts. The server sends them to the client as suggestions.
 const COLORS: [(&str, TextColor); 4] = [("red", TextColor::Red), ("green", TextColor::Green), ("blue", TextColor::Blue), ("gold", TextColor::Gold)];
@@ -92,7 +92,7 @@ impl Plugin for Commands {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-	let config = ServerConfig::load_or_create("endstone.toml")?;
+	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	Server::builder(config).plugin(Commands).plugin(ExampleTools).build().run().await
 }

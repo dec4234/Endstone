@@ -6,17 +6,17 @@
 //! - Fly beyond spawn and use `/chunks` to inspect streaming. With two clients, check that
 //!   edits appear for both players and that cancelled edits leave no ghost blocks.
 
-use endstone::command::{CommandResult, literal};
-use endstone::event::{BlockBreak, BlockPlace, PlayerPreJoin};
-use endstone::instance::block::{BlockPos, with_property};
-use endstone::instance::dimension::DimensionType;
-use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::instance::placement::{BlockPlacementRule, PlacementState};
-use endstone::player::gamemode::GameMode;
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, STONE};
-use endstone::sandstone::protocol::packets::packet_parts::block::BlockFace;
-use endstone::{Cancellable, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
-use endstone_examples::ExampleTools;
+use scaffolding::command::{CommandResult, literal};
+use scaffolding::event::{BlockBreak, BlockPlace, PlayerPreJoin};
+use scaffolding::instance::block::{BlockPos, with_property};
+use scaffolding::instance::dimension::DimensionType;
+use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
+use scaffolding::instance::placement::{BlockPlacementRule, PlacementState};
+use scaffolding::player::gamemode::GameMode;
+use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, STONE};
+use scaffolding::sandstone::protocol::packets::packet_parts::block::BlockFace;
+use scaffolding::{Cancellable, GameContext, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
+use scaffolding_example_tools::ExampleTools;
 
 /// The half size of the protected square around 0, 0.
 const SIZE: i32 = 8;
@@ -106,7 +106,7 @@ impl Plugin for Blocks {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-	let config = ServerConfig::load_or_create("endstone.toml")?;
+	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	Server::builder(config).plugin(Blocks).plugin(ExampleTools).build().run().await
 }

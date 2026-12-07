@@ -8,13 +8,13 @@
 //! - `/join end`: an instance with the end dimension type (other sky and light).
 //! - `/where`: show the current instance, its player count, and how many times you used `/join`.
 
-use endstone::command::{ArgumentType, CommandResult, argument, literal};
-use endstone::event::{PlayerJoin, PlayerPreJoin};
-use endstone::instance::dimension::{DimensionKey, DimensionType};
-use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, END_STONE, GRASS_BLOCK, STONE};
-use endstone::{GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
-use endstone_examples::ExampleTools;
+use scaffolding::command::{ArgumentType, CommandResult, argument, literal};
+use scaffolding::event::{PlayerJoin, PlayerPreJoin};
+use scaffolding::instance::dimension::{DimensionKey, DimensionType};
+use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
+use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, END_STONE, GRASS_BLOCK, STONE};
+use scaffolding::{GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
+use scaffolding_example_tools::ExampleTools;
 
 /// Shared plugin data. Listeners and commands are closures that cannot borrow the plugin, so keep
 /// shared data in `ctx.resources`.
@@ -87,7 +87,7 @@ impl Plugin for Instances {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-	let config = ServerConfig::load_or_create("endstone.toml")?;
+	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	Server::builder(config).plugin(Instances).plugin(ExampleTools).build().run().await
 }

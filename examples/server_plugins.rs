@@ -1,8 +1,8 @@
-//! The plugin crates: operator commands (`endstone-admin`), online mode (`endstone-online`) and
-//! skins (`endstone-skins`), with an NPC that has a skin.
+//! The plugin crates: operator commands (`scaffolding-admin`), online mode (`scaffolding-online`) and
+//! skins (`scaffolding-skins`), with an NPC that has a skin.
 //!
-//! Run: `cargo run --example server_plugins` (offline mode) or
-//! `cargo run --example server_plugins -- --online` (online mode: only real Minecraft accounts
+//! Run: `cargo run --features full --example server_plugins` (offline mode) or
+//! `cargo run --features full --example server_plugins -- --online` (online mode: only real Minecraft accounts
 //! can join). Put your name in `ops.json` with `/op <name>` from the console. Then in the game:
 //! - `/gamemode creative`, `/tp ~ ~10 ~`, `/say hello`, `/broadcast Restart in 5 minutes`.
 //! - `/ban <player> [reason]`, `/tempban <player> 1h`, `/pardon <player>`, `/banlist`.
@@ -12,15 +12,15 @@
 //!
 //! In offline mode, each player gets the Mojang skin of the account with the same name.
 
-use endstone::event::PlayerPreJoin;
-use endstone::instance::dimension::DimensionType;
-use endstone::instance::generator::{FlatGenerator, FlatLayer};
-use endstone::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
-use endstone::{Entity, EntityBehavior, EntityId, EntityProfile, EntityType, GameContext, Hand, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
-use endstone_admin::AdminPlugin;
-use endstone_examples::ExampleTools;
-use endstone_online::OnlineModePlugin;
-use endstone_skins::SkinsPlugin;
+use scaffolding::admin::AdminPlugin;
+use scaffolding::event::PlayerPreJoin;
+use scaffolding::instance::dimension::DimensionType;
+use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
+use scaffolding::online::OnlineModePlugin;
+use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
+use scaffolding::skins::SkinsPlugin;
+use scaffolding::{Entity, EntityBehavior, EntityId, EntityProfile, EntityType, GameContext, Hand, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
+use scaffolding_example_tools::ExampleTools;
 
 /// The NPC: a right-click gives it the skin of the account of the player.
 struct Guide;
@@ -28,7 +28,7 @@ struct Guide;
 impl EntityBehavior for Guide {
 	fn interact(&mut self, ctx: &mut GameContext, entity: EntityId, player: PlayerId, _hand: Hand) {
 		let Some(name) = ctx.players.get(player).map(|p| p.name.clone()) else { return };
-		endstone_skins::set_skin_from_account(ctx, entity, name.clone(), move |ctx, result| {
+		scaffolding::skins::set_skin_from_account(ctx, entity, name.clone(), move |ctx, result| {
 			let Some(p) = ctx.players.get(player) else { return };
 			match result {
 				Ok(_) => p.send_message(TextComponent::new(format!("The guide now looks like {name}")).color(TextColor::Green)),
@@ -59,7 +59,7 @@ impl Plugin for World {
 			.with_behavior(Guide);
 		let guide = ctx.spawn_entity(world, guide).expect("the instance exists");
 		// Get a skin from Mojang. The NPC has the default skin until it arrives.
-		endstone_skins::set_skin_from_account(ctx, guide, "Notch", |_, result| {
+		scaffolding::skins::set_skin_from_account(ctx, guide, "Notch", |_, result| {
 			if let Err(e) = result {
 				log::warn!("The guide has no skin: {e}");
 			}
@@ -69,7 +69,7 @@ impl Plugin for World {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-	let config = ServerConfig::load_or_create("endstone.toml")?;
+	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	let online = std::env::args().any(|a| a == "--online");
 

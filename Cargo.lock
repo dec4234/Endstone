@@ -468,116 +468,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
-name = "endstone"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "flate2",
- "hmac",
- "log",
- "sandstone",
- "serde",
- "serde_json",
- "sha2",
- "slotmap",
- "sysinfo",
- "tokio",
- "toml",
- "uuid",
-]
-
-[[package]]
-name = "endstone-admin"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "endstone",
- "endstone-vanilla",
- "log",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "endstone-examples"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "endstone",
- "endstone-admin",
- "endstone-online",
- "endstone-skins",
- "endstone-vanilla",
- "log",
- "simple_logger",
- "tokio",
-]
-
-[[package]]
-name = "endstone-online"
-version = "0.1.0"
-dependencies = [
- "endstone",
- "log",
- "uuid",
-]
-
-[[package]]
-name = "endstone-skins"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "endstone",
- "log",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "endstone-testbeds"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "endstone",
- "endstone-examples",
- "endstone-skins",
- "endstone-vanilla",
- "flate2",
- "log",
- "sandstone",
- "sha1",
- "simple_logger",
- "sysinfo",
- "tokio",
- "uuid",
- "zip",
-]
-
-[[package]]
-name = "endstone-vanilla"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "endstone",
- "flate2",
- "log",
- "md-5",
- "sandstone",
- "serde_json",
- "sha1",
- "sha2",
- "tokio",
- "uuid",
- "zip",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1874,6 +1764,135 @@ dependencies = [
  "thiserror",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "scaffolding"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "scaffolding-admin",
+ "scaffolding-core",
+ "scaffolding-debug",
+ "scaffolding-example-tools",
+ "scaffolding-online",
+ "scaffolding-skins",
+ "scaffolding-vanilla",
+ "simple_logger",
+ "tokio",
+]
+
+[[package]]
+name = "scaffolding-admin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "log",
+ "scaffolding-core",
+ "scaffolding-vanilla",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "scaffolding-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "hmac",
+ "log",
+ "sandstone",
+ "serde",
+ "serde_json",
+ "sha2",
+ "slotmap",
+ "sysinfo",
+ "tokio",
+ "toml",
+ "uuid",
+]
+
+[[package]]
+name = "scaffolding-debug"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "log",
+ "scaffolding-core",
+ "sysinfo",
+ "tokio",
+]
+
+[[package]]
+name = "scaffolding-example-tools"
+version = "0.1.0"
+dependencies = [
+ "scaffolding-admin",
+ "scaffolding-core",
+ "scaffolding-debug",
+]
+
+[[package]]
+name = "scaffolding-online"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "scaffolding-core",
+ "uuid",
+]
+
+[[package]]
+name = "scaffolding-skins"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "log",
+ "scaffolding-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "scaffolding-testbeds"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "log",
+ "sandstone",
+ "scaffolding",
+ "scaffolding-example-tools",
+ "sha1",
+ "simple_logger",
+ "sysinfo",
+ "tokio",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "scaffolding-vanilla"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "log",
+ "md-5",
+ "sandstone",
+ "scaffolding-core",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tokio",
+ "uuid",
+ "zip",
 ]
 
 [[package]]
