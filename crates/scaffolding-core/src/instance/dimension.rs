@@ -119,6 +119,22 @@ impl DimensionType {
 			.and_then(|(_, entries)| entries.iter().position(|e| *e == self.name))
 			.unwrap_or(0) as i32
 	}
+
+	/// The index of the clock of this type in the vanilla `minecraft:world_clock` registry, or
+	/// `None` for a type with no clock (the nether has a fixed time). The end has its own clock,
+	/// and the other types use the overworld clock.
+	pub fn clock_id(&self) -> Option<i32> {
+		let clock = match self.name {
+			DimensionKey::THE_NETHER => return None,
+			DimensionKey::THE_END => DimensionKey::THE_END,
+			_ => DimensionKey::OVERWORLD,
+		};
+		SYNCED_REGISTRIES
+			.iter()
+			.find(|(registry, _)| *registry == "minecraft:world_clock")
+			.and_then(|(_, entries)| entries.iter().position(|e| *e == clock))
+			.and_then(|i| i32::try_from(i).ok())
+	}
 }
 
 #[cfg(test)]
@@ -139,6 +155,13 @@ mod tests {
 		assert_eq!(DimensionType::OVERWORLD.registry_id(), 0);
 		assert_eq!(DimensionType::THE_END.registry_id(), 2);
 		assert_eq!(DimensionType::THE_NETHER.registry_id(), 3);
+	}
+
+	#[test]
+	fn vanilla_clock_ids() {
+		assert_eq!(DimensionType::OVERWORLD.clock_id(), Some(0));
+		assert_eq!(DimensionType::THE_END.clock_id(), Some(1));
+		assert_eq!(DimensionType::THE_NETHER.clock_id(), None);
 	}
 
 	#[test]

@@ -9,6 +9,7 @@
 //! | `/clear [<targets>] [<item>] [<maxCount>]` | 2 | Remove items. |
 //! | `/locate` | 2 | Find a structure or a biome (the `world-generation` feature). |
 //! | `/say <message>` | 2 | Send `[name] message` to all players. |
+//! | `/time set\|add\|query` | 2 | Set, add to or show the clock of the sky (see `time`). |
 //! | `/ban <targets> [<reason>]` | 3 | Ban players (also a player who is not online, by name). |
 //! | `/ban-ip <target> [<reason>]` | 3 | Ban an address, or the address of an online player. |
 //! | `/pardon <targets>`, `/pardon-ip <target>` | 3 | Remove a ban. |
@@ -35,6 +36,7 @@ mod moderation;
 mod say;
 mod target;
 mod teleport;
+pub mod time;
 
 pub use clear::clear_items;
 pub use gamemode::game_mode_command;
@@ -55,13 +57,15 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// Register the commands that need no lists: `/tp`, `/teleport`, `/gamemode`, `/give`, `/clear`,
-/// `/say` and `/locate`, with permission level 2. `/locate` needs the `world-generation` feature.
+/// `/say`, `/time` and `/locate`, with permission level 2. `/locate` needs the
+/// `world-generation` feature.
 pub fn register(commands: &mut Commands) {
 	teleport::register(commands);
 	gamemode::register(commands);
 	give::register(commands);
 	clear::register(commands);
 	say::register(commands);
+	time::register(commands);
 	#[cfg(feature = "world-generation")]
 	commands.register(locate_command().permission(2));
 }

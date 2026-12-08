@@ -26,6 +26,7 @@ use scaffolding::vanilla::{BlocksPlugin, LevelPlugin, MapsPlugin, VanillaCommand
 use scaffolding::{CommandContext, GameContext, Plugin, Server, ServerConfig, TextComponent};
 use scaffolding_example_tools::ExampleTools;
 use std::path::Path;
+use scaffolding_daylight::DaylightCyclePlugin;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -48,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(PictureMaps::default())
 		.plugin(LoggingPlugin)
 		.plugin(ExampleTools::new().operator_by_default())
+		.plugin(DaylightCyclePlugin::new())
 		.build()
 		.run()
 		.await

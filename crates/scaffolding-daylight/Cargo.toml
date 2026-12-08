@@ -1,0 +1,13 @@
+[package]
+name = "scaffolding-daylight"
+description = "A daylight cycle for Scaffolding, with a day length and a night length that you can set"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

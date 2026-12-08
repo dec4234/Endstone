@@ -178,7 +178,7 @@ impl Plugin for MobsTestbed {
 		}));
 		for (name, darkness) in [("night", 11u8), ("day", 0)] {
 			ctx.commands.register(literal(name).executes(move |ctx, cmd| {
-				MobRules::get_mut(ctx).ok_or("No MobsPlugin")?.sky_darkness = darkness;
+				MobRules::get_mut(ctx).ok_or("No MobsPlugin")?.sky_darkness = Some(darkness);
 				tell(ctx, cmd, format!("Sky darkness {darkness}."))
 			}));
 		}

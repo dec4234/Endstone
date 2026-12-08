@@ -203,6 +203,15 @@ fn undead_mobs_burn_in_the_sun_only_in_the_day() {
 	let zombie = w.spawn(MobKind::Zombie, 10.5, 10.5);
 	w.ticks(200);
 	assert!(!burning(&w, zombie), "no burn at night");
+
+	// With no fixed value, the time of the instance decides.
+	let mut w = World::with(MobsPlugin::new().natural_spawning(false));
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Creative);
+	w.ctx.instances.get_mut(w.instance).unwrap().time_mut().set_time_of_day(scaffolding_core::instance::time::MIDNIGHT);
+	assert_eq!(sky_darkness(&w.ctx, w.instance), 11);
+	let zombie = w.spawn(MobKind::Zombie, 10.5, 10.5);
+	w.ticks(200);
+	assert!(!burning(&w, zombie), "no burn at the midnight of the instance");
 }
 
 #[test]

@@ -1809,6 +1809,7 @@ dependencies = [
  "scaffolding",
  "scaffolding-admin",
  "scaffolding-core",
+ "scaffolding-daylight",
  "scaffolding-debug",
  "scaffolding-example-tools",
  "scaffolding-online",
@@ -1847,6 +1848,15 @@ dependencies = [
  "tokio",
  "toml",
  "uuid",
+]
+
+[[package]]
+name = "scaffolding-daylight"
+version = "0.1.0"
+dependencies = [
+ "scaffolding-core",
+ "serde",
+ "toml",
 ]
 
 [[package]]

@@ -34,7 +34,7 @@ use crate::game::GameContext;
 use crate::item::ItemPredicate;
 use crate::player::{PlayerId, Vec3};
 use crate::text::{TextColor, TextComponent};
-use argument::{ItemArgument, PlayerArgument, PositionArgument, ResourceOrTagArgument};
+use argument::{ItemArgument, PlayerArgument, PositionArgument, ResourceOrTagArgument, TimeArgument};
 use log::info;
 use sandstone::game::command::{CommandGraph, CommandSource, EnumArgument, NodeId, Suggestion, ask_server};
 use sandstone::protocol::packets::{CommandsGraphPacket, Packet, SystemChatMessagePacket};
@@ -482,6 +482,15 @@ impl Commands {
 					id
 				}
 				ArgumentType::Enum(values) => g.add_typed_argument(parent, name, EnumArgument::new(values)),
+				ArgumentType::Time {
+					min,
+				} => g.add_typed_argument(
+					parent,
+					name,
+					TimeArgument {
+						min,
+					},
+				),
 				// Sandstone reads the other types with the Brigadier rules of the parser.
 				other => g.add_argument(parent, name, other.parser()),
 			},

@@ -12,11 +12,15 @@ use crate::player::gamemode::GameMode;
 use crate::text::TextComponent;
 use sandstone::protocol::packets::packet_parts::AttributeProperty;
 use sandstone::protocol::packets::packet_parts::GameEventType;
+use sandstone::protocol::packets::packet_parts::WorldClock;
 use sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
-use sandstone::protocol::packets::{DamageEventPacket, EntityEventPacket, GameEventPacket, HurtAnimationPacket, Packet, UpdateAttributesPacket};
+use sandstone::protocol::packets::{DamageEventPacket, EntityEventPacket, GameEventPacket, HurtAnimationPacket, Packet, UpdateAttributesPacket, UpdateTimePacket};
 use sandstone::protocol::serialization::serializer_types::{PrefixedArray, PrefixedOptional};
 use sandstone::protocol_types::datatypes::game_types::SourcePosition;
-use sandstone::protocol_types::datatypes::var_types::VarInt;
+use sandstone::protocol_types::datatypes::var_types::{VarInt, VarLong};
+
+/// The ticks between two time updates to all players (vanilla: 20).
+const TIME_SYNC_INTERVAL: u64 = 20;
 
 /// The protocol ID of the `minecraft:max_health` attribute (the built-in `minecraft:attribute`
 /// registry of 26.3).
@@ -384,6 +388,37 @@ impl GameContext {
 				send(GameEventType::ThunderLevelChange, thunder);
 				p.client_weather.2 = thunder;
 			}
+		}
+	}
+
+	/// Move the clock of each instance one tick, and send the time to each player whose client
+	/// has an old time (after a join, a transfer, or a change by a plugin). Like vanilla, the time
+	/// also goes again to all players every `TIME_SYNC_INTERVAL` ticks, so that the clients do
+	/// not drift. A dimension with no clock (the nether) gets only the world age.
+	pub(crate) fn sync_time(&mut self) {
+		for (_, instance) in self.instances.iter_mut() {
+			instance.time_mut().tick();
+		}
+		let periodic = self.tick.is_multiple_of(TIME_SYNC_INTERVAL);
+		for (_, p) in self.players.iter_mut() {
+			let Some(instance) = self.instances.get(p.instance) else { continue };
+			let time = instance.time();
+			if !periodic && p.client_time == Some(time.revision()) {
+				continue;
+			}
+			p.client_time = Some(time.revision());
+			let clocks = instance
+				.dimension_type
+				.clock_id()
+				.map(|id| WorldClock {
+					clock_id: VarInt(id),
+					time: VarLong(time.time()),
+					fractional_time: time.fraction(),
+					rate: time.rate(),
+				})
+				.into_iter()
+				.collect();
+			p.connection.send(Packet::UpdateTime(UpdateTimePacket::new(time.age(), PrefixedArray::new(clocks))));
 		}
 	}
 

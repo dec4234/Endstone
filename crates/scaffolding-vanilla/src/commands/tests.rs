@@ -296,3 +296,33 @@ fn teleport_uses_java_coordinate_target_and_facing_forms() {
 	testing::tick(&mut ctx);
 	assert_eq!(ctx.players.get(alex).unwrap().position, Vec3::new(0.5, 80.0, 1.5));
 }
+
+#[test]
+fn time_set_add_and_query() {
+	let (mut ctx, players) = setup(&["Alex"]);
+	let instance = ctx.players.get(players[0].0).unwrap().instance();
+	let time = |ctx: &GameContext| ctx.instances.get(instance).unwrap().time().time();
+
+	assert_eq!(ctx.execute_remote_command("time set night"), ["Set the time to 13000"]);
+	assert_eq!(time(&ctx), 13000);
+	assert_eq!(ctx.execute_remote_command("time set 1d"), ["Set the time to 24000"]);
+	assert_eq!(ctx.execute_remote_command("time query day"), ["The time is 1"]);
+	assert_eq!(ctx.execute_remote_command("time add 0.5s"), ["Set the time to 10"]);
+	assert_eq!(time(&ctx), 24010);
+	assert_eq!(ctx.execute_remote_command("time query daytime"), ["The time is 10"]);
+	assert_eq!(ctx.execute_remote_command("time set 6000t"), ["Set the time to 6000"]);
+	assert_eq!(ctx.execute_remote_command("time query gametime"), ["The time is 0"]);
+
+	assert_eq!(ctx.execute_remote_command("time set 5x")[0], "Invalid unit");
+	assert!(ctx.execute_remote_command("time set -1")[0].contains("must not be less than 0"));
+	assert_eq!(time(&ctx), 6000);
+}
+
+#[test]
+fn time_needs_level_2() {
+	let (mut ctx, players) = setup(&["Alex"]);
+	let alex = players[0].0;
+	ctx.execute_command(CommandSender::Player(alex), "time set night");
+	let instance = ctx.players.get(alex).unwrap().instance();
+	assert_eq!(ctx.instances.get(instance).unwrap().time().time_of_day(), scaffolding_core::instance::time::NOON);
+}

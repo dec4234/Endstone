@@ -29,9 +29,10 @@
 //! its head. A mob that a player killed (or hit in the last 100 ticks) drops experience orbs
 //! (`experience::mob_experience`).
 //!
-//! There is no day and night cycle in the core. `MobRules::sky_darkness` is the vanilla "sky
-//! darken" value (0 at noon, 11 at midnight): the spawn light, the burn in the sun and the spider
-//! rules use it.
+//! The spawn light, the burn in the sun and the spider rules use the vanilla "sky darken" value
+//! (0 at noon, 11 at midnight) of the instance: `Instance::sky_darken`, from the instance time and
+//! the weather. The core clock does not move: use `scaffolding-daylight` (or `/time`) to change
+//! it. `MobRules::sky_darkness` replaces the value of all instances with a fixed value.
 
 pub mod goals;
 pub mod spawning;
@@ -290,8 +291,10 @@ pub struct MobRules {
 	/// The vanilla game rule `mob_griefing`: creepers break blocks, sheep eat grass. The default
 	/// is true.
 	pub mob_griefing: bool,
-	/// The vanilla sky darken value (0 at noon to 11 at midnight). The default is 0.
-	pub sky_darkness: u8,
+	/// A fixed vanilla sky darken value (0 at noon to 11 at midnight) for all instances. `None`
+	/// uses the time and the weather of each instance (`Instance::sky_darken`). The default is
+	/// `None`.
+	pub sky_darkness: Option<u8>,
 	/// Drop items on death (the vanilla loot). The default is true.
 	pub drops: bool,
 	/// Natural spawning (the vanilla game rule `spawn_mobs`). The default is true.
@@ -305,7 +308,7 @@ impl Default for MobRules {
 	fn default() -> Self {
 		Self {
 			mob_griefing: true,
-			sky_darkness: 0,
+			sky_darkness: None,
 			drops: true,
 			natural_spawning: true,
 			monster_cap: 70,
@@ -323,10 +326,29 @@ impl MobRules {
 		ctx.resources.get_mut::<MobRules>()
 	}
 
-	/// True in the day (a sky darken value less than 4), when undead mobs burn.
-	pub fn is_day(&self) -> bool {
-		self.sky_darkness < 4
+	/// The sky darken value of an instance: the fixed `sky_darkness`, or the value from the time
+	/// and the weather of the instance. 0 for an instance that does not exist.
+	pub fn sky_darkness_in(&self, ctx: &GameContext, instance: InstanceId) -> u8 {
+		match self.sky_darkness {
+			Some(darkness) => darkness,
+			None => ctx.instances.get(instance).map_or(0, |i| i.sky_darken()),
+		}
 	}
+
+	/// True in the day of an instance (a sky darken value less than 4), when undead mobs burn.
+	pub fn is_day_in(&self, ctx: &GameContext, instance: InstanceId) -> bool {
+		self.sky_darkness_in(ctx, instance) < 4
+	}
+}
+
+/// The sky darken value of an instance for the mob rules (see `MobRules::sky_darkness_in`).
+pub fn sky_darkness(ctx: &GameContext, instance: InstanceId) -> u8 {
+	MobRules::get(ctx).sky_darkness_in(ctx, instance)
+}
+
+/// True in the day of an instance for the mob rules (see `MobRules::is_day_in`).
+pub fn is_day(ctx: &GameContext, instance: InstanceId) -> bool {
+	sky_darkness(ctx, instance) < 4
 }
 
 /// The difficulty of `SurvivalPlugin`, or normal.
@@ -340,7 +362,7 @@ pub fn light_level(ctx: &GameContext, instance: InstanceId, pos: BlockPos) -> Op
 	let world = ctx.instances.get(instance)?;
 	let sky = world.sky_light(pos)?;
 	let block = world.block_light(pos)?;
-	Some(sky.saturating_sub(MobRules::get(ctx).sky_darkness).max(block))
+	Some(sky.saturating_sub(sky_darkness(ctx, instance)).max(block))
 }
 
 /// The vanilla brightness from a light level (for a dimension with no ambient light).
@@ -800,9 +822,10 @@ impl MobsPlugin {
 		self
 	}
 
-	/// The vanilla sky darken value (0 at noon, 11 at midnight).
+	/// A fixed vanilla sky darken value (0 at noon, 11 at midnight) for all instances, in place of
+	/// the value from the time of each instance.
 	pub fn sky_darkness(mut self, darkness: u8) -> Self {
-		self.rules.sky_darkness = darkness.min(15);
+		self.rules.sky_darkness = Some(darkness.min(15));
 		self
 	}
 

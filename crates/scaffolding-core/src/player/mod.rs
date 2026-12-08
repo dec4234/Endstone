@@ -131,6 +131,9 @@ pub struct Player {
 	/// The weather that the client has: raining, the rain level and the thunder level. Login and
 	/// Respawn make a new level with no rain. The sync pass sends the weather of the instance.
 	pub(crate) client_weather: (bool, f32, f32),
+	/// The time revision of the instance (`WorldTime::revision`) that the client has. `None`
+	/// after Login and Respawn. The sync pass sends the time when it is different.
+	pub(crate) client_time: Option<u64>,
 	/// The place of the last death. See `last_death_location`.
 	pub(crate) last_death: Option<DeathLocation>,
 	/// The last accepted movements, oldest first. See `movement_samples`.
@@ -220,6 +223,7 @@ impl Player {
 			permission_level: spawn.permission_level.min(4),
 			client_immediate_respawn: false,
 			client_weather: (false, 0.0, 0.0),
+			client_time: None,
 			last_death: spawn.last_death.clone(),
 			movement_samples: VecDeque::with_capacity(MOVEMENT_SAMPLES),
 			moved_by_server: true,

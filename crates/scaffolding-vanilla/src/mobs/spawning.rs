@@ -11,8 +11,8 @@
 //! 3. A position is good when it is at least 24 and at most 128 blocks from the nearest player,
 //!    the block below has a full top, the feet and head blocks have no collision and no liquid,
 //!    the biome has the mob (`spawn_entries`), and the light is right: for monsters, no block
-//!    light, a sky light test, and a light level (with `MobRules::sky_darkness`) of at most a
-//!    random 0 to 7; for creatures, a grass block below and a raw light of more than 8.
+//!    light, a sky light test, and a light level (with the sky darken value of the instance, see
+//!    `MobRules::sky_darkness_in`) of at most a random 0 to 7; for creatures, a grass block below and a raw light of more than 8.
 //!
 //! Monsters that are not persistent despawn: at once more than 128 blocks from all players, and
 //! with a chance of 1 in 800 in each tick more than 32 blocks away. In peaceful difficulty all
@@ -320,7 +320,7 @@ pub fn can_spawn_at(ctx: &mut GameContext, instance: InstanceId, pos: BlockPos, 
 			if sky as u32 > random(ctx).below(32) || block > 0 {
 				return false;
 			}
-			let level = sky.saturating_sub(rules.sky_darkness).max(block);
+			let level = sky.saturating_sub(rules.sky_darkness_in(ctx, instance)).max(block);
 			level as u32 <= random(ctx).below(8)
 		}
 		MobCategory::Creature => block_name(floor) == Some("minecraft:grass_block") && sky.max(block) > 8,

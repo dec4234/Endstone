@@ -18,7 +18,7 @@
 //! | `WhenDark` | (inner) | Runs a goal only in the dark (the spider targets). |
 //! | `FleeSun` | move | A mob burning from sunlight walks to shade, even during combat. |
 
-use super::{AGGRESSIVE, BREED_COOLDOWN, CREEPER_FUSE, MobKind, MobRules, MobState, brightness, create_baby, difficulty, index, light_level, mob_state};
+use super::{AGGRESSIVE, BREED_COOLDOWN, CREEPER_FUSE, MobKind, MobRules, MobState, brightness, create_baby, difficulty, index, is_day, light_level, mob_state};
 use crate::survival::Difficulty;
 use crate::survival::environment::{env_state, is_water, set_fire_ticks};
 use scaffolding_core::entity::EquipmentSlot;
@@ -164,7 +164,7 @@ impl Goal for MobTick {
 			);
 		}
 		if kind.burns_in_sun() {
-			let keep_cover = MobRules::get(ai.ctx).is_day() && !has_headgear(ai) && under_cover(ai);
+			let keep_cover = is_day(ai.ctx, ai.instance()) && !has_headgear(ai) && under_cover(ai);
 			ai.mob.navigator.set_shade_eye_height(ai.ctx, keep_cover.then(|| eye_height(kind.entity_type())));
 			tick_sun(ai);
 		}
@@ -226,7 +226,7 @@ fn tick_sun(ai: &mut Ai) {
 	{
 		state.sun_fire = false;
 	}
-	if !MobRules::get(ai.ctx).is_day() {
+	if !is_day(ai.ctx, ai.instance()) {
 		return;
 	}
 	let b = mob_brightness(ai);
@@ -991,7 +991,7 @@ impl FleeSun {
 	fn should_flee(ai: &Ai) -> bool {
 		mob_state(ai.ctx, ai.entity).is_some_and(|s| s.sun_fire)
 			&& env_state(ai.ctx, ai.entity).fire_ticks > 0
-			&& MobRules::get(ai.ctx).is_day()
+			&& is_day(ai.ctx, ai.instance())
 			&& !has_headgear(ai)
 			&& sees_sky(ai, block_pos(ai.eye_position()))
 	}

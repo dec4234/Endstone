@@ -58,9 +58,20 @@ pub enum ArgumentType {
 	/// An item ID, or `*` for all items (`minecraft:item_predicate`). The value is an
 	/// `ItemPredicate`. Tags (`#...`) and components are not supported yet.
 	ItemPredicate,
+	/// A duration in ticks (`minecraft:time`): a number with an optional unit, `d` (days, 24000
+	/// ticks), `s` (seconds, 20 ticks) or `t` (ticks, the default), for example `1d`, `0.5s` or
+	/// `100`. The value is an `Integer` of at least `min` ticks.
+	Time { min: i32 },
 }
 
 impl ArgumentType {
+	/// A `Time` argument of at least 0 ticks.
+	pub fn time() -> Self {
+		Self::Time {
+			min: 0,
+		}
+	}
+
 	pub fn integer() -> Self {
 		Self::Integer {
 			min: None,
@@ -120,6 +131,9 @@ impl ArgumentType {
 			ArgumentType::Position | ArgumentType::Coordinates => Parser::MinecraftVec3,
 			ArgumentType::Item => Parser::MinecraftItemStack,
 			ArgumentType::ItemPredicate => Parser::MinecraftItemPredicate,
+			ArgumentType::Time {
+				min,
+			} => Parser::MinecraftTime(*min),
 		}
 	}
 }
@@ -291,5 +305,51 @@ impl sc::ArgumentType<SourceType> for ItemArgument {
 			}
 		};
 		Ok((end, sc::ArgumentValue::Custom(CustomValue::new(value))))
+	}
+}
+
+/// `ArgumentType::Time`: a number and an optional unit (`d`, `s` or `t`), read as vanilla
+/// `TimeArgument` does. The value is an `ArgumentValue::Integer` of ticks.
+pub(crate) struct TimeArgument {
+	pub min: i32,
+}
+
+impl sc::ArgumentType<SourceType> for TimeArgument {
+	fn parser(&self) -> Parser {
+		Parser::MinecraftTime(self.min)
+	}
+
+	fn read(&self, _source: &Source, rest: &str) -> Result<(usize, sc::ArgumentValue), ArgumentError> {
+		let number_end = rest.find(|c: char| !matches!(c, '0'..='9' | '.' | '-')).unwrap_or(rest.len());
+		let number = &rest[..number_end];
+		if number.is_empty() {
+			return Err(ArgumentError::translatable("parsing.float.expected", vec![], "Expected float"));
+		}
+		let value: f32 = number
+			.parse()
+			.map_err(|_| ArgumentError::translatable("parsing.float.invalid", vec![number.to_string()], format!("Invalid float '{number}'")))?;
+		let unit_end = rest[number_end..]
+			.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+')))
+			.map_or(rest.len(), |i| number_end + i);
+		let multiplier = match &rest[number_end..unit_end] {
+			"" | "t" => 1.0,
+			"s" => 20.0,
+			"d" => 24000.0,
+			_ => return Err(ArgumentError::translatable("argument.time.invalid_unit", vec![], "Invalid unit")),
+		};
+		let ticks = (value * multiplier).round();
+		if !ticks.is_finite() || ticks > i32::MAX as f32 {
+			return Err(ArgumentError::translatable("argument.time.invalid_unit", vec![], "Invalid unit"));
+		}
+		let ticks = ticks as i32;
+		if ticks < self.min {
+			let min = self.min;
+			return Err(ArgumentError::translatable(
+				"argument.time.tick_count_too_low",
+				vec![min.to_string(), ticks.to_string()],
+				format!("The tick count must not be less than {min}, found {ticks}"),
+			));
+		}
+		Ok((unit_end, sc::ArgumentValue::Integer(ticks)))
 	}
 }

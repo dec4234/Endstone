@@ -20,6 +20,7 @@ pub mod placement;
 pub mod schematic;
 pub(crate) mod stream;
 pub mod template;
+pub mod time;
 pub mod view;
 pub mod weather;
 
@@ -149,6 +150,8 @@ pub struct Instance {
 	pub merge_items: bool,
 	/// The rain and the thunder. See `weather`.
 	weather: weather::Weather,
+	/// The world age and the clock of the sky. See `time`.
+	time: time::WorldTime,
 	generator: Arc<dyn ChunkGenerator>,
 	loader: Option<Arc<dyn ChunkLoader>>,
 	/// The map that this instance was made from. Its chunks come after the loader and before the
@@ -206,6 +209,7 @@ impl Instance {
 			item_lifetime: crate::entity::ItemLifetime::VANILLA,
 			merge_items: true,
 			weather: weather::Weather::default(),
+			time: time::WorldTime::default(),
 			generator: Arc::new(generator),
 			loader: None,
 			template: None,
@@ -278,6 +282,28 @@ impl Instance {
 	/// Start with rain (and thunder), at full level.
 	pub fn with_weather(mut self, raining: bool, thundering: bool) -> Self {
 		self.weather.set_now(raining, thundering);
+		self
+	}
+
+	/// The world age and the clock of the sky.
+	pub fn time(&self) -> &time::WorldTime {
+		&self.time
+	}
+
+	/// The vanilla "sky darken" value of the time and the weather, 0 (noon) to 11 (midnight).
+	/// See `time::WorldTime::sky_darken`.
+	pub fn sky_darken(&self) -> u8 {
+		self.time.sky_darken(&self.weather)
+	}
+
+	/// Change the clock of the sky. The players in the instance see the change.
+	pub fn time_mut(&mut self) -> &mut time::WorldTime {
+		&mut self.time
+	}
+
+	/// Start at a time of day (see `time::NOON` and the other constants).
+	pub fn with_time_of_day(mut self, time_of_day: i64) -> Self {
+		self.time.set_time_of_day(time_of_day);
 		self
 	}
 

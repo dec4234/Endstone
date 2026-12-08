@@ -10,6 +10,7 @@
 //! | `admin` | `admin` | Operator commands that vanilla does not have: `/broadcast` and `/tempban`. |
 //! | `online` | `online` | Online mode with Mojang authentication. |
 //! | `skins` | `skins` | Skins from Mojang for players and NPCs. |
+//! | `daylight` | `daylight` | A daylight cycle with a day length and a night length that you set. |
 //! | `vanilla` | `vanilla` | Vanilla folder layout, Anvil storage, player data, survival, and the vanilla commands with bans, operators and the whitelist. |
 //!
 //! The vanilla parts have more features: `world-generation`, `mobs`, `blocks` and `pvp`. The
@@ -23,6 +24,8 @@ pub use scaffolding_core::*;
 
 #[cfg(feature = "admin")]
 pub use scaffolding_admin as admin;
+#[cfg(feature = "daylight")]
+pub use scaffolding_daylight as daylight;
 #[cfg(feature = "debug")]
 pub use scaffolding_debug as debug;
 #[cfg(feature = "online")]

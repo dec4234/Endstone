@@ -147,6 +147,8 @@ fn respawn(config: &ServerConfig, player: &mut Player, instance: &mut Instance, 
 	player.send_abilities();
 	// The client makes a new level with no rain.
 	player.client_weather = (false, 0.0, 0.0);
+	// The client makes a new level clock.
+	player.client_time = None;
 	if !keep_metadata && let Some(metadata) = player.tracked.metadata.full() {
 		// The client made the player with the default metadata, so send all values again.
 		player.connection.send(Packet::SetEntityMetadata(SetEntityMetadataPacket::new(VarInt(player.entity_id()), metadata)));

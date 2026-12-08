@@ -13,7 +13,7 @@ cargo run --example hello_world
 Connect to `localhost:25565` with a Minecraft 26.3 client.
 
 - [Examples](examples/README.md) demonstrate the public API with small servers.
-- `crates/scaffolding-core` is the engine. The other crates in `crates/` are bundled plugins: `scaffolding-vanilla`, `scaffolding-admin`, `scaffolding-online`, `scaffolding-skins` and `scaffolding-debug`.
+- `crates/scaffolding-core` is the engine. The other crates in `crates/` are bundled plugins: `scaffolding-vanilla`, `scaffolding-admin`, `scaffolding-online`, `scaffolding-skins`, `scaffolding-daylight` and `scaffolding-debug`.
 - [Testbeds](tools/testbeds/README.md) contain servers and headless clients for manual testing.
 
 ## Crate features
@@ -29,6 +29,7 @@ Add `scaffolding` to your server. The engine is always on. Turn on other parts w
 | `admin` | `scaffolding::admin`: the operator commands that vanilla does not have (`/broadcast`, `/tempban`). |
 | `online` | `scaffolding::online`: online mode with Mojang authentication. |
 | `skins` | `scaffolding::skins`: skins for players and NPCs. |
+| `daylight` | `scaffolding::daylight`: a daylight cycle with a day length and a night length that you set. |
 | `vanilla` | `scaffolding::vanilla`: the vanilla folder layout, Anvil storage, player data, and survival. |
 | `world-generation` | Vanilla terrain, biomes, features, structures, and `/locate`. |
 | `mobs` | Vanilla mobs, their AI and spawning. |
