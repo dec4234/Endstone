@@ -129,28 +129,20 @@ fn write_timings_report(ctx: &mut GameContext, sender: CommandSender) {
 		ctx.send_to(sender, TextComponent::new("No tick was measured, so there is no timings report").color(TextColor::Red));
 		return;
 	}
-	let mut report = ctx.timings_report();
-	let folder = std::path::PathBuf::from(&ctx.config.timings.folder);
-	report.file_name = crate::game::timings::report::free_name(&folder, &report.file_name);
-	let url = ctx.config.timings.report_url(&report.file_name);
-	let write = move || report.write(&folder);
-	let in_runtime = tokio::runtime::Handle::try_current().is_ok();
-	if !in_runtime || matches!(sender, CommandSender::Remote(_)) {
-		report_written(ctx, sender, write(), url);
-		return;
+	let remote = matches!(sender, CommandSender::Remote(_));
+	if !remote {
+		ctx.send_to(sender, TextComponent::new("Writing the timings report...").color(TextColor::Gray));
 	}
-	ctx.send_to(sender, TextComponent::new("Writing the timings report...").color(TextColor::Gray));
-	ctx.scheduler.spawn_async_then(tokio::task::spawn_blocking(write), move |ctx, result| {
-		let result = result.map_err(anyhow::Error::from).and_then(|written| written);
-		report_written(ctx, sender, result, url);
-	});
+	ctx.write_timings_report_in(remote, move |ctx, result| report_written(ctx, sender, result));
 }
 
 #[cfg(feature = "timings")]
-fn report_written(ctx: &mut GameContext, sender: CommandSender, result: anyhow::Result<std::path::PathBuf>, url: Option<String>) {
+fn report_written(ctx: &mut GameContext, sender: CommandSender, result: anyhow::Result<crate::game::timings::report::WrittenReport>) {
 	match result {
-		Ok(path) => {
-			let path = std::path::absolute(&path).unwrap_or(path);
+		Ok(crate::game::timings::report::WrittenReport {
+			path,
+			url,
+		}) => {
 			log::info!("Wrote the timings report to {}", path.display());
 			if !matches!(sender, CommandSender::Console) {
 				ctx.send_to(sender, format!("Timings report: {}", path.display()));

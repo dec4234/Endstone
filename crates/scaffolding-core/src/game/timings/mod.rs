@@ -9,9 +9,15 @@
 //! Each entry also has its time in lag ticks: the ticks that took longer than the slow tick
 //! limit (`ServerConfig::slow_tick_warning_ms`). These times show what makes the server lag.
 //!
+//! The timings also have the network numbers since the last reset: the packets and the bytes in
+//! and out, the socket writes, the encode and write times of the connection tasks, the packets
+//! of each type that the server sends, and the counters of each player.
+//!
 //! `/timings off` and `/timings report` write an HTML report (see `report`). The report has the
-//! measurements, a history of the TPS, the tick time, the players, the entities, the chunks and
-//! the memory, the worlds, the plugins, the system and the config.
+//! measurements, a history of the TPS, the tick time, the players, the entities, the chunks, the
+//! network and the memory, the worlds, the plugins, the system and the config.
+//! `GameContext::write_timings_report` writes one from code, and the timings web server
+//! (`[timings] port`) has an HTTP API for other programs (see `crate::timings_web`).
 //!
 //! The timings are on by default (`[timings] enabled`). Each measurement reads the clock two
 //! times, so the cost is small.
@@ -20,8 +26,11 @@ pub mod report;
 
 use crate::config::TimingsConfig;
 use crate::event::{EventBus, ListenerId};
+use crate::game::metrics::{NetCounters, ServerStats};
+use crate::network::stats::PacketTypeCounts;
 use crate::scheduler::{TaskId, TaskKind};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// The most listeners in a chat report.
@@ -126,6 +135,10 @@ pub struct HistorySample {
 	pub instances: usize,
 	/// The PLAY packets from clients in the interval.
 	pub packets_in: u64,
+	/// The PLAY packets to clients in the interval.
+	pub packets_out: u64,
+	/// The bytes of the PLAY packets to clients in the interval, after compression.
+	pub bytes_out: u64,
 	/// The resident memory of the process, in bytes, if the system gives it.
 	pub memory_bytes: Option<u64>,
 	/// The CPU use of the process in the interval, in percent of all CPUs.
@@ -140,18 +153,18 @@ struct Interval {
 	work: Duration,
 	max: Duration,
 	lag_ticks: u64,
-	packets_at_start: u64,
+	net_at_start: NetCounters,
 }
 
 impl Interval {
-	fn new(packets: u64) -> Self {
+	fn new(net: NetCounters) -> Self {
 		Self {
 			started: Instant::now(),
 			ticks: 0,
 			work: Duration::ZERO,
 			max: Duration::ZERO,
 			lag_ticks: 0,
-			packets_at_start: packets,
+			net_at_start: net,
 		}
 	}
 }
@@ -200,6 +213,10 @@ pub struct Timings {
 	process: ProcessProbe,
 	/// The names of the plugins, in the order that they were enabled.
 	plugins: Vec<String>,
+	/// The network counters of the server, and their values at the last reset.
+	net: Arc<ServerStats>,
+	net_at_reset: NetCounters,
+	sent_types_at_reset: PacketTypeCounts,
 	/// The time of the listeners that ran inside the current listener.
 	pub(crate) nested: Duration,
 }
@@ -218,18 +235,19 @@ impl std::fmt::Debug for Timings {
 
 impl Default for Timings {
 	fn default() -> Self {
-		Self::new(&TimingsConfig::default())
+		Self::new(&TimingsConfig::default(), Arc::default())
 	}
 }
 
 impl Timings {
-	pub(crate) fn new(config: &TimingsConfig) -> Self {
+	pub(crate) fn new(config: &TimingsConfig, net: Arc<ServerStats>) -> Self {
 		let interval = Duration::from_secs(config.history_interval_secs.max(1));
-		Self::blank(config.enabled, config.verbose, interval, config.history_length, ProcessProbe::new(), Vec::new(), 0)
+		Self::blank(config.enabled, config.verbose, interval, config.history_length, ProcessProbe::new(), Vec::new(), net)
 	}
 
 	/// Timings with no measurements.
-	fn blank(enabled: bool, verbose: bool, history_interval: Duration, history_length: usize, process: ProcessProbe, plugins: Vec<String>, packets: u64) -> Self {
+	fn blank(enabled: bool, verbose: bool, history_interval: Duration, history_length: usize, process: ProcessProbe, plugins: Vec<String>, net: Arc<ServerStats>) -> Self {
+		let net_at_reset = net.counters();
 		Self {
 			enabled,
 			verbose,
@@ -252,9 +270,12 @@ impl Timings {
 			history: VecDeque::new(),
 			history_interval,
 			history_length,
-			interval: Interval::new(packets),
+			interval: Interval::new(net_at_reset),
 			process,
 			plugins,
+			sent_types_at_reset: net.sent_types(),
+			net_at_reset,
+			net,
 			nested: Duration::ZERO,
 		}
 	}
@@ -284,7 +305,23 @@ impl Timings {
 	pub fn reset(&mut self) {
 		let process = std::mem::replace(&mut self.process, ProcessProbe::empty());
 		let plugins = std::mem::take(&mut self.plugins);
-		*self = Self::blank(self.enabled, self.verbose, self.history_interval, self.history_length, process, plugins, self.interval.packets_at_start);
+		*self = Self::blank(self.enabled, self.verbose, self.history_interval, self.history_length, process, plugins, self.net.clone());
+	}
+
+	/// Use other network counters, and reset.
+	pub(crate) fn set_server_stats(&mut self, net: Arc<ServerStats>) {
+		self.net = net;
+		self.reset();
+	}
+
+	/// The network counters since the last reset.
+	pub fn network(&self) -> NetCounters {
+		self.net.counters().since(&self.net_at_reset)
+	}
+
+	/// The packets and the bytes to clients, by packet type, since the last reset.
+	pub fn sent_types(&self) -> PacketTypeCounts {
+		self.net.sent_types().since(&self.sent_types_at_reset)
 	}
 
 	/// The ticks since the last reset.
@@ -481,10 +518,11 @@ impl Timings {
 	}
 
 	/// End the current history interval with the world numbers in `sample` (players, entities,
-	/// chunks, instances), and start the next one. `packets` is the count of received packets
-	/// since the start of the server.
-	pub(crate) fn push_sample(&mut self, mut sample: HistorySample, packets: u64) {
-		let interval = std::mem::replace(&mut self.interval, Interval::new(packets));
+	/// chunks, instances), and start the next one.
+	pub(crate) fn push_sample(&mut self, mut sample: HistorySample) {
+		let net = self.net.counters();
+		let interval = std::mem::replace(&mut self.interval, Interval::new(net));
+		let delta = net.since(&interval.net_at_start);
 		let seconds = interval.started.elapsed().as_secs_f64();
 		sample.at_secs = self.started.elapsed().as_secs_f64();
 		sample.ticks = interval.ticks;
@@ -500,7 +538,9 @@ impl Timings {
 		};
 		sample.max_tick_ms = ms(interval.max);
 		sample.lag_ticks = interval.lag_ticks;
-		sample.packets_in = packets.saturating_sub(interval.packets_at_start);
+		sample.packets_in = delta.packets_in;
+		sample.packets_out = delta.packets_out;
+		sample.bytes_out = delta.bytes_out;
 		let (memory, cpu) = self.process.refresh();
 		sample.memory_bytes = memory;
 		sample.cpu_percent = cpu;
@@ -539,6 +579,20 @@ impl Timings {
 				" Timings are off."
 			}
 		)];
+
+		let net = self.network();
+		let secs = self.elapsed().as_secs_f64().max(f64::EPSILON);
+		lines.push(format!(
+			"Network: {} packets in ({:.0}/s), {} packets out ({:.0}/s), {:.2} MiB out ({:.1} KiB/s), {:.1} packets per write, encode {:.2} ms/s.",
+			net.packets_in,
+			net.packets_in as f64 / secs,
+			net.packets_out,
+			net.packets_out as f64 / secs,
+			net.bytes_out as f64 / 1_048_576.0,
+			net.bytes_out as f64 / 1024.0 / secs,
+			net.packets_out as f64 / net.writes.max(1) as f64,
+			net.encode_nanos as f64 / 1e6 / secs
+		));
 
 		lines.push("Systems (ms per tick, longest call, % of tick work; listeners included):".to_string());
 		let mut systems: Vec<_> = self.systems.iter().collect();
@@ -697,24 +751,32 @@ mod tests {
 
 	#[test]
 	fn history_keeps_the_newest_samples() {
-		let mut t = Timings::new(&TimingsConfig {
-			history_length: 2,
-			..Default::default()
-		});
+		let net = Arc::new(ServerStats::default());
+		let mut t = Timings::new(
+			&TimingsConfig {
+				history_length: 2,
+				..Default::default()
+			},
+			net.clone(),
+		);
 		for i in 0..3 {
 			t.end_tick(Duration::from_millis(10), LIMIT);
-			t.push_sample(
-				HistorySample {
-					players: i,
-					..Default::default()
-				},
-				10 * (i as u64 + 1),
-			);
+			for _ in 0..10 {
+				net.count_received();
+			}
+			net.count_write(4, 100);
+			t.push_sample(HistorySample {
+				players: i,
+				..Default::default()
+			});
 		}
 		let players: Vec<_> = t.history().map(|s| s.players).collect();
 		assert_eq!(players, [1, 2]);
 		let last = t.history().last().unwrap();
-		assert_eq!((last.ticks, last.packets_in), (1, 10));
+		assert_eq!((last.ticks, last.packets_in, last.packets_out, last.bytes_out), (1, 10, 4, 100));
 		assert!((last.mean_tick_ms - 10.0).abs() < 1e-9);
+		assert_eq!(t.network().packets_in, 30);
+		t.reset();
+		assert_eq!(t.network(), NetCounters::default());
 	}
 }

@@ -7,13 +7,33 @@ This file records the scale benchmark, the tools that measure the server, and th
 | Tool | What it does |
 | --- | --- |
 | `/timings` | Like the Paper command. It needs the `timings` crate feature (a default feature). Permission level 3. With no argument, it shows a short report in the chat. `on` starts and resets the timings, `off` stops them and writes the HTML report, `report` (or `paste`) writes the HTML report and keeps measuring, `reset` clears them, and `verbon` and `verboff` turn the packet type and entity type timings on and off. Timings are on by default (`[timings] enabled`). |
-| HTML timings report | One file in `[timings] folder` (default `timings/`), with no external files. It has the time of each system, listener, scheduled task, command, packet type, and entity type: per tick, per call, the longest call, the longest tick, and the time in lag ticks (ticks longer than the slow tick limit). It also has the tick time chart and distribution, a history (TPS, tick time, lag ticks, players, entities, chunks, packets, memory, CPU) every `history_interval_secs` (default 60 s), the time of each plugin, the worlds (entity types and the chunks with the most entities), the players, the system, and the config (passwords and secrets hidden). A system, task, command, packet, or entity time includes the listeners that it fires. A listener time is its own time only. |
-| `[timings] port` | Empty by default: the reports are only local files. Set a port to also show the reports on that HTTP port (`GET /` lists them). `bind_host` (default all addresses) and `public_host` (the host in the report links) control the address. The viewer has no authentication. |
+| HTML timings report | One file in `[timings] folder` (default `timings/`), with no external files. It has the time of each system, listener, scheduled task, command, packet type, and entity type: per tick, per call, the longest call, the longest tick, and the time in lag ticks (ticks longer than the slow tick limit). It also has the tick time chart and distribution, a history (TPS, tick time, lag ticks, players, entities, chunks, packets in and out, bytes out, memory, CPU) every `history_interval_secs` (default 60 s), a Network tab (packets and bytes in and out, packets per socket write, the encode and socket write times, the packets and bytes of each clientbound packet type, and the counters of each player), the time of each plugin, the worlds (entity types and the chunks with the most entities), the players, the system, and the config (passwords and secrets hidden). A system, task, command, packet, or entity time includes the listeners that it fires. A listener time is its own time only. |
+| `[timings] port` | Empty by default: the reports are only local files. Set a port to start the timings web server. `GET /` lists the reports, and `/api` is an HTTP API for tools and AI agents (see below). `bind_host` (default all addresses) and `public_host` (the host in the report links) control the address. The server has no authentication. It accepts POST requests only from the same computer. |
 | `/tps` | Shows the TPS, the mean and the longest tick time, and the slow ticks. |
-| `[metrics]` | A Prometheus endpoint (`GET /metrics`): tick time, TPS, players, entities, instances, loaded chunks, and packets, bytes, and socket writes out. It needs the `prometheus` crate feature, and it is off in the config by default. |
 | `[network]` | `compression_level` (zlib 0 to 9, default 6), `batch_packets` (default on), and `max_batch_bytes` (default 64 KiB). |
 | `scale` testbed | A server with 10 flat instances. It logs the TPS, tick time, players, chunks, memory, and CPU every 10 s, and the timings report every 60 s. |
 | `bot_swarm` testbed | Headless bots that walk, chat, and break blocks. They record the login time, the chunk delivery, the chat echo, and the block acknowledgement latency. |
+
+## Monitor the performance from code or from a tool
+
+In a plugin, on the game loop:
+
+- `ctx.timings()` gives the measurements, `ctx.timings().summary(...)` the short report, and `ctx.timings().network()` and `ctx.timings().sent_types()` the network numbers since the last reset.
+- `ctx.timings_report()` copies all the data of a report. `TimingsReport::to_json` gives it as JSON, and `TimingsReport::write` writes the HTML file.
+- `ctx.write_timings_report(|ctx, result| ...)` writes the HTML file on the blocking thread pool, then gives the path and the URL.
+- `ctx.server_stats()` gives the network counters of the server since the start, and `player.connection.stats()` the counters of one player.
+
+From another program, such as a script or an AI agent, set `[timings] port` and use the HTTP API:
+
+```sh
+curl -X POST http://127.0.0.1:8090/api/reset    # start a new measurement
+# ... run the scenario to measure ...
+curl http://127.0.0.1:8090/api/summary          # the short report as text
+curl http://127.0.0.1:8090/api/report           # all the data as JSON (no file)
+curl -X POST http://127.0.0.1:8090/api/report   # write an HTML report; JSON with its path and URL
+```
+
+`POST /api/on` and `POST /api/off` start and stop the timings. RCON clients can also send `timings report`.
 
 Run the benchmark in two terminals:
 

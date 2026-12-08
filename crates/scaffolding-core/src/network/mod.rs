@@ -6,6 +6,7 @@ pub mod connection;
 pub mod guard;
 pub mod login;
 pub mod proxy;
+pub mod stats;
 
 use crate::network::login::GameProfile;
 use flate2::Compression;
@@ -93,6 +94,7 @@ impl Display for ConnectionId {
 pub struct Frame {
 	bytes: Arc<[u8]>,
 	compression: Option<u32>,
+	packet_id: i32,
 }
 
 impl Frame {
@@ -102,7 +104,13 @@ impl Frame {
 		Ok(Self {
 			bytes: encode_frame(packet, compression, compression_level())?.into(),
 			compression,
+			packet_id: stats::note_outbound_type(packet),
 		})
+	}
+
+	/// The packet ID of the packet in the frame.
+	pub fn packet_id(&self) -> i32 {
+		self.packet_id
 	}
 
 	/// The compression threshold of the connections that can send this frame.
@@ -131,7 +139,11 @@ impl Frame {
 
 impl Debug for Frame {
 	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-		f.debug_struct("Frame").field("len", &self.bytes.len()).field("compression", &self.compression).finish()
+		f.debug_struct("Frame")
+			.field("packet_id", &self.packet_id)
+			.field("len", &self.bytes.len())
+			.field("compression", &self.compression)
+			.finish()
 	}
 }
 
@@ -172,6 +184,24 @@ pub enum Inbound {
 	/// sends back the messages to that sender.
 	#[cfg(feature = "rcon")]
 	Remote { command: String, reply: tokio::sync::oneshot::Sender<Vec<String>> },
+	/// A function to run on the game loop, from a task that is not on the game loop (for
+	/// example, the timings web server).
+	Call(GameCall),
+}
+
+/// A function that runs once on the game loop. See `Inbound::Call`.
+pub struct GameCall(pub(crate) Box<dyn FnOnce(&mut crate::GameContext) + Send>);
+
+impl GameCall {
+	pub fn new(f: impl FnOnce(&mut crate::GameContext) + Send + 'static) -> Self {
+		Self(Box::new(f))
+	}
+}
+
+impl Debug for GameCall {
+	fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+		f.write_str("GameCall")
+	}
 }
 
 /// The game loop uses this to send packets to one client.
@@ -182,6 +212,7 @@ pub struct ConnectionHandle {
 	address: Option<SocketAddr>,
 	transferred: bool,
 	compression: Option<u32>,
+	stats: Arc<stats::ConnectionStats>,
 }
 
 impl ConnectionHandle {
@@ -192,7 +223,18 @@ impl ConnectionHandle {
 			address: None,
 			transferred: false,
 			compression: None,
+			stats: Arc::default(),
 		}
+	}
+
+	/// The packet and byte counters of the connection. The connection task writes them.
+	pub fn stats(&self) -> &stats::ConnectionStats {
+		&self.stats
+	}
+
+	/// The counters, for the connection task.
+	pub(crate) fn shared_stats(&self) -> Arc<stats::ConnectionStats> {
+		self.stats.clone()
 	}
 
 	/// Set the compression threshold of the connection. Frames for this connection use it. A test

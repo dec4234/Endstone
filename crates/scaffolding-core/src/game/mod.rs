@@ -107,6 +107,8 @@ pub struct GameContext {
 	pub tick: u64,
 	/// The tick times and the packet counts. See `metrics`.
 	metrics: TickMetrics,
+	/// The network counters that the connection tasks write. See `server_stats`.
+	server_stats: Arc<crate::game::metrics::ServerStats>,
 	/// The time of each system and listener. See `timings`.
 	#[cfg(feature = "timings")]
 	pub(crate) timings: Timings,
@@ -124,9 +126,11 @@ pub struct GameContext {
 
 impl GameContext {
 	pub(crate) fn new(config: ServerConfig) -> Self {
+		let server_stats = Arc::new(crate::game::metrics::ServerStats::default());
 		Self {
 			#[cfg(feature = "timings")]
-			timings: Timings::new(&config.timings),
+			timings: Timings::new(&config.timings, server_stats.clone()),
+			server_stats,
 			config,
 			players: Players::default(),
 			instances: Instances::new(),
@@ -173,6 +177,21 @@ impl GameContext {
 		&self.metrics
 	}
 
+	/// The network counters of the whole server: the packets and the bytes in and out, the socket
+	/// writes, the encode and write times, and the packets of each type. For one player, see
+	/// `player.connection.stats()`.
+	pub fn server_stats(&self) -> &crate::game::metrics::ServerStats {
+		&self.server_stats
+	}
+
+	/// Use the counters that the connection tasks write. The timings start their network numbers
+	/// again.
+	pub(crate) fn set_server_stats(&mut self, stats: Arc<crate::game::metrics::ServerStats>) {
+		#[cfg(feature = "timings")]
+		self.timings.set_server_stats(stats.clone());
+		self.server_stats = stats;
+	}
+
 	/// The time of each game-loop system and each listener (`/timings`).
 	#[cfg(feature = "timings")]
 	pub fn timings(&self) -> &Timings {
@@ -215,8 +234,7 @@ impl GameContext {
 				instances: self.instances.len(),
 				..Default::default()
 			};
-			let packets = self.metrics.packets_received();
-			self.timings.push_sample(sample, packets);
+			self.timings.push_sample(sample);
 		}
 	}
 
@@ -496,9 +514,7 @@ impl GameContext {
 /// `ChatCommand`.
 #[cfg(feature = "timings")]
 fn packet_name(packet: &Packet) -> String {
-	let text = format!("{packet:?}");
-	let end = text.find(['(', ' ', '{']).unwrap_or(text.len());
-	format!("{} (0x{:02X})", &text[..end], packet.packet_id().0)
+	format!("{} (0x{:02X})", crate::network::stats::packet_type_name(packet), packet.packet_id().0)
 }
 
 pub struct Game {
@@ -511,6 +527,7 @@ pub struct Game {
 impl Game {
 	pub fn new(config: ServerConfig, shared: Arc<SharedState>, plugins: PluginManager) -> Self {
 		let mut ctx = GameContext::new(config);
+		ctx.set_server_stats(shared.stats.clone());
 		// The connection tasks read the same hooks.
 		ctx.login = shared.login.clone();
 		ctx.damage_types = shared.damage_types.clone();
@@ -592,7 +609,6 @@ impl Game {
 			self.ctx.metrics.record(started, work, limit);
 			#[cfg(feature = "timings")]
 			self.ctx.end_timings_tick(work, limit);
-			self.publish_stats();
 			if self.ctx.stop_requested {
 				info!("Stopping server");
 				break 'run;
@@ -661,6 +677,7 @@ impl Game {
 				// The client can disconnect before the output is ready.
 				let _ = reply.send(output);
 			}
+			Inbound::Call(call) => (call.0)(&mut self.ctx),
 		}
 	}
 
@@ -765,27 +782,6 @@ impl Game {
 				player.connection.send(Packet::ClientboundKeepAlive(ClientboundKeepAlivePacket::new(ka_id)));
 			}
 		}
-	}
-
-	/// Copy the numbers of this tick to the shared stats, for the metrics endpoint.
-	fn publish_stats(&self) {
-		let stats = &self.shared.stats;
-		if !stats.wants_game_stats() {
-			return;
-		}
-		let m = &self.ctx.metrics;
-		stats.set_game(crate::game::metrics::GameStats {
-			tick: self.ctx.tick,
-			last_tick_time: m.last_tick_time(),
-			mean_tick_time: m.mean_tick_time(),
-			max_tick_time: m.max_tick_time(),
-			tps: m.tps().unwrap_or(0.0),
-			slow_ticks: m.slow_ticks(),
-			players: self.ctx.players.len(),
-			entities: self.ctx.entities.len(),
-			instances: self.ctx.instances.len(),
-			loaded_chunks: self.ctx.instances.iter().map(|(_, i)| i.loaded_chunk_count()).sum(),
-		});
 	}
 
 	fn update_player_count(&self) {

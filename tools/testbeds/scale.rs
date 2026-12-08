@@ -6,8 +6,8 @@
 //! 60 seconds it logs the `/timings` report and resets the timings.
 //!
 //! It does not read `scaffolding.toml`, so each run uses the same settings: view distance 8, 1,000
-//! players, 1,024 connections from one IP address, and the Prometheus endpoint on
-//! `http://127.0.0.1:9225/metrics`.
+//! players, 1,024 connections from one IP address, and the timings web server on
+//! `http://127.0.0.1:9225/` (the timings API at `/api`).
 //!
 //! Run the server, then the bots in a second terminal:
 //!
@@ -158,7 +158,8 @@ async fn main() -> anyhow::Result<()> {
 	config.max_players = 1000;
 	config.default_gamemode = GameMode::Creative;
 	config.limits.max_connections_per_ip = std::num::NonZeroUsize::new(1024).expect("1024 is not zero");
-	config.metrics.enabled = true;
+	config.timings.port = "9225".to_string();
+	config.timings.bind_host = "127.0.0.1".to_string();
 	config.network.compression_level = arg(&args, "--compression-level").unwrap_or(config.network.compression_level);
 	config.network.batch_packets = !args.iter().any(|a| a == "--no-batching");
 	config.chunks.workers = arg(&args, "--workers").unwrap_or(config.chunks.workers);

@@ -3,6 +3,8 @@
 //! and a viewer in it (no external files), so it can run on another thread.
 //!
 //! The file names are `timings-YYYY-MM-DD_HH-MM-SS.html` (UTC), in `[timings] folder`.
+//! `GameContext::write_timings_report` does all of this, and `TimingsReport::to_json` gives the
+//! same data as JSON for other programs.
 
 use super::{HISTOGRAM_LIMITS_MS, HistorySample, Stat};
 use crate::game::GameContext;
@@ -53,8 +55,30 @@ pub struct TimingsReport {
 	history: Vec<HistorySample>,
 	worlds: Vec<World>,
 	players: Vec<PlayerInfo>,
+	network: NetworkInfo,
 	system: SystemInfo,
 	config: String,
+}
+
+/// The network numbers since the last reset of the timings.
+#[derive(Debug, Clone, Serialize)]
+struct NetworkInfo {
+	#[serde(flatten)]
+	counters: crate::game::metrics::NetCounters,
+	compression_threshold: Option<i32>,
+	compression_level: u32,
+	batch_packets: bool,
+	max_batch_bytes: usize,
+	/// The packets to clients, by type, most bytes first.
+	sent_types: Vec<PacketTypeInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PacketTypeInfo {
+	id: i32,
+	name: String,
+	packets: u64,
+	bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +150,12 @@ struct PlayerInfo {
 	world: String,
 	latency_ms: i32,
 	game_mode: String,
+	/// The counters of the connection since the player joined.
+	connected_secs: f64,
+	packets_in: u64,
+	packets_out: u64,
+	bytes_out: u64,
+	writes: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -237,6 +267,7 @@ impl GameContext {
 			history: t.history.iter().cloned().collect(),
 			worlds: self.report_worlds(),
 			players: self.report_players(),
+			network: self.report_network(),
 			system: system_info(),
 			config: redacted_config(&self.config),
 		}
@@ -273,6 +304,61 @@ impl GameContext {
 			.collect()
 	}
 
+	fn report_network(&self) -> NetworkInfo {
+		let mut sent_types: Vec<_> = self
+			.timings
+			.sent_types()
+			.iter()
+			.map(|(id, packets, bytes)| PacketTypeInfo {
+				id,
+				name: crate::network::stats::outbound_type_name(id),
+				packets,
+				bytes,
+			})
+			.collect();
+		sent_types.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.id.cmp(&b.id)));
+		let network = &self.config.network;
+		NetworkInfo {
+			counters: self.timings.network(),
+			compression_threshold: self.config.compression_threshold,
+			compression_level: crate::network::compression_level(),
+			batch_packets: network.batch_packets,
+			max_batch_bytes: network.max_batch_bytes,
+			sent_types,
+		}
+	}
+
+	/// Copy the timings, then write the HTML report on the blocking thread pool (or at once, if
+	/// there is no Tokio runtime), and run `then` on the game loop with the result. The file
+	/// name does not replace an older report.
+	pub fn write_timings_report(&mut self, then: impl FnOnce(&mut GameContext, anyhow::Result<WrittenReport>) + Send + 'static) {
+		self.write_timings_report_in(false, then);
+	}
+
+	/// The same as `write_timings_report`, but write the file at once on the game loop if `now`
+	/// is true (for an RCON sender, which gets the answer in its response).
+	pub(crate) fn write_timings_report_in(&mut self, now: bool, then: impl FnOnce(&mut GameContext, anyhow::Result<WrittenReport>) + Send + 'static) {
+		let mut report = self.timings_report();
+		let folder = PathBuf::from(&self.config.timings.folder);
+		report.file_name = free_name(&folder, &report.file_name);
+		let url = self.config.timings.report_url(&report.file_name);
+		let write = move || {
+			report.write(&folder).map(|path| WrittenReport {
+				path: std::path::absolute(&path).unwrap_or(path),
+				url,
+			})
+		};
+		if now || tokio::runtime::Handle::try_current().is_err() {
+			let result = write();
+			then(self, result);
+			return;
+		}
+		self.scheduler.spawn_async_then(tokio::task::spawn_blocking(write), move |ctx, result| {
+			let result = result.map_err(anyhow::Error::from).and_then(|written| written);
+			then(ctx, result);
+		});
+	}
+
 	fn report_players(&self) -> Vec<PlayerInfo> {
 		let mut players: Vec<_> = self
 			.players
@@ -282,6 +368,11 @@ impl GameContext {
 				world: self.instances.get(p.instance()).map_or_else(|| "(none)".to_string(), |i| world_name(p.instance(), i)),
 				latency_ms: p.latency(),
 				game_mode: format!("{:?}", p.game_mode).to_lowercase(),
+				connected_secs: p.connection.stats().connected_for().as_secs_f64(),
+				packets_in: p.connection.stats().packets_in(),
+				packets_out: p.connection.stats().packets_out(),
+				bytes_out: p.connection.stats().bytes_out(),
+				writes: p.connection.stats().writes(),
 			})
 			.collect();
 		players.sort_by_key(|p| p.name.to_lowercase());
@@ -289,7 +380,24 @@ impl GameContext {
 	}
 }
 
+/// A report file that `GameContext::write_timings_report` wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WrittenReport {
+	/// The absolute path of the file.
+	pub path: PathBuf,
+	/// The link to the report on the timings web server, if it has a port.
+	pub url: Option<String>,
+}
+
 impl TimingsReport {
+	/// The data of the report as JSON: the same data as the HTML page has.
+	///
+	/// # Errors
+	/// If the data cannot be written as JSON.
+	pub fn to_json(&self) -> serde_json::Result<String> {
+		serde_json::to_string(self)
+	}
+
 	/// The whole HTML page.
 	///
 	/// # Errors
@@ -491,6 +599,9 @@ mod tests {
 		ctx.timings.end_tick(Duration::from_millis(3), Duration::from_millis(50));
 		let report = ctx.timings_report();
 		assert_eq!(report.ticks, 1);
+		let json: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+		assert_eq!(json["ticks"], 1);
+		assert_eq!(json["network"]["packets_out"], 0);
 		let html = report.to_html().unwrap();
 		assert!(!html.contains(DATA_MARKER));
 		assert!(html.contains("\"name\":\"/say\""));

@@ -1,10 +1,10 @@
 //! Tick metrics (`ctx.metrics()`): the tick times, the TPS, the slow ticks and the received
 //! packets. The game loop logs a warning when ticks are slow.
 
+use crate::network::stats::{PacketTypeCounters, PacketTypeCounts};
 use log::warn;
 use std::collections::VecDeque;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The number of ticks that the mean, the maximum and the TPS use.
@@ -124,25 +124,44 @@ impl TickMetrics {
 	}
 }
 
-/// The numbers of the game loop at the end of a tick, for the metrics endpoint.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct GameStats {
-	pub tick: u64,
-	pub last_tick_time: Duration,
-	pub mean_tick_time: Duration,
-	pub max_tick_time: Duration,
-	/// 0 before the second tick.
-	pub tps: f64,
-	pub slow_ticks: u64,
-	pub players: usize,
-	pub entities: usize,
-	pub instances: usize,
-	pub loaded_chunks: usize,
+/// The network counters of the whole server since the start. `ServerStats::counters` copies
+/// them, and `NetCounters::since` gives the change in an interval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct NetCounters {
+	/// The PLAY packets from clients that passed the packet guard.
+	pub packets_in: u64,
+	/// The PLAY packets to clients.
+	pub packets_out: u64,
+	/// The bytes of the PLAY packets to clients, after compression.
+	pub bytes_out: u64,
+	/// The socket writes of PLAY packets. With packet batching, one write has many packets.
+	pub writes: u64,
+	/// The time that the connection tasks used to serialize and compress packets, in
+	/// nanoseconds. Frames that the game loop or the chunk workers encoded are not included.
+	pub encode_nanos: u64,
+	/// The time in socket writes (encryption, and the wait for a slow client), in nanoseconds.
+	pub write_nanos: u64,
+	/// The connections that went to the PLAY state.
+	pub connections: u64,
+}
+
+impl NetCounters {
+	/// The change since `earlier`.
+	pub fn since(&self, earlier: &Self) -> Self {
+		Self {
+			packets_in: self.packets_in.saturating_sub(earlier.packets_in),
+			packets_out: self.packets_out.saturating_sub(earlier.packets_out),
+			bytes_out: self.bytes_out.saturating_sub(earlier.bytes_out),
+			writes: self.writes.saturating_sub(earlier.writes),
+			encode_nanos: self.encode_nanos.saturating_sub(earlier.encode_nanos),
+			write_nanos: self.write_nanos.saturating_sub(earlier.write_nanos),
+			connections: self.connections.saturating_sub(earlier.connections),
+		}
+	}
 }
 
 /// Counters that the connection tasks and the game loop share. The connection tasks count the
-/// packets and the bytes. The game loop copies its numbers here at the end of each tick, but only
-/// if a reader asked for them (`want_game_stats`).
+/// packets and the bytes. `GameContext::server_stats` gives them.
 #[derive(Debug, Default)]
 pub struct ServerStats {
 	packets_received: AtomicU64,
@@ -150,8 +169,11 @@ pub struct ServerStats {
 	bytes_sent: AtomicU64,
 	/// The socket writes. With packet batching, one write has many packets.
 	writes: AtomicU64,
-	wants_game_stats: AtomicBool,
-	game: Mutex<GameStats>,
+	encode_nanos: AtomicU64,
+	write_nanos: AtomicU64,
+	connections: AtomicU64,
+	/// The packets and the bytes to clients, by packet type.
+	sent_types: PacketTypeCounters,
 }
 
 impl ServerStats {
@@ -175,6 +197,24 @@ impl ServerStats {
 		self.writes.load(Ordering::Relaxed)
 	}
 
+	/// A copy of all network counters.
+	pub fn counters(&self) -> NetCounters {
+		NetCounters {
+			packets_in: self.packets_received(),
+			packets_out: self.packets_sent(),
+			bytes_out: self.bytes_sent(),
+			writes: self.writes(),
+			encode_nanos: self.encode_nanos.load(Ordering::Relaxed),
+			write_nanos: self.write_nanos.load(Ordering::Relaxed),
+			connections: self.connections.load(Ordering::Relaxed),
+		}
+	}
+
+	/// The packets and the bytes to clients, by packet type, since the start.
+	pub fn sent_types(&self) -> PacketTypeCounts {
+		self.sent_types.snapshot()
+	}
+
 	pub(crate) fn count_received(&self) {
 		self.packets_received.fetch_add(1, Ordering::Relaxed);
 	}
@@ -185,22 +225,18 @@ impl ServerStats {
 		self.writes.fetch_add(1, Ordering::Relaxed);
 	}
 
-	/// Ask the game loop to copy its numbers here at the end of each tick.
-	pub fn want_game_stats(&self) {
-		self.wants_game_stats.store(true, Ordering::Relaxed);
+	/// Add the time of one socket write and of the packet encodes of its batch.
+	pub(crate) fn count_times(&self, encode: Duration, write: Duration) {
+		self.encode_nanos.fetch_add(encode.as_nanos() as u64, Ordering::Relaxed);
+		self.write_nanos.fetch_add(write.as_nanos() as u64, Ordering::Relaxed);
 	}
 
-	pub(crate) fn wants_game_stats(&self) -> bool {
-		self.wants_game_stats.load(Ordering::Relaxed)
+	pub(crate) fn count_connection(&self) {
+		self.connections.fetch_add(1, Ordering::Relaxed);
 	}
 
-	/// The numbers of the last tick. All zero until `want_game_stats` is called and a tick ends.
-	pub fn game(&self) -> GameStats {
-		*self.game.lock().unwrap_or_else(|e| e.into_inner())
-	}
-
-	pub(crate) fn set_game(&self, stats: GameStats) {
-		*self.game.lock().unwrap_or_else(|e| e.into_inner()) = stats;
+	pub(crate) fn sent_type_counters(&self) -> &PacketTypeCounters {
+		&self.sent_types
 	}
 }
 

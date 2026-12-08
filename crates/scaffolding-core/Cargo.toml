@@ -30,11 +30,9 @@ velocity = ["dep:hmac", "dep:sha2"]
 # The RCON server (Source RCON over TCP) and the query server (GameSpy 4 over UDP), in `[rcon]`
 # and `[query]` of the config. Both are off in the config by default. It adds no crates.
 rcon = []
-# The Prometheus metrics endpoint, in `[metrics]` of the config. It is off in the config by
-# default. It adds no crates.
-prometheus = []
-# Timings: `/timings`, `ctx.timings()`, the HTML reports and their web viewer, in `[timings]` of
-# the config. It adds the sysinfo crate (memory and CPU in the reports).
+# Timings: `/timings`, `ctx.timings()`, the HTML reports, and the timings web server (the report
+# viewer and an HTTP API), in `[timings]` of the config. It
+# adds the sysinfo crate (memory and CPU in the reports).
 timings = ["dep:sysinfo"]
 # `testing`: a game context, test players and one tick, for the tests of plugins.
 testing = []

@@ -5,6 +5,7 @@ use crate::entity::damage::DamageTypes;
 use crate::network::auth::LoginHooks;
 use crate::network::guard::{PacketGuard, Verdict};
 use crate::network::login::{Handshake, LoginResult, login};
+use crate::network::stats::{BatchTypes, ConnectionStats};
 use crate::network::{ConnectionHandle, ConnectionId, Frame, Inbound, Outbound};
 use log::{debug, error, info};
 use sandstone::network::CraftConnection;
@@ -38,8 +39,9 @@ pub struct SharedState {
 	/// The damage types. The configuration phase sends the custom types. The game loop has the
 	/// same registry in `ctx.damage_types`.
 	pub damage_types: DamageTypes,
-	/// The packet counters and the numbers of the last tick, for the metrics endpoint.
-	pub stats: crate::game::metrics::ServerStats,
+	/// The network counters and the numbers of the last tick. The game loop and the timings have
+	/// the same counters.
+	pub stats: Arc<crate::game::metrics::ServerStats>,
 	/// The player and plugin names for the query server.
 	#[cfg(feature = "rcon")]
 	pub(crate) query: crate::rcon::QueryInfo,
@@ -95,13 +97,16 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 	info!("Connection {id} ({address}) logged in as {} ({})", profile.name, profile.uuid);
 
 	let (out_tx, out_rx) = mpsc::unbounded_channel();
+	let handle = ConnectionHandle::new(id, out_tx)
+		.with_address(address)
+		.with_transferred(transferred)
+		// The same conversion as the login handler of sandstone.
+		.with_compression(shared.config.compression_threshold.map(|t| t as u32));
+	let stats = handle.shared_stats();
+	shared.stats.count_connection();
 	if game_tx
 		.send(Inbound::Joined {
-			handle: ConnectionHandle::new(id, out_tx)
-				.with_address(address)
-				.with_transferred(transferred)
-				// The same conversion as the login handler of sandstone.
-				.with_compression(shared.config.compression_threshold.map(|t| t as u32)),
+			handle,
 			profile,
 		})
 		.is_err()
@@ -110,6 +115,7 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 		return Ok(());
 	}
 	if let Some(packet) = client_information {
+		stats.count_in();
 		let _ = game_tx.send(Inbound::Packet {
 			id,
 			packet: *packet,
@@ -117,7 +123,7 @@ pub async fn handle_connection(mut conn: CraftConnection, id: ConnectionId, shar
 	}
 
 	// The guard keeps the player's session until this function returns.
-	let result = play_loop(conn, id, &shared, &game_tx, out_rx).await;
+	let result = play_loop(conn, id, &shared, &stats, &game_tx, out_rx).await;
 	let _ = game_tx.send(Inbound::Left {
 		id,
 	});
@@ -197,7 +203,7 @@ enum End {
 /// Each received packet goes through the `PacketGuard` first. A packet that sandstone cannot read
 /// is dropped (its frame was read in full, so the next packet is good). A client that sends too
 /// many packets, too many bad packets or a packet that is too large is kicked.
-async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState, game_tx: &mpsc::UnboundedSender<Inbound>, mut out_rx: mpsc::UnboundedReceiver<Outbound>) -> Result<(), NetworkError> {
+async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState, stats: &ConnectionStats, game_tx: &mpsc::UnboundedSender<Inbound>, mut out_rx: mpsc::UnboundedReceiver<Outbound>) -> Result<(), NetworkError> {
 	let (mut reader, mut writer) = conn.into_split();
 	let mut guard = PacketGuard::new(shared.config.limits.clone(), Instant::now());
 
@@ -209,6 +215,7 @@ async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState
 				Ok(packet) => match guard.check(now, &packet) {
 					Verdict::Accept => {
 						shared.stats.count_received();
+						stats.count_in();
 						if game_tx
 							.send(Inbound::Packet {
 								id,
@@ -252,16 +259,21 @@ async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState
 	};
 	let write = async {
 		let mut batch = Vec::new();
+		let mut types = BatchTypes::default();
 		let mut closing = false;
 		while !closing {
 			// Wait for one message, then take the messages that are ready, up to the batch limit.
 			let Some(mut message) = out_rx.recv().await else { break };
 			let mut packets = 0;
+			let mut encode = Duration::ZERO;
 			loop {
 				match message {
 					Outbound::Packet(packet) => {
+						let started = Instant::now();
 						let frame = Frame::encode(&packet, writer.compression_threshold)?;
+						encode += started.elapsed();
 						batch.extend_from_slice(frame.bytes());
+						types.add(frame.packet_id(), frame.len() as u64);
 						packets += 1;
 					}
 					Outbound::Frame(frame) => {
@@ -272,6 +284,7 @@ async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState
 							break;
 						}
 						batch.extend_from_slice(frame.bytes());
+						types.add(frame.packet_id(), frame.len() as u64);
 						packets += 1;
 					}
 					Outbound::Disconnect => {
@@ -289,8 +302,12 @@ async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState
 			}
 			if !batch.is_empty() {
 				// The writer encrypts the batch as one stream, the same as separate frames.
+				let started = Instant::now();
 				writer.send_frame(&batch).await?;
+				shared.stats.count_times(encode, started.elapsed());
 				shared.stats.count_write(packets, batch.len() as u64);
+				stats.count_write(packets, batch.len() as u64);
+				types.flush(shared.stats.sent_type_counters());
 				batch.clear();
 				// A large chunk frame does not keep its memory on each connection.
 				if batch.capacity() > 4 * max_batch.max(16 * 1024) {

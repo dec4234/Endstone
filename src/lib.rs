@@ -13,8 +13,7 @@
 //! | `vanilla` | `vanilla` | Vanilla folder layout, Anvil storage, player data, survival. |
 //!
 //! The vanilla parts have more features: `world-generation`, `mobs`, `blocks` and `pvp`. The
-//! engine has the features `velocity` (default), `timings` (default), `rcon`, `prometheus` and
-//! `testing`. The `full` feature turns on all of them.
+//! engine has the features `velocity` (default), `timings` (default), `rcon` and `testing`. The `full` feature turns on all of them.
 //!
 //! The engine does very little by default: it has no worlds and no vanilla mechanics. Add a
 //! plugin that makes instances and listens for `event::PlayerPreJoin` to select the instance of

@@ -524,6 +524,7 @@ function overview() {
 		tile("Players", int(D.players.length), null),
 		tile("Entities", int(entities), `${D.worlds.length} worlds`),
 		tile("Loaded chunks", int(chunks), null),
+		tile("Network out", bytes(D.network.bytes_out / Math.max(D.duration_secs, 1e-9)) + "/s", `${fmt(D.network.packets_out / Math.max(D.duration_secs, 1e-9), 0)} packets/s`),
 		tile("Process memory", bytes(D.system.process_memory_bytes), D.system.memory_total_bytes ? "of " + bytes(D.system.memory_total_bytes) + " total" : null),
 	));
 
@@ -563,6 +564,82 @@ function overview() {
 		root.append(grid);
 		root.append($("p", { class: "note", text: `${D.history.length} entries. Each entry covers one interval and ends at the time on the x axis (time since the timings started).` }));
 	}
+	return root;
+}
+
+// ---------- network ----------
+function network() {
+	const root = $("div");
+	const N = D.network, secs = Math.max(D.duration_secs, 1e-9);
+	const perSec = n => n / secs;
+	root.append($("p", { class: "note", text: "The PLAY packets since the timings started. The connection tasks count them, so packets that the packet guard dropped are not included. The encode time is the work of the connection tasks: frames that the game loop or the chunk workers encoded are in their systems." }));
+	root.append($("div", { class: "tiles" },
+		tile("Packets in", fmt(perSec(N.packets_in), 0) + "/s", `${int(N.packets_in)} total`),
+		tile("Packets out", fmt(perSec(N.packets_out), 0) + "/s", `${int(N.packets_out)} total`),
+		tile("Bandwidth out", bytes(perSec(N.bytes_out)) + "/s", `${bytes(N.bytes_out)} total`),
+		tile("Packets per write", fmt(N.writes ? N.packets_out / N.writes : 0, 1), `${int(N.writes)} socket writes`),
+		tile("Mean packet size", bytes(N.packets_out ? N.bytes_out / N.packets_out : 0), "after compression"),
+		tile("Encode time", fmt(N.encode_nanos / 1e6 / secs, 2) + " ms/s", `${pct(N.encode_nanos / 1e7 / secs, 2)} of one core`),
+		tile("Socket write time", fmt(N.write_nanos / 1e6 / secs, 2) + " ms/s", "encryption and slow clients"),
+		tile("Joins", int(N.connections), "connections to PLAY"),
+	));
+
+	root.append($("h2", { text: "Settings" }), $("div", { class: "card" }, kv([
+		["Compression threshold", N.compression_threshold == null ? "off" : int(N.compression_threshold) + " bytes"],
+		["Compression level", String(N.compression_level)],
+		["Packet batching", N.batch_packets ? `on, up to ${bytes(N.max_batch_bytes)} in one write` : "off"],
+	])));
+
+	root.append($("h2", { text: "History" }));
+	if (!D.history.length) {
+		root.append($("div", { class: "card" }, $("div", { class: "empty", text: "No history entry yet." })));
+	} else {
+		const at = x => duration(x);
+		const len = (h, i) => Math.max(h.at_secs - (i ? D.history[i - 1].at_secs : 0), 1e-9);
+		const series = [
+			["Packets from clients (per second)", (h, i) => h.packets_in / len(h, i), v => fmt(v, 0) + "/s"],
+			["Packets to clients (per second)", (h, i) => h.packets_out / len(h, i), v => fmt(v, 0) + "/s"],
+			["Bandwidth out (KiB/s)", (h, i) => h.bytes_out / 1024 / len(h, i), v => fmt(v, 1) + " KiB/s"],
+			["Bytes out per player (KiB/s)", (h, i) => h.players ? h.bytes_out / 1024 / len(h, i) / h.players : null, v => fmt(v, 1) + " KiB/s"],
+		];
+		const grid = $("div", { class: "small-charts" });
+		for (const [title, get, show] of series) {
+			const points = D.history.map((h, i) => ({ x: h.at_secs, y: get(h, i), label: `<b>${esc(show(get(h, i)))}</b><br>at ${at(h.at_secs)}` }));
+			const last = points[points.length - 1].y;
+			grid.append(chartCard(title, `latest ${last == null ? "-" : show(last)}`, lineChart(points, { title, width: 340, height: 140, xFormat: at })));
+		}
+		root.append(grid);
+	}
+
+	const types = N.sent_types;
+	const maxBytes = Math.max(0, ...types.map(t => t.bytes));
+	root.append($("h2", { text: `Packets to clients by type (${types.length})` }),
+		$("p", { class: "note", text: "Each clientbound packet type, by bytes after compression." }),
+		table(types, [
+			{ key: "name", label: "Packet", left: true, value: r => r.name },
+			{ key: "bytes", label: "Bytes", value: r => r.bytes, render: r => shareCell(r.bytes, maxBytes, bytes(r.bytes)) },
+			{ key: "share", label: "% of bytes", value: r => 100 * r.bytes / Math.max(N.bytes_out, 1), render: r => pct(100 * r.bytes / Math.max(N.bytes_out, 1)) },
+			{ key: "rate", label: "bytes per second", value: r => perSec(r.bytes), render: r => bytes(perSec(r.bytes)) + "/s" },
+			{ key: "packets", label: "Packets", value: r => r.packets, render: r => int(r.packets) },
+			{ key: "pps", label: "per second", value: r => perSec(r.packets), render: r => fmt(perSec(r.packets), 1) },
+			{ key: "size", label: "mean size", value: r => r.bytes / Math.max(r.packets, 1), render: r => bytes(r.bytes / Math.max(r.packets, 1)) },
+		], { sort: "bytes", search: r => r.name, empty: "No packet was sent" }));
+
+	const players = D.players;
+	const conn = r => Math.max(r.connected_secs, 1e-9);
+	const maxRate = Math.max(0, ...players.map(r => r.bytes_out / conn(r)));
+	root.append($("h2", { text: `Players (${players.length})` }),
+		$("p", { class: "note", text: "The counters of each connection since the player joined (not since the timings started)." }),
+		table(players, [
+			{ key: "name", label: "Player", left: true, value: r => r.name },
+			{ key: "rate", label: "bytes out per second", value: r => r.bytes_out / conn(r), render: r => shareCell(r.bytes_out / conn(r), maxRate, bytes(r.bytes_out / conn(r)) + "/s") },
+			{ key: "bytes", label: "Bytes out", value: r => r.bytes_out, render: r => bytes(r.bytes_out) },
+			{ key: "out", label: "packets out/s", value: r => r.packets_out / conn(r), render: r => fmt(r.packets_out / conn(r), 1) },
+			{ key: "in", label: "packets in/s", value: r => r.packets_in / conn(r), render: r => fmt(r.packets_in / conn(r), 1) },
+			{ key: "batch", label: "packets per write", value: r => r.writes ? r.packets_out / r.writes : 0, render: r => fmt(r.writes ? r.packets_out / r.writes : 0, 1) },
+			{ key: "latency", label: "Latency", value: r => r.latency_ms, render: r => int(r.latency_ms) + " ms" },
+			{ key: "connected", label: "Online for", value: r => r.connected_secs, render: r => duration(r.connected_secs) },
+		], { sort: "rate", search: r => r.name, empty: "No player was online" }));
 	return root;
 }
 
@@ -649,6 +726,7 @@ function server() {
 const TABS = [
 	["Overview", overview],
 	["Breakdown", breakdown],
+	["Network", network],
 	["Plugins", plugins],
 	["Worlds", worlds],
 	["Server", server],

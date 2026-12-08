@@ -1,5 +1,5 @@
-//! A very small HTTP/1.1 server for the Prometheus endpoint and the timings web viewer: one GET
-//! request on each connection, then the server closes the connection.
+//! A very small HTTP/1.1 server for the timings web server: one request on each connection, then
+//! the server closes the connection. The server reads no request body.
 
 use log::debug;
 use std::sync::Arc;
@@ -36,9 +36,16 @@ impl Response {
 	}
 }
 
-/// The handler of the requests: it gets the method and the path (without the query) and runs on
-/// the blocking thread pool, so it can read files.
-pub(crate) type Handler = Arc<dyn Fn(&str, &str) -> Response + Send + Sync>;
+/// One request: the method, the path (without the query) and the address of the client.
+pub(crate) struct Request {
+	pub method: String,
+	pub path: String,
+	pub peer: std::net::SocketAddr,
+}
+
+/// The handler of the requests. It runs on the blocking thread pool, so it can read files and
+/// wait.
+pub(crate) type Handler = Arc<dyn Fn(&Request) -> Response + Send + Sync>;
 
 /// The task of a server. Dropping this value stops it.
 pub(crate) struct HttpServer {
@@ -67,7 +74,7 @@ pub(crate) fn serve(listener: TcpListener, name: &'static str, max_connections: 
 			let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
 			let handler = handler.clone();
 			tokio::spawn(async move {
-				if let Err(e) = answer(stream, handler).await {
+				if let Err(e) = answer(stream, addr, handler).await {
 					debug!("{name}: request from {addr} failed: {e}");
 				}
 				drop(permit);
@@ -80,7 +87,7 @@ pub(crate) fn serve(listener: TcpListener, name: &'static str, max_connections: 
 }
 
 /// Read one request and send one response, then close.
-async fn answer(mut stream: TcpStream, handler: Handler) -> std::io::Result<()> {
+async fn answer(mut stream: TcpStream, peer: std::net::SocketAddr, handler: Handler) -> std::io::Result<()> {
 	let mut request = Vec::with_capacity(512);
 	let read = async {
 		let mut buf = [0u8; 1024];
@@ -96,7 +103,12 @@ async fn answer(mut stream: TcpStream, handler: Handler) -> std::io::Result<()> 
 	tokio::time::timeout(REQUEST_TIMEOUT, read).await.map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
 
 	let (method, path) = request_line(&request);
-	let response = tokio::task::spawn_blocking(move || handler(&method, &path))
+	let request = Request {
+		method,
+		path,
+		peer,
+	};
+	let response = tokio::task::spawn_blocking(move || handler(&request))
 		.await
 		.unwrap_or_else(|_| Response::text("500 Internal Server Error", "The handler failed\n"));
 	let head = format!(
@@ -134,8 +146,13 @@ pub(crate) mod tests {
 
 	/// Send a GET request and read the whole response.
 	pub(crate) async fn get(addr: std::net::SocketAddr, path: &str) -> String {
+		request(addr, "GET", path).await
+	}
+
+	/// Send a request with no body and read the whole response.
+	pub(crate) async fn request(addr: std::net::SocketAddr, method: &str, path: &str) -> String {
 		let mut stream = TcpStream::connect(addr).await.unwrap();
-		stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
+		stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
 		let mut response = String::new();
 		stream.read_to_string(&mut response).await.unwrap();
 		response

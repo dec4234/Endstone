@@ -65,14 +65,8 @@ impl Server {
 		if self.config.rcon.enabled || self.config.query.enabled {
 			warn!("RCON or query is enabled in the config, but Scaffolding was built without the `rcon` feature");
 		}
-		#[cfg(feature = "prometheus")]
-		let metrics = crate::prometheus::start(&shared).await?;
-		#[cfg(not(feature = "prometheus"))]
-		if self.config.metrics.enabled {
-			warn!("Metrics are enabled in the config, but Scaffolding was built without the `prometheus` feature");
-		}
 		#[cfg(feature = "timings")]
-		let timings_web = crate::timings_web::start(&self.config.timings).await?;
+		let timings_web = crate::timings_web::start(&shared, &game_tx).await?;
 		#[cfg(not(feature = "timings"))]
 		if !self.config.timings.port.trim().is_empty() {
 			warn!("The timings port is set in the config, but Scaffolding was built without the `timings` feature");
@@ -122,8 +116,6 @@ impl Server {
 		drop(listener);
 		#[cfg(feature = "rcon")]
 		drop(remote);
-		#[cfg(feature = "prometheus")]
-		drop(metrics);
 		#[cfg(feature = "timings")]
 		drop(timings_web);
 

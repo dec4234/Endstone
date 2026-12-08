@@ -5,7 +5,7 @@ Scaffolding is a Rust library for building custom Minecraft Java Edition servers
 ## Workspace
 
 - The root package `scaffolding` is the facade crate. It re-exports `scaffolding-core` and each bundled plugin crate as a module behind a crate feature (`debug`, `admin`, `online`, `skins`, `vanilla`). The `full` feature turns on all features.
-- `crates/scaffolding-core` is the server engine. Keep it free of optional gameplay. Put engine options (`velocity`, `timings`, `rcon`, `prometheus`, `testing`) behind its features.
+- `crates/scaffolding-core` is the server engine. Keep it free of optional gameplay. Put engine options (`velocity`, `timings`, `rcon`, `testing`) behind its features.
 - `crates/` also holds the bundled plugin crates. Each one uses only the public API of `scaffolding-core`:
   - `scaffolding-vanilla`: vanilla mechanics and Anvil storage, with the features `world-generation`, `mobs`, `blocks` and `pvp`.
   - `scaffolding-admin`, `scaffolding-online`, `scaffolding-skins`: administration, online authentication, and skin support.
@@ -21,6 +21,7 @@ Scaffolding is a Rust library for building custom Minecraft Java Edition servers
 - Keep the public API centered on Rust types, typed events, and attachments. Use generational IDs to refer to players, entities, and instances across ticks.
 - Use the public API for normal plugin work and reserve raw packet hooks for protocol-level work.
 - The workspace currently patches Sandstone to `../ironcraft/sandstone`. Run `cargo test --workspace` with that checkout available.
+- To measure the performance of a running server, set `[timings] port` and use the timings HTTP API: `curl -X POST http://127.0.0.1:<port>/api/reset`, then `curl http://127.0.0.1:<port>/api/summary` or `/api/report` (JSON). See [PERFORMANCE.md](PERFORMANCE.md).
 - See [PLAN.md](PLAN.md) for progress and remaining work.
 
 ## Coding Guidelines

@@ -48,9 +48,6 @@ pub struct ServerConfig {
 	pub limits: NetworkLimits,
 	/// The compression level and packet batching (`[network]`).
 	pub network: NetworkConfig,
-	/// The Prometheus metrics endpoint (`[metrics]`). It needs the `prometheus` feature of the
-	/// crate.
-	pub metrics: MetricsConfig,
 	/// The chunk send limits (`[chunks]`).
 	pub chunks: ChunkSendConfig,
 	/// Remote administration with the Source RCON protocol (`[rcon]`). It needs the `rcon`
@@ -85,25 +82,6 @@ impl Default for NetworkConfig {
 			compression_level: 6,
 			batch_packets: true,
 			max_batch_bytes: 64 * 1024,
-		}
-	}
-}
-
-/// A Prometheus endpoint (`GET /metrics`) with the tick time, the TPS, the players, the entities,
-/// the loaded chunks and the packets in and out. It is off by default.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MetricsConfig {
-	pub enabled: bool,
-	/// The TCP address and port. The default is localhost only.
-	pub bind_address: String,
-}
-
-impl Default for MetricsConfig {
-	fn default() -> Self {
-		Self {
-			enabled: false,
-			bind_address: "127.0.0.1:9225".to_string(),
 		}
 	}
 }
@@ -155,11 +133,15 @@ pub struct TimingsConfig {
 	pub verbose: bool,
 	/// The folder of the HTML reports.
 	pub folder: String,
-	/// The TCP port of the web viewer for the reports. Empty (the default): no web viewer, and
-	/// the reports are only local files. The viewer has no authentication, and the reports show
-	/// the player names and the config (without passwords and secrets).
+	/// The TCP port of the timings web server: the report viewer and the
+	/// HTTP API (`/api/...`, see `crate::timings_web`). Empty (the default):
+	/// no web server, and the reports are only local files. The server has no authentication,
+	/// and the reports show the player names and the config (without passwords and secrets).
+	/// The API requests that change the timings or write files are accepted only from the same
+	/// computer.
 	pub port: String,
-	/// The address that the web viewer binds to. The default is all addresses.
+	/// The address that the web server binds to. The default is all addresses. Use `127.0.0.1`
+	/// to keep it on this computer.
 	pub bind_host: String,
 	/// The host name or address in the report links. Empty: `bind_host`, or `localhost` if
 	/// `bind_host` is all addresses. Set it to the address that players use.
@@ -367,7 +349,6 @@ impl Default for ServerConfig {
 			proxy: ProxyConfig::default(),
 			limits: NetworkLimits::default(),
 			network: NetworkConfig::default(),
-			metrics: MetricsConfig::default(),
 			chunks: ChunkSendConfig::default(),
 			rcon: RconConfig::default(),
 			query: QueryConfig::default(),
@@ -415,6 +396,9 @@ mod tests {
 [proxy]
 forwarding = \"velocity\"
 velocity_secret = \"s\"
+# The old metrics section. It is ignored now.
+[metrics]
+enabled = true
 ",
 		)
 		.unwrap();
@@ -424,7 +408,6 @@ velocity_secret = \"s\"
 		assert!(!old.accepts_transfers);
 		assert_eq!(old.network.compression_level, 6);
 		assert!(old.network.batch_packets);
-		assert!(!old.metrics.enabled);
 		assert!(old.timings.enabled);
 		assert_eq!(old.timings.web_port().unwrap(), None);
 	}

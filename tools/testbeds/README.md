@@ -18,7 +18,7 @@ cargo run -p scaffolding-testbeds --bin entities
 | [network](network.rs) | Proxy forwarding, transfer policy, cookies, and tick metrics. |
 | [pathfinding](pathfinding.rs) | Maze and obstacle navigation, replanning after block changes, and search budgets. |
 | [player_bots](player_bots.rs) | Server-side player NPC load test with an adjustable crowd. Use `--release` for timing. |
-| [scale](scale.rs) | The scale benchmark: 10 flat instances, logs of TPS, tick time, memory, and CPU, the timings report, and Prometheus metrics. Use `--release`. See [PERFORMANCE.md](../../PERFORMANCE.md). |
+| [scale](scale.rs) | The scale benchmark: 10 flat instances, logs of TPS, tick time, memory, and CPU, the timings report, and the timings web server on port 9225 (the report viewer and the timings API). Use `--release`. See [PERFORMANCE.md](../../PERFORMANCE.md). |
 | [pvp](pvp.rs) | Modern and legacy melee, projectiles, shields, and totems. |
 | [survival](survival.rs) | Environmental damage, food, status effects, difficulty, and hurt cooldown. |
 | [templates](templates.rs) | Map round-trips, schematic pasting, and resetting independent arena copies. |

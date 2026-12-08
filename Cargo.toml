@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "prometheus", "timings", "debug", "admin", "online", "skins", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
+full = ["velocity", "rcon", "timings", "debug", "admin", "online", "skins", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -27,9 +27,8 @@ full = ["velocity", "rcon", "prometheus", "timings", "debug", "admin", "online",
 velocity = ["scaffolding-core/velocity"]
 # The RCON server and the query server, in `[rcon]` and `[query]` of the config.
 rcon = ["scaffolding-core/rcon"]
-# The Prometheus metrics endpoint, in `[metrics]` of the config.
-prometheus = ["scaffolding-core/prometheus"]
-# `/timings`, `ctx.timings()`, the HTML reports and their web viewer, in `[timings]` of the config.
+# `/timings`, `ctx.timings()`, the HTML reports, and the timings web server (the report viewer
+# and an HTTP API), in `[timings]` of the config.
 timings = ["scaffolding-core/timings"]
 # `scaffolding::testing`: a game context, test players and one tick, for the tests of plugins.
 testing = ["scaffolding-core/testing"]
@@ -66,23 +65,15 @@ scaffolding-skins = { workspace = true, optional = true }
 scaffolding-vanilla = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The examples use the optional features. A dev-dependency on this package turns them on for the
+# examples, so `cargo run --example <name>` needs no `--features`. A library build keeps its
+# own features.
+scaffolding = { path = ".", features = ["full"] }
 scaffolding-example-tools.workspace = true
 tokio.workspace = true
 log.workspace = true
 simple_logger.workspace = true
 anyhow.workspace = true
-
-[[example]]
-name = "vanilla"
-required-features = ["vanilla", "world-generation", "blocks"]
-
-[[example]]
-name = "world_generation"
-required-features = ["world-generation"]
-
-[[example]]
-name = "server_plugins"
-required-features = ["admin", "online", "skins"]
 
 [workspace.dependencies]
 # The library crates use no default features of each other, so a server picks its own features.

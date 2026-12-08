@@ -1772,6 +1772,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
+ "scaffolding",
  "scaffolding-admin",
  "scaffolding-core",
  "scaffolding-debug",

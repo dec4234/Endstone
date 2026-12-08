@@ -23,10 +23,9 @@ Add `scaffolding` to your server. The engine is always on. Turn on other parts w
 | Feature | What it adds |
 | --- | --- |
 | `velocity` (default) | Velocity modern forwarding. |
-| `timings` (default) | `/timings` and the HTML timings reports. |
+| `timings` (default) | `/timings`, the HTML timings reports, and the timings web server (report viewer, HTTP API). |
 | `debug` (default) | `scaffolding::debug`: the debug scoreboard. |
 | `rcon` | The RCON server and the query server. |
-| `prometheus` | The Prometheus metrics endpoint. |
 | `admin` | `scaffolding::admin`: operator commands, bans, and the whitelist. |
 | `online` | `scaffolding::online`: online mode with Mojang authentication. |
 | `skins` | `scaffolding::skins`: skins for players and NPCs. |
