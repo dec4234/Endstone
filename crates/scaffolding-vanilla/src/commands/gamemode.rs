@@ -20,16 +20,6 @@ pub fn game_mode_command(allow_target: bool) -> CommandNode {
 	literal("gamemode").then(mode)
 }
 
-/// The vanilla name of a game mode in messages, for example `Creative Mode`.
-fn mode_name(mode: GameMode) -> &'static str {
-	match mode {
-		GameMode::Survival => "Survival Mode",
-		GameMode::Creative => "Creative Mode",
-		GameMode::Adventure => "Adventure Mode",
-		GameMode::Spectator => "Spectator Mode",
-	}
-}
-
 fn set_game_mode(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
 	let mode = match cmd.args.string("gamemode") {
 		Some("survival") => GameMode::Survival,
@@ -39,7 +29,7 @@ fn set_game_mode(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
 		_ => return Err("Specify a game mode".into()),
 	};
 	let targets = players(ctx, cmd, "target")?;
-	let name = mode_name(mode);
+	let name = mode.display_name();
 	for target in targets {
 		let Some(player) = ctx.players.get_mut(target) else { continue };
 		// As in vanilla, a player who already has the game mode gets no change and no message.

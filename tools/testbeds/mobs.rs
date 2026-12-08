@@ -276,7 +276,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(DeathPlugin::new())
 		.plugin(MobsPlugin::new())
 		.plugin(BlocksPlugin)
-		.plugin(ExampleTools)
+		.plugin(ExampleTools::new())
 		.plugin(LoggingPlugin)
 		.build()
 		.run()

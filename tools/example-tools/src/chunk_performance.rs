@@ -79,7 +79,7 @@ mod tests {
 	#[test]
 	fn action_bar_is_opt_in_and_clears_when_disabled() {
 		let mut ctx = testing::context();
-		ExampleTools.on_enable(&mut ctx);
+		ExampleTools::new().on_enable(&mut ctx);
 		let instance = ctx.instances.add(Instance::new(DimensionType::OVERWORLD, VoidGenerator));
 		let spawn = Vec3::new(0.5, 64.0, 0.5);
 		let (alex, mut enabled_client) = testing::add_player(&mut ctx, "Alex", instance, spawn, GameMode::Creative);

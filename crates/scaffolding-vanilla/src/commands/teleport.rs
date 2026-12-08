@@ -27,13 +27,15 @@ pub fn teleport_command(name: &str) -> CommandNode {
 				.then(argument("facing_location", ArgumentType::Coordinates).executes(to_pos))
 				.then(literal("entity").then(facing_entity)),
 		);
-	literal(name).then(argument("location", ArgumentType::Coordinates).executes(to_pos)).then(
-		entity_argument("targets", false)
-			.executes(to_ent)
-			.then(entity_argument("destination", true).executes(to_ent))
-			.then(location),
-	)
-	.permission(2)
+	literal(name)
+		.then(argument("location", ArgumentType::Coordinates).executes(to_pos))
+		.then(
+			entity_argument("targets", false)
+				.executes(to_ent)
+				.then(entity_argument("destination", true).executes(to_ent))
+				.then(location),
+		)
+		.permission(2)
 }
 
 fn entity_argument(name: &str, single: bool) -> CommandNode {

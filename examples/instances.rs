@@ -89,5 +89,5 @@ impl Plugin for Instances {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Instances).plugin(ExampleTools).build().run().await
+	Server::builder(config).plugin(Instances).plugin(ExampleTools::new().operator_by_default()).build().run().await
 }

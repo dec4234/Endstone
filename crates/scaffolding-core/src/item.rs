@@ -381,7 +381,7 @@ impl ItemStack {
 	///
 	/// Only these components are written: `custom_data`, `max_stack_size`, `max_damage`,
 	/// `damage`, `unbreakable`, `custom_name`, `item_name`, `item_model`, `lore`,
-	/// `custom_model_data` and `enchantment_glint_override`. Other components are not saved yet.
+	/// `custom_model_data`, `enchantment_glint_override` and `map_id`. Other components are not saved yet.
 	pub fn to_nbt(&self) -> NbtCompound {
 		let mut nbt = NbtCompound::new_no_name();
 		nbt.add("id", self.name());
@@ -411,6 +411,7 @@ impl ItemStack {
 					("minecraft:custom_model_data", NbtTag::Compound(c))
 				}
 				StructuredComponent::EnchantmentGlintOverride(glint) => ("minecraft:enchantment_glint_override", NbtTag::Byte(*glint as i8)),
+				StructuredComponent::MapId(id) => ("minecraft:map_id", NbtTag::Int(id.0)),
 				other => {
 					debug!("The component {} of a {} is not saved", other.variant_id(), self.name());
 					continue;
@@ -455,6 +456,7 @@ impl ItemStack {
 				("minecraft:custom_data", NbtTag::Compound(c)) => StructuredComponent::CustomData(c.clone()),
 				("minecraft:max_stack_size", NbtTag::Int(v)) => StructuredComponent::MaxStackSize(VarInt(*v)),
 				("minecraft:max_damage", NbtTag::Int(v)) => StructuredComponent::MaxDamage(VarInt(*v)),
+				("minecraft:map_id", NbtTag::Int(v)) => StructuredComponent::MapId(VarInt(*v)),
 				("minecraft:damage", NbtTag::Int(v)) => StructuredComponent::Damage(VarInt(*v)),
 				("minecraft:unbreakable", _) => StructuredComponent::Unbreakable,
 				("minecraft:custom_name", tag) => match TextComponent::try_from(tag.clone()) {

@@ -24,6 +24,16 @@ impl GameMode {
 		}
 	}
 
+	/// The vanilla name in messages, for example `Creative Mode`.
+	pub fn display_name(self) -> &'static str {
+		match self {
+			GameMode::Survival => "Survival Mode",
+			GameMode::Creative => "Creative Mode",
+			GameMode::Adventure => "Adventure Mode",
+			GameMode::Spectator => "Spectator Mode",
+		}
+	}
+
 	pub fn from_id(id: i32) -> Option<Self> {
 		match id {
 			0 => Some(GameMode::Survival),

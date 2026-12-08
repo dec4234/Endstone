@@ -300,9 +300,7 @@ impl Lists {
 	/// True if the whitelist lets the player join: the whitelist is off, the player is on it, or
 	/// the player is an operator.
 	pub fn whitelist_allows(&self, uuid: Uuid, name: &str) -> bool {
-		!self.settings.whitelist_enabled
-			|| self.whitelist.iter().any(|w| matches_player(w.uuid, &w.name, uuid, name))
-			|| self.ops.iter().any(|o| matches_player(o.uuid, &o.name, uuid, name))
+		!self.settings.whitelist_enabled || self.whitelist.iter().any(|w| matches_player(w.uuid, &w.name, uuid, name)) || self.ops.iter().any(|o| matches_player(o.uuid, &o.name, uuid, name))
 	}
 
 	/// Remove the expired bans. Returns the lists that changed.

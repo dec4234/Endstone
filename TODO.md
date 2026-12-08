@@ -15,3 +15,4 @@
   - custom biomes
 - misc
   - creative pick block
+  - map api

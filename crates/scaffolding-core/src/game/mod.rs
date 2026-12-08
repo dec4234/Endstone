@@ -37,7 +37,7 @@ use crate::player::store::SavedAttachments;
 use crate::player::{Hand, Location, PlayerId, PlayerSpawn, Players, Vec3};
 use crate::plugin::PluginManager;
 use crate::scheduler::Scheduler;
-use crate::ui::{BossBars, Scoreboard, TabList, Teams};
+use crate::ui::{BossBars, Maps, Scoreboard, TabList, Teams};
 use log::{debug, error, info, warn};
 use sandstone::protocol::game::player::ClientStatusAction;
 use sandstone::protocol::packets::{ClientboundKeepAlivePacket, DisconnectPlayPacket, Packet};
@@ -104,6 +104,8 @@ pub struct GameContext {
 	pub boss_bars: BossBars,
 	/// The custom entries of the tab list.
 	pub tab_list: TabList,
+	/// The maps: the pictures of filled map items. See `ui::map`.
+	pub maps: Maps,
 	pub tick: u64,
 	/// The tick times and the packet counts. See `metrics`.
 	metrics: TickMetrics,
@@ -152,6 +154,7 @@ impl GameContext {
 			teams: Teams::default(),
 			boss_bars: BossBars::default(),
 			tab_list: TabList::default(),
+			maps: Maps::default(),
 			tick: 0,
 			metrics: TickMetrics::default(),
 			queue: Vec::new(),
@@ -389,6 +392,7 @@ impl GameContext {
 				}
 			}
 			Packet::SetCreativeModeSlot(p) => self.handle_creative_slot(id, p.slot, &p.clicked_item),
+			Packet::ChangeGameMode(p) => self.handle_change_game_mode(id, p.gamemode),
 			Packet::ClickContainer(p) => self.handle_click(id, p),
 			Packet::CloseContainerServer(p) => self.handle_close_window(id, p.window_id.0),
 			Packet::Interact(p) => {
@@ -422,6 +426,24 @@ impl GameContext {
 			Packet::ClientTickEnd(_) => {}
 			other => debug!("Unhandled packet from {}: {other:?}", player.name),
 		}
+	}
+
+	/// The game mode switcher (F3 + F4). Like vanilla, only a player with permission level 2 or
+	/// more can use it, and the player gets the message of `/gamemode`.
+	fn handle_change_game_mode(&mut self, id: PlayerId, mode: u8) {
+		let Some(player) = self.players.get_mut(id) else { return };
+		let Some(mode) = crate::player::gamemode::GameMode::from_id(i32::from(mode)) else { return };
+		if player.permission_level() < 2 {
+			warn!("{} tried to change the game mode without permission", player.name);
+			return;
+		}
+		if player.game_mode == mode {
+			return;
+		}
+		player.set_game_mode(mode);
+		let text = format!("Set own game mode to {}", mode.display_name());
+		info!("[{}: {text}]", player.name);
+		player.send_message(text);
 	}
 
 	/// Like vanilla, kick a player who sends a chat message or a command that is too long or that
@@ -831,6 +853,7 @@ impl GameContext {
 		ctx.timed("inventories", Self::sync_inventories);
 		ctx.timed("entity sync", Self::sync_entities);
 		ctx.timed("player UI", Self::sync_ui);
+		ctx.timed("maps", |ctx| ctx.maps.sync(&ctx.players));
 		if tick.is_multiple_of(CHUNK_UNLOAD_INTERVAL) {
 			ctx.timed("chunk unloading", Self::unload_unused_chunks);
 		}
@@ -1124,5 +1147,26 @@ pub(crate) mod tests {
 
 		walk(&mut ctx, player, 3.0, 3.0);
 		assert_eq!(ctx.players.get(player).unwrap().position.x, 3.0);
+	}
+
+	fn switch_game_mode(ctx: &mut GameContext, player: PlayerId, mode: GameMode) {
+		let packet = sandstone::protocol::packets::ChangeGameModePacket::new(mode.id() as u8);
+		ctx.handle_packet(player, Packet::ChangeGameMode(packet));
+	}
+
+	#[test]
+	fn game_mode_switcher_needs_permission_level_2() {
+		let (mut ctx, player, _, mut rx) = setup(1);
+		packets(&mut rx);
+
+		switch_game_mode(&mut ctx, player, GameMode::Survival);
+		assert_eq!(ctx.players.get(player).unwrap().game_mode, GameMode::Creative);
+		assert!(packets(&mut rx).is_empty());
+
+		ctx.set_permission_level(player, 2);
+		packets(&mut rx);
+		switch_game_mode(&mut ctx, player, GameMode::Survival);
+		assert_eq!(ctx.players.get(player).unwrap().game_mode, GameMode::Survival);
+		assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::GameEvent(_))), 1);
 	}
 }

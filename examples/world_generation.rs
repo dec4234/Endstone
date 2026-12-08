@@ -34,6 +34,7 @@ use scaffolding::instance::dimension::DimensionType;
 use scaffolding::instance::generator::biome_name;
 use scaffolding::player::gamemode::GameMode;
 use scaffolding::plugin::builtin::LoggingPlugin;
+use scaffolding::vanilla::VanillaCommandsPlugin;
 use scaffolding::vanilla::commands::locate_command;
 use scaffolding::vanilla::storage::LevelStorage;
 use scaffolding::vanilla::storage::anvil::AnvilChunkLoader;
@@ -191,8 +192,9 @@ async fn main() -> anyhow::Result<()> {
 			templates,
 			storage: storage.clone(),
 		})
+		.plugin(VanillaCommandsPlugin::new())
 		.plugin(LoggingPlugin)
-		.plugin(ExampleTools)
+		.plugin(ExampleTools::new().operator_by_default())
 		.build()
 		.run()
 		.await;

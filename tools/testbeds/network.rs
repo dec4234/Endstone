@@ -107,5 +107,5 @@ async fn main() -> anyhow::Result<()> {
 	config.accepts_transfers = !args.iter().any(|a| a == "--no-transfers");
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	log::info!("Forwarding: {:?}. Accepts transfers: {}.", config.proxy.forwarding, config.accepts_transfers);
-	Server::builder(config).plugin(Network).plugin(ExampleTools).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(Network).plugin(ExampleTools::new()).plugin(LoggingPlugin).build().run().await
 }

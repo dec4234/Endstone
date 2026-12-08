@@ -18,7 +18,7 @@
 use super::climate::{Parameter, quantize};
 use super::reference::{HeightmapRules, has_fluid};
 use super::sampler::{Sampler, SamplerContext};
-use sandstone::protocol::game::world::block_physics::collision_shape;
+pub use crate::respawn::is_top_face_full;
 use scaffolding_core::{Chunk, ChunkPos};
 use std::sync::Arc;
 
@@ -151,32 +151,6 @@ pub fn find_spawn_position(samplers: &SpawnSamplers, targets: &[SpawnTarget]) ->
 	finder.radial_search(2048.0, 512.0);
 	finder.radial_search(512.0, 32.0);
 	finder.location
-}
-
-/// `Block.isFaceFull(state.getCollisionShape(level, pos), Direction.UP)`: the collision boxes
-/// that touch the top of the block cover the whole top face. A state with no shape data counts as
-/// a full block.
-pub fn is_top_face_full(state: i32) -> bool {
-	const EPSILON: f64 = 1.0e-7;
-	let Some(shape) = collision_shape(state) else { return true };
-	let top: Vec<[f64; 4]> = shape.iter().filter(|b| b[4] >= 1.0 - EPSILON).map(|b| [b[0], b[2], b[3], b[5]]).collect();
-	if top.is_empty() {
-		return false;
-	}
-	// The face is full if each cell of the grid of the box edges is in a box.
-	let mut xs: Vec<f64> = top.iter().flat_map(|b| [b[0], b[2]]).chain([0.0, 1.0]).filter(|v| (0.0..=1.0).contains(v)).collect();
-	let mut zs: Vec<f64> = top.iter().flat_map(|b| [b[1], b[3]]).chain([0.0, 1.0]).filter(|v| (0.0..=1.0).contains(v)).collect();
-	for v in [&mut xs, &mut zs] {
-		v.sort_by(f64::total_cmp);
-		v.dedup();
-	}
-	xs.windows(2).all(|x| {
-		let cx = (x[0] + x[1]) / 2.0;
-		zs.windows(2).all(|z| {
-			let cz = (z[0] + z[1]) / 2.0;
-			top.iter().any(|b| b[0] <= cx && cx <= b[2] && b[1] <= cz && cz <= b[3])
-		})
-	})
 }
 
 /// `PlayerSpawnFinder.getSpawnPosInChunk` for a dimension without a ceiling: the first column (X

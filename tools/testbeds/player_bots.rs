@@ -148,5 +148,5 @@ impl Plugin for PlayerBots {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(PlayerBots).plugin(ExampleTools).build().run().await
+	Server::builder(config).plugin(PlayerBots).plugin(ExampleTools::new()).build().run().await
 }

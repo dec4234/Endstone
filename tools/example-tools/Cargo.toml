@@ -9,7 +9,6 @@ publish = false
 [dependencies]
 scaffolding-core.workspace = true
 scaffolding-debug.workspace = true
-scaffolding-vanilla.workspace = true
 
 [dev-dependencies]
 scaffolding-core = { workspace = true, features = ["testing"] }

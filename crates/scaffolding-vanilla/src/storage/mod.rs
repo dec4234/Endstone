@@ -6,6 +6,7 @@
 //!   session.lock                            locked while a server uses the level
 //!   dimensions/<namespace>/<path>/region/   the region files of each dimension (Anvil)
 //!   players/data/<uuid>.dat                 player data (gzip NBT)
+//!   data/minecraft/maps/<id>.dat            maps, and last_id.dat (see `crate::maps`)
 //! ```
 
 pub mod anvil;
@@ -326,7 +327,14 @@ mod tests {
 
 	#[test]
 	fn paths_without_a_folder_name_are_refused() {
-		let mut paths = vec![PathBuf::new(), PathBuf::from("."), PathBuf::from(".."), PathBuf::from("world/.."), PathBuf::from("/"), std::env::temp_dir().join("..")];
+		let mut paths = vec![
+			PathBuf::new(),
+			PathBuf::from("."),
+			PathBuf::from(".."),
+			PathBuf::from("world/.."),
+			PathBuf::from("/"),
+			std::env::temp_dir().join(".."),
+		];
 		if cfg!(windows) {
 			paths.extend([PathBuf::from("C:\\"), PathBuf::from("\\")]);
 		}
@@ -384,8 +392,19 @@ mod tests {
 	fn symlink_dir(target: &Path, link: &Path) -> bool {
 		#[cfg(windows)]
 		let result = std::os::windows::fs::symlink_dir(target, link).or_else(|e| {
-			let status = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).stdout(std::process::Stdio::null()).status()?;
-			if status.success() { Ok(()) } else { Err(e) }
+			let status = std::process::Command::new("cmd")
+				.arg("/C")
+				.arg("mklink")
+				.arg("/J")
+				.arg(link)
+				.arg(target)
+				.stdout(std::process::Stdio::null())
+				.status()?;
+			if status.success() {
+				Ok(())
+			} else {
+				Err(e)
+			}
 		});
 		#[cfg(unix)]
 		let result = std::os::unix::fs::symlink(target, link);

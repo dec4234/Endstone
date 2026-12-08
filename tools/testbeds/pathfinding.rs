@@ -288,5 +288,5 @@ impl Plugin for Pathfinding {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(ExampleTools).plugin(Pathfinding).plugin(LoggingPlugin).build().run().await
+	Server::builder(config).plugin(ExampleTools::new()).plugin(Pathfinding).plugin(LoggingPlugin).build().run().await
 }

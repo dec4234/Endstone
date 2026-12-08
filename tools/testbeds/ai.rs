@@ -481,7 +481,7 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(AiTestbed)
 		.plugin(SurvivalPlugin::new())
 		.plugin(PvpPlugin::default())
-		.plugin(ExampleTools)
+		.plugin(ExampleTools::new())
 		.plugin(LoggingPlugin)
 		.build()
 		.run()

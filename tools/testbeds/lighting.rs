@@ -20,6 +20,7 @@ use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding::player::gamemode::GameMode;
 use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{AIR, BEDROCK, DIRT, GLASS, GRASS_BLOCK, STONE};
+use scaffolding::vanilla::VanillaCommandsPlugin;
 use scaffolding::{BlockPos, GameContext, Instance, InstanceId, Lighting, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent};
 use scaffolding_example_tools::ExampleTools;
 
@@ -140,5 +141,12 @@ impl Plugin for Lights {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(Lights).plugin(ExampleTools).plugin(LoggingPlugin).build().run().await
+	Server::builder(config)
+		.plugin(Lights)
+		.plugin(VanillaCommandsPlugin::new())
+		.plugin(ExampleTools::new().operator_by_default())
+		.plugin(LoggingPlugin)
+		.build()
+		.run()
+		.await
 }

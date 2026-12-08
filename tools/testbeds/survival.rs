@@ -37,7 +37,7 @@ use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK};
 use scaffolding::vanilla::effects::{self, Effect, EffectType};
 use scaffolding::vanilla::survival::{Difficulty, SurvivalRules, environment, hunger};
-use scaffolding::vanilla::{BlocksPlugin, DeathPlugin, SurvivalPlugin};
+use scaffolding::vanilla::{BlocksPlugin, DeathPlugin, SurvivalPlugin, VanillaCommandsPlugin};
 use scaffolding::{BlockPos, EntityRef, GameContext, Instance, ItemStack, PlayerId, Plugin, Priority, Server, ServerConfig, TextColor, TextComponent};
 use scaffolding_example_tools::ExampleTools;
 
@@ -281,7 +281,8 @@ async fn main() -> anyhow::Result<()> {
 		.plugin(SurvivalPlugin::new())
 		.plugin(DeathPlugin::new())
 		.plugin(BlocksPlugin)
-		.plugin(ExampleTools)
+		.plugin(VanillaCommandsPlugin::new())
+		.plugin(ExampleTools::new().operator_by_default())
 		.plugin(LoggingPlugin)
 		.build()
 		.run()

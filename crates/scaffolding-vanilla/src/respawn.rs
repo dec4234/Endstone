@@ -20,14 +20,15 @@
 
 use crate::explosion;
 use scaffolding_core::event::{PlayerInteractBlock, PlayerRespawn};
-use scaffolding_core::instance::block::{block_name, property, with_property};
-use scaffolding_core::instance::dimension::DimensionKey;
+use scaffolding_core::instance::block::{block_name, is_air, is_fluid, property, with_property};
+use scaffolding_core::instance::dimension::{DimensionKey, DimensionType};
 use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::sandstone::protocol::game::world::block_physics::collision_shape;
+use scaffolding_core::sandstone::protocol::game::world::block_states::AIR;
 use scaffolding_core::sandstone::protocol::packets::packet_parts::GameEventType;
 use scaffolding_core::sandstone::protocol::packets::{GameEventPacket, Packet};
 use scaffolding_core::sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtIntArray, NbtTag};
-use scaffolding_core::{BlockPos, Cancellable, GameContext, Instance, InstanceId, PlayerId, Plugin, Priority, SavedAttachment, TextComponent, Vec3};
+use scaffolding_core::{BlockPos, Cancellable, ChunkPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Priority, SavedAttachment, TextComponent, Vec3};
 
 /// The vanilla power of an exploding bed or respawn anchor.
 pub const EXPLOSION_POWER: f32 = 5.0;
@@ -252,6 +253,63 @@ fn can_stand(world: &Instance, feet: BlockPos) -> bool {
 			.is_some_and(|state| collision_shape(state).is_none_or(|s| s.is_empty()) && !crate::survival::environment::is_water(state) && block_name(state) != Some("minecraft:lava"))
 	};
 	solid(feet.offset(0, -1, 0)) && free(feet) && free(feet.offset(0, 1, 0))
+}
+
+/// True if the collision boxes that touch the top of the block cover the whole top face (vanilla
+/// `Block.isFaceFull(shape, Direction.UP)`). A state with no shape data counts as a full block.
+pub fn is_top_face_full(state: i32) -> bool {
+	const EPSILON: f64 = 1.0e-7;
+	let Some(shape) = collision_shape(state) else { return true };
+	let top: Vec<[f64; 4]> = shape.iter().filter(|b| b[4] >= 1.0 - EPSILON).map(|b| [b[0], b[2], b[3], b[5]]).collect();
+	if top.is_empty() {
+		return false;
+	}
+	// The face is full if each cell of the grid of the box edges is in a box.
+	let mut xs: Vec<f64> = top.iter().flat_map(|b| [b[0], b[2]]).chain([0.0, 1.0]).filter(|v| (0.0..=1.0).contains(v)).collect();
+	let mut zs: Vec<f64> = top.iter().flat_map(|b| [b[1], b[3]]).chain([0.0, 1.0]).filter(|v| (0.0..=1.0).contains(v)).collect();
+	for v in [&mut xs, &mut zs] {
+		v.sort_by(f64::total_cmp);
+		v.dedup();
+	}
+	xs.windows(2).all(|x| {
+		let cx = (x[0] + x[1]) / 2.0;
+		zs.windows(2).all(|z| {
+			let cz = (z[0] + z[1]) / 2.0;
+			top.iter().any(|b| b[0] <= cx && cx <= b[2] && b[1] <= cz && cz <= b[3])
+		})
+	})
+}
+
+/// The position for a player at the world spawn of an instance. Vanilla
+/// (`PlayerSpawnFinder.getOverworldRespawnPos`) does not use the Y of the world spawn in a
+/// dimension with no ceiling: the player stands on the highest block with a full top face in the
+/// spawn column. This loads the spawn chunk.
+///
+/// The result is the spawn point itself in the nether, and when the column has a liquid above
+/// the highest full block or has no full block.
+pub fn world_spawn_position(world: &mut Instance) -> Vec3 {
+	let spawn = world.spawn;
+	if world.dimension_type.name == DimensionType::THE_NETHER.name {
+		return spawn.position();
+	}
+	let chunk = world.load_chunk(ChunkPos::of_block(spawn.x, spawn.z));
+	let (x, z) = (spawn.x.rem_euclid(16) as u8, spawn.z.rem_euclid(16) as u8);
+	let surface = (chunk.min_y()..chunk.max_y()).rev().find_map(|y| {
+		let state = chunk.block(x, y, z).unwrap_or(AIR);
+		if is_air(state) {
+			None
+		} else if is_fluid(state) {
+			Some(None)
+		} else if is_top_face_full(state) {
+			Some(Some(y + 1))
+		} else {
+			None
+		}
+	});
+	match surface.flatten() {
+		Some(y) => Vec3::new(spawn.x as f64 + 0.5, y as f64, spawn.z as f64 + 0.5),
+		None => spawn.position(),
+	}
 }
 
 /// A safe place to stand next to the blocks `parts` (vanilla `findStandUpPosition`, in a

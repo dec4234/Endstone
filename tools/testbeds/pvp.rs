@@ -84,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
 	};
 	Server::builder(config)
 		.plugin(Arena)
-		.plugin(ExampleTools)
+		.plugin(ExampleTools::new())
 		.plugin(SurvivalPlugin::new())
 		.plugin(PvpPlugin {
 			style,

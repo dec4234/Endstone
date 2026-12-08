@@ -176,5 +176,5 @@ async fn main() -> anyhow::Result<()> {
 		instances: arg(&args, "--instances").unwrap_or(10),
 		process,
 	};
-	Server::builder(config).plugin(scale).plugin(ExampleTools).build().run().await
+	Server::builder(config).plugin(scale).plugin(ExampleTools::new()).build().run().await
 }

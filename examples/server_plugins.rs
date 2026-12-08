@@ -1,23 +1,19 @@
 //! The plugin crates: the vanilla operator commands (`scaffolding-vanilla`), the other operator
-//! commands (`scaffolding-admin`), online mode (`scaffolding-online`) and skins
-//! (`scaffolding-skins`), with an NPC that has a skin.
+//! commands (`scaffolding-admin`) and skins (`scaffolding-skins`), with an NPC that has a skin.
 //!
-//! Run: `cargo run --features full --example server_plugins` (offline mode) or
-//! `cargo run --features full --example server_plugins -- --online` (online mode: only real Minecraft accounts
-//! can join). Put your name in `ops.json` with `/op <name>` from the console. Then in the game:
+//! Run: `cargo run --features full --example server_plugins`. Each player is an operator. Then in the game:
 //! - `/gamemode creative`, `/tp ~ ~10 ~`, `/say hello`, `/broadcast Restart in 5 minutes`.
 //! - `/ban <player> [reason]`, `/tempban <player> 1h`, `/pardon <player>`, `/banlist`.
 //! - `/whitelist on`, `/whitelist add <player>`, `/op <player>`, `/deop <player>`.
 //! - `/skin set Notch`, `/skin reset`.
 //! - Right-click the NPC "Guide": it takes the skin of your account.
 //!
-//! In offline mode, each player gets the Mojang skin of the account with the same name.
+//! Each player gets the Mojang skin of the account with the same name.
 
 use scaffolding::admin::AdminPlugin;
 use scaffolding::event::PlayerPreJoin;
 use scaffolding::instance::dimension::DimensionType;
 use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
-use scaffolding::online::OnlineModePlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use scaffolding::skins::SkinsPlugin;
 use scaffolding::vanilla::VanillaCommandsPlugin;
@@ -73,16 +69,13 @@ impl Plugin for World {
 async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	let online = std::env::args().any(|a| a == "--online");
-
-	let mut server = Server::builder(config)
-		.plugin(ExampleTools)
+	Server::builder(config)
+		.plugin(ExampleTools::new().operator_by_default())
 		.plugin(World)
 		.plugin(VanillaCommandsPlugin::new())
 		.plugin(AdminPlugin::new())
-		.plugin(SkinsPlugin::new());
-	if online {
-		server = server.plugin(OnlineModePlugin::new());
-	}
-	server.build().run().await
+		.plugin(SkinsPlugin::new())
+		.build()
+		.run()
+		.await
 }

@@ -22,7 +22,7 @@ cargo run --release --features full --example vanilla
 | [instances](instances.rs) | Move between a lobby, an arena, and the End, and inspect the current world with `/where`. |
 | [blocks](blocks.rs) | Set blocks, protect an area, orient placed logs, and inspect chunk streaming with `/chunks`. |
 | [vanilla](vanilla.rs) | Open a vanilla-style world with persistent data and vanilla commands. Operators can use `/pregen <radius>` to persist a square of chunks. |
-| [server_plugins](server_plugins.rs) | Add administration, optional online authentication, and player and NPC skins. |
+| [server_plugins](server_plugins.rs) | Add administration commands and player and NPC skins. |
 | [world_generation](world_generation.rs) | Explore the vanilla Overworld (terrain, caves, ores, snow and ice, and the world spawn), a flat Nether, and the End with its features from one world seed. |
 | [player_ui](player_ui.rs) | Show a sidebar, a boss bar countdown, titles, the tab list, teams, sounds, particles, holograms and a dialog form. |
 

@@ -54,7 +54,7 @@ use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding::player::gamemode::GameMode;
 use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, DIRT, GRASS_BLOCK, OAK_SLAB, STONE, STONE_BRICKS};
-use scaffolding::vanilla::DeathPlugin;
+use scaffolding::vanilla::{DeathPlugin, VanillaCommandsPlugin};
 use scaffolding::{
 	BlockPos, Entity, EntityBehavior, EntityId, EntityRef, EntityType, GameContext, Hand, Instance, InstanceId, ItemStack, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3,
 };
@@ -445,7 +445,8 @@ async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	Server::builder(config)
-		.plugin(ExampleTools)
+		.plugin(VanillaCommandsPlugin::new())
+		.plugin(ExampleTools::new().operator_by_default())
 		.plugin(Entities)
 		.plugin(DeathPlugin::new())
 		.plugin(LoggingPlugin)

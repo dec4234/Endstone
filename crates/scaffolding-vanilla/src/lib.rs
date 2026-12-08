@@ -5,7 +5,8 @@
 //! holds `session.lock`, and saves player data, so each player comes back where the player left.
 //! A player respawns in the overworld. `VanillaCommandsPlugin` (see `commands`) adds the vanilla
 //! commands, with the bans, the operators and the whitelist in the vanilla files (see `lists`).
-//! `DeathPlugin` (see `death`) adds the death messages and the item drops.
+//! `DeathPlugin` (see `death`) adds the death messages and the item drops. `MapsPlugin` (see
+//! `maps`) adds the vanilla maps.
 //! `SurvivalPlugin` (see `survival`) adds fall damage, hunger, eating, the damage of the world
 //! and the status effects (see `effects`). `BlocksPlugin` (see `blocks`) adds the vanilla
 //! placement rules: fences and walls connect, doors have two halves and open, and torches hang
@@ -24,6 +25,7 @@ pub mod explosion;
 #[cfg(feature = "mobs")]
 pub mod lightning;
 pub mod lists;
+pub mod maps;
 #[cfg(feature = "mobs")]
 pub mod mobs;
 pub mod potion;
@@ -39,6 +41,7 @@ pub mod worldgen;
 pub use blocks::BlocksPlugin;
 pub use commands::VanillaCommandsPlugin;
 pub use death::DeathPlugin;
+pub use maps::MapsPlugin;
 #[cfg(feature = "mobs")]
 pub use mobs::MobsPlugin;
 #[cfg(feature = "pvp")]
@@ -308,11 +311,11 @@ impl VanillaLevel {
 		data
 	}
 
-	/// Put a new player at the spawn point of the default instance. The core already used the
-	/// saved data of a player who was here before.
-	fn pre_join(&self, join: &mut PlayerPreJoin) {
+	/// Put a new player in the default instance. The core already used the saved data of a
+	/// player who was here before. Returns true if the player goes to the world spawn.
+	fn pre_join(&self, join: &mut PlayerPreJoin) -> bool {
 		if join.instance.is_some() {
-			return;
+			return false;
 		}
 		if let Some(saved) = &join.saved {
 			warn!(
@@ -324,6 +327,7 @@ impl VanillaLevel {
 		join.instance = self.default_instance;
 		join.position = None;
 		join.rotation = None;
+		join.instance.is_some()
 	}
 }
 
@@ -355,19 +359,24 @@ impl Plugin for LevelPlugin {
 		ctx.resources.insert(level);
 
 		// A low priority, so that other plugins can change the choice.
+		// The player stands on the surface of the spawn column, as in vanilla, also if the Y of
+		// the world spawn is in the ground.
 		ctx.events.listen::<PlayerPreJoin>().priority(Priority::LOW).handle(|ctx, join| {
-			if let Some(level) = VanillaLevel::get(ctx) {
-				level.pre_join(join);
+			if !VanillaLevel::get(ctx).is_some_and(|level| level.pre_join(join)) {
+				return;
+			}
+			if let Some(world) = join.instance.and_then(|id| ctx.instances.get_mut(id)) {
+				join.position = Some(respawn::world_spawn_position(world));
 			}
 		});
 		// Like vanilla with no respawn point (no bed): respawn at the spawn point of the
 		// default instance (the overworld), also after a death in the nether or the end.
 		ctx.events.listen::<PlayerRespawn>().priority(Priority::LOW).handle(|ctx, respawn| {
 			let Some(instance) = VanillaLevel::get(ctx).and_then(|l| l.default_instance) else { return };
-			let Some(spawn) = ctx.instances.get(instance).map(|i| i.spawn) else { return };
+			let Some(world) = ctx.instances.get_mut(instance) else { return };
 			respawn.respawn_instance = instance;
-			respawn.position = spawn.position();
-			respawn.yaw = spawn.yaw;
+			respawn.position = respawn::world_spawn_position(world);
+			respawn.yaw = world.spawn.yaw;
 		});
 		// Write level.dat with each save of the default instance (autosave and `ctx.save_all`).
 		ctx.events.on(|ctx: &mut GameContext, e: &mut InstanceSave| {
@@ -409,6 +418,29 @@ mod tests {
 		let keys: Vec<_> = instances.iter().map(|i| i.dimension_key.as_str()).collect();
 		assert_eq!(keys, [DimensionKey::OVERWORLD, DimensionKey::THE_NETHER, DimensionKey::THE_END]);
 		assert_eq!(instances[0].spawn.y, -60);
+	}
+
+	/// A world spawn in the ground (for example from an old `level.dat`) puts the player on the
+	/// surface of the spawn column. The nether keeps the Y of the spawn.
+	#[test]
+	fn players_spawn_on_the_surface() {
+		let mut instances = vanilla_instances();
+		let overworld = &mut instances[0];
+		overworld.spawn = SpawnPoint {
+			x: 3,
+			y: -64,
+			z: -5,
+			yaw: 0.0,
+		};
+		let position = respawn::world_spawn_position(overworld);
+		assert_eq!((position.x, position.y, position.z), (3.5, -60.0, -4.5));
+
+		overworld.spawn.y = 100;
+		assert_eq!(respawn::world_spawn_position(overworld).y, -60.0);
+
+		let nether = &mut instances[1];
+		nether.spawn.y = 10;
+		assert_eq!(respawn::world_spawn_position(nether).y, 10.0);
 	}
 
 	#[test]

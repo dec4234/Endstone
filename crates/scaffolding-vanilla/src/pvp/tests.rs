@@ -19,7 +19,11 @@ fn duel(style: CombatStyle) -> (GameContext, InstanceId, PlayerId, PlayerId) {
 	let instance = ctx.instances.add(world);
 	let (attacker, _) = testing::add_player(&mut ctx, "Attacker", instance, Vec3::new(0.5, -60.0, 2.5), GameMode::Survival);
 	let (victim, _) = testing::add_player(&mut ctx, "Victim", instance, Vec3::new(0.5, -60.0, 0.5), GameMode::Survival);
-	PvpPlugin { style, ..PvpPlugin::default() }.on_enable(&mut ctx);
+	PvpPlugin {
+		style,
+		..PvpPlugin::default()
+	}
+	.on_enable(&mut ctx);
 	(ctx, instance, attacker, victim)
 }
 

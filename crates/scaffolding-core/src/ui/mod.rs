@@ -11,16 +11,18 @@
 //!   latency icon of each player, and custom entries (`ctx.tab_list`).
 //! - Sounds (`Sound`) and particles (`ParticleEffect`).
 //! - Dialogs (`Dialog`, `GameContext::show_dialog`): screens with text, buttons and inputs.
+//! - Maps (`ctx.maps`): the pictures of filled map items, for example custom images.
 //!
 //! The display entities (text, block and item displays) for holograms are in
 //! `entity::display`.
 //!
-//! Changes to the sidebars, the objectives, the teams, the boss bars and the custom tab list
-//! entries go to the clients at the end of the tick. Titles, sounds, particles and dialogs go to
+//! Changes to the sidebars, the objectives, the teams, the boss bars, the custom tab list
+//! entries and the maps go to the clients at the end of the tick. Titles, sounds, particles and dialogs go to
 //! the client at once.
 
 pub mod bossbar;
 pub mod dialog;
+pub mod map;
 pub mod particle;
 pub mod scoreboard;
 pub mod sidebar;
@@ -31,6 +33,7 @@ pub mod title;
 
 pub use bossbar::{BossBar, BossBarColor, BossBarId, BossBarStyle, BossBars};
 pub use dialog::{Button, ButtonAction, Dialog, DialogResponse, Input};
+pub use map::{Dither, MapCanvas, MapColor, MapData, MapIcon, MapIconType, MapId, MapImageError, MapShade, Maps};
 pub use particle::{Particle, ParticleEffect};
 pub use scoreboard::{DisplaySlot, NumberFormat, Objective, RenderType, Score, Scoreboard};
 pub use sidebar::{Sidebar, SidebarLine, Sidebars};

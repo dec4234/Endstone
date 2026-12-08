@@ -203,7 +203,14 @@ enum End {
 /// Each received packet goes through the `PacketGuard` first. A packet that sandstone cannot read
 /// is dropped (its frame was read in full, so the next packet is good). A client that sends too
 /// many packets, too many bad packets or a packet that is too large is kicked.
-async fn play_loop(conn: CraftConnection, id: ConnectionId, shared: &SharedState, stats: &ConnectionStats, game_tx: &mpsc::UnboundedSender<Inbound>, mut out_rx: mpsc::UnboundedReceiver<Outbound>) -> Result<(), NetworkError> {
+async fn play_loop(
+	conn: CraftConnection,
+	id: ConnectionId,
+	shared: &SharedState,
+	stats: &ConnectionStats,
+	game_tx: &mpsc::UnboundedSender<Inbound>,
+	mut out_rx: mpsc::UnboundedReceiver<Outbound>,
+) -> Result<(), NetworkError> {
 	let (mut reader, mut writer) = conn.into_split();
 	let mut guard = PacketGuard::new(shared.config.limits.clone(), Instant::now());
 

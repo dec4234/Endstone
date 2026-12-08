@@ -108,7 +108,11 @@ impl Default for PacketTypeCounts {
 impl PacketTypeCounts {
 	/// The packet types with at least one packet: the packet ID, the packets and the bytes.
 	pub fn iter(&self) -> impl Iterator<Item = (i32, u64, u64)> + '_ {
-		self.0.iter().enumerate().filter(|(_, (packets, _))| *packets > 0).map(|(id, &(packets, bytes))| (id as i32, packets, bytes))
+		self.0
+			.iter()
+			.enumerate()
+			.filter(|(_, (packets, _))| *packets > 0)
+			.map(|(id, &(packets, bytes))| (id as i32, packets, bytes))
 	}
 
 	/// The counts since `earlier`.

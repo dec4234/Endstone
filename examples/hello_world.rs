@@ -47,5 +47,5 @@ async fn main() -> anyhow::Result<()> {
 	// `scaffolding.toml` in the current folder. If the file is missing, Scaffolding writes the defaults.
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
-	Server::builder(config).plugin(HelloWorld).plugin(ExampleTools).build().run().await
+	Server::builder(config).plugin(HelloWorld).plugin(ExampleTools::new().operator_by_default()).build().run().await
 }
