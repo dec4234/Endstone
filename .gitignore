@@ -12,3 +12,4 @@
 !/crates/scaffolding-vanilla/src/worldgen/testdata/processors.py
 !/crates/scaffolding-vanilla/src/worldgen/testdata/StructureDump.java
 /timings/
+/world_generation/

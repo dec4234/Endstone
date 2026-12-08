@@ -150,6 +150,8 @@ pub struct Instance {
 	/// generator, and `reset` goes back to it.
 	template: Option<Arc<InstanceTemplate>>,
 	save_policy: SavePolicy,
+	/// Also save the generated chunks that did not change. See `with_save_generated`.
+	save_generated: bool,
 	chunks: HashMap<ChunkPos, Chunk>,
 	chunk_performance: ChunkPerformance,
 	/// The chunks that are in a save now. `load_chunk` reads from here first, so that a chunk
@@ -199,6 +201,7 @@ impl Instance {
 			loader: None,
 			template: None,
 			save_policy: SavePolicy::Never,
+			save_generated: false,
 			chunks: HashMap::new(),
 			chunk_performance: ChunkPerformance::default(),
 			pending_saves: HashMap::new(),
@@ -417,6 +420,23 @@ impl Instance {
 		self
 	}
 
+	/// Also save the chunks that the generator (or the template) made and that did not change,
+	/// as vanilla does. Then the next load reads them from the loader and does not generate them
+	/// again. These chunks save at the same times as the changed chunks (see `SavePolicy`). The
+	/// default is false: only changed chunks save.
+	pub fn with_save_generated(mut self, value: bool) -> Self {
+		self.save_generated = value;
+		self
+	}
+
+	pub fn save_generated(&self) -> bool {
+		self.save_generated
+	}
+
+	pub fn set_save_generated(&mut self, value: bool) {
+		self.save_generated = value;
+	}
+
 	/// Set the name that stays the same after a restart. See `Instances::by_name`.
 	pub fn with_name(mut self, name: impl Into<String>) -> Self {
 		self.name = Some(name.into());
@@ -443,6 +463,12 @@ impl Instance {
 	/// The number of loaded chunks with changes that are not saved.
 	pub fn unsaved_chunk_count(&self) -> usize {
 		self.chunks.values().filter(|c| c.needs_save()).count()
+	}
+
+	/// True if the next save writes `chunk`: it changed, or `save_generated` is true and the
+	/// loader does not have it yet.
+	fn wants_save(save_generated: bool, chunk: &Chunk) -> bool {
+		chunk.needs_save() || (save_generated && chunk.unstored && !chunk.save_blocked())
 	}
 
 	/// The number of chunks that are in a save now.
@@ -684,12 +710,13 @@ impl Instance {
 			.filter(|(pos, chunk)| !keep.contains(pos) && (can_save || !chunk.needs_save()) && !chunk.has_blocked_changes())
 			.map(|(pos, _)| *pos)
 			.collect();
+		let save_generated = can_save && self.save_generated;
 		let mut to_save = Vec::new();
 		for pos in unload {
 			self.light.remove(pos);
 			self.frames.forget(pos);
-			let chunk = self.chunks.remove(&pos).expect("the position is from the map");
-			if chunk.needs_save() {
+			let Some(chunk) = self.chunks.remove(&pos) else { continue };
+			if Self::wants_save(save_generated, &chunk) {
 				to_save.push(self.add_pending(chunk.save_copy()));
 			}
 		}
@@ -702,12 +729,16 @@ impl Instance {
 		if !self.can_save() {
 			return None;
 		}
+		let save_generated = self.save_generated;
 		let changed: Vec<Chunk> = self
 			.chunks
 			.values_mut()
-			.filter(|c| c.needs_save())
+			.filter(|c| Self::wants_save(save_generated, c))
 			.map(|c| {
 				c.set_needs_save(false);
+				// A failed save sets the save flag again (`finish_save`), so the next save tries
+				// again. This stops a second save of the same chunk while this one runs.
+				c.unstored = false;
 				c.save_copy()
 			})
 			.collect();
@@ -973,6 +1004,27 @@ mod tests {
 		assert_eq!(instance.pending_save_count(), 0);
 		instance.unload_unused(&HashSet::new());
 		assert_eq!(instance.load_chunk(ChunkPos::new(0, 0)).block(0, -60, 0), Some(STONE), "from the loader");
+	}
+
+	#[test]
+	fn save_generated_also_saves_unchanged_generated_chunks() {
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let mut instance = flat(DimensionType::OVERWORLD).with_shared_loader(loader.clone()).with_save_policy(SavePolicy::OnUnload);
+		instance.load_chunk(ChunkPos::new(0, 0));
+		assert!(instance.take_save_batch().is_none(), "by default, an unchanged chunk does not save");
+
+		instance.set_save_generated(true);
+		instance.load_chunk(ChunkPos::new(1, 0));
+		let batch = instance.take_save_batch().expect("two generated chunks");
+		assert_eq!(batch.chunks.len(), 2);
+		assert!(instance.take_save_batch().is_none(), "a chunk in a save does not save again");
+		let results = batch.chunks.into_iter().map(|(n, c)| (n, c, Ok(()))).collect();
+		assert_eq!(instance.finish_save(results), 0);
+		assert!(instance.unload_unused(&HashSet::new()).is_none(), "the saved chunks do not save again at unload");
+
+		instance.load_chunk(ChunkPos::new(2, 0));
+		let batch = instance.unload_unused(&HashSet::new()).expect("the generated chunk saves at unload");
+		assert_eq!(batch.chunks.len(), 1);
 	}
 
 	#[test]

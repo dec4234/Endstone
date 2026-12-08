@@ -7,8 +7,10 @@
 //!
 //! Chunk streaming uses the configured workers for generation. Use `--release`.
 //!
-//! This example starts with fresh worlds. To persist generated chunks with `/pregen <radius>`,
-//! use the `vanilla` example with its Anvil world storage.
+//! The example saves each chunk in Anvil region files in the `world_generation` folder when the
+//! chunk unloads, and loads saved chunks from the disk and does not generate them again. The folder
+//! is temporary: the example deletes it when it starts and when it stops, so each run starts with
+//! fresh worlds. To keep a world, use the `vanilla` example.
 //! Players join in Creative mode and can double-tap jump to fly.
 //!
 //! Run with `cargo run --release --features full --example world_generation -- [seed] [server.jar]`.
@@ -17,7 +19,7 @@
 //! - `/dimension <overworld|the_nether|the_end>`: go to the spawn point of a dimension.
 //! - In the End, try `/tp 1100 100 0` to fly over the outer islands.
 //! - In the Nether, try `/locate biome warped_forest` or `/locate structure fortress`.
-//! - `/worldgen`: show the seed, your biome, and the generator of each dimension.
+//! - `/worldgen`: show the seed, your biome, and the generator and chunk counts of each dimension.
 //! - `/locate structure stronghold` or `/locate biome cherry_grove`: find a destination.
 //! - Place a bell and run `/locate poi meeting` to find it.
 //!
@@ -33,16 +35,21 @@ use scaffolding::instance::generator::biome_name;
 use scaffolding::player::gamemode::GameMode;
 use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::vanilla::commands::locate_command;
+use scaffolding::vanilla::storage::LevelStorage;
+use scaffolding::vanilla::storage::anvil::AnvilChunkLoader;
 use scaffolding::vanilla::worldgen::seed::parse_seed;
 use scaffolding::vanilla::worldgen::structure::template::StructureTemplates;
 use scaffolding::vanilla::{has_vanilla_terrain, vanilla_generator_with_templates};
-use scaffolding::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, Server, ServerConfig};
+use scaffolding::{BlockPos, GameContext, Instance, InstanceId, PlayerId, Plugin, SavePolicy, Server, ServerConfig};
 use scaffolding_example_tools::ExampleTools;
 use std::path::Path;
 use std::sync::Arc;
 
 /// The default seed text, the same as one of the reference worlds of milestone 16.
 const DEFAULT_SEED: &str = "Scaffolding";
+
+/// The temporary folder of the saved chunks. The example deletes it when it starts and stops.
+const WORLD_FOLDER: &str = "world_generation";
 
 struct Dimension {
 	name: &'static str,
@@ -67,6 +74,7 @@ struct WorldGeneration {
 	seed_text: String,
 	seed: i64,
 	templates: Option<Arc<StructureTemplates>>,
+	storage: LevelStorage,
 }
 
 impl Plugin for WorldGeneration {
@@ -79,7 +87,11 @@ impl Plugin for WorldGeneration {
 		for (name, dimension) in [("overworld", DimensionType::OVERWORLD), ("the_nether", DimensionType::THE_NETHER), ("the_end", DimensionType::THE_END)] {
 			// The instance takes its spawn point from the generator: the vanilla world spawn in the
 			// Overworld, and the first place to stand near 0, 0 in the Nether.
-			let mut instance = Instance::new(dimension, vanilla_generator_with_templates(&dimension, self.seed, self.templates.clone()));
+			let instance = Instance::new(dimension, vanilla_generator_with_templates(&dimension, self.seed, self.templates.clone()));
+			// Save the generated chunks too, not only the changed chunks, so that a chunk that
+			// loads again comes from the disk.
+			let loader = AnvilChunkLoader::new(self.storage.region_dir(&instance.dimension_key), dimension);
+			let mut instance = instance.with_loader(loader).with_save_policy(SavePolicy::OnUnload).with_save_generated(true);
 			instance.flat = !has_vanilla_terrain(&dimension);
 			let terrain = if instance.flat {
 				"flat layers"
@@ -111,6 +123,24 @@ impl Plugin for WorldGeneration {
 		ctx.commands.register(literal("worldgen").executes(|ctx, cmd| show_info(ctx, cmd.player()?)));
 		ctx.commands.register(locate_command());
 	}
+
+	fn on_disable(&mut self, ctx: &mut GameContext) {
+		let Some(worlds) = ctx.resources.get::<Worlds>() else { return };
+		for d in &worlds.dimensions {
+			log::info!("{}: {}", d.name, chunk_counts(ctx, d.instance));
+		}
+	}
+}
+
+/// The number of chunks that the generator made and that loaded from the disk.
+fn chunk_counts(ctx: &GameContext, instance: InstanceId) -> String {
+	match ctx.instances.get(instance) {
+		Some(instance) => {
+			let counts = instance.chunk_performance();
+			format!("{} chunks generated, {} chunks loaded from disk", counts.generated, counts.loaded)
+		}
+		None => "removed".to_owned(),
+	}
 }
 
 fn go_to_dimension(ctx: &mut GameContext, player: PlayerId, name: &str) -> CommandResult {
@@ -130,7 +160,7 @@ fn show_info(ctx: &GameContext, player: PlayerId) -> CommandResult {
 	p.send_message(format!("Seed: {} ({})", worlds.seed_text, worlds.seed));
 	p.send_message(format!("Biome at {}, {}, {}: {biome}", block.x, block.y, block.z));
 	for d in &worlds.dimensions {
-		p.send_message(format!("{}: {}", d.name, d.terrain));
+		p.send_message(format!("{}: {} ({})", d.name, d.terrain, chunk_counts(ctx, d.instance)));
 	}
 	Ok(())
 }
@@ -147,15 +177,30 @@ async fn main() -> anyhow::Result<()> {
 	let seed = parse_seed(&seed_text).unwrap_or(0);
 	log::info!("World seed: {seed_text} ({seed})");
 
-	Server::builder(config)
+	// A folder from an earlier run that did not stop correctly can have chunks of another seed.
+	// If the folder has other data, `delete` deletes nothing, and the example does not start.
+	let storage = LevelStorage::new(WORLD_FOLDER);
+	if storage.delete()? {
+		log::info!("Deleted the world folder {} of an earlier run", storage.root().display());
+	}
+
+	let result = Server::builder(config)
 		.plugin(WorldGeneration {
 			seed_text,
 			seed,
 			templates,
+			storage: storage.clone(),
 		})
 		.plugin(LoggingPlugin)
 		.plugin(ExampleTools)
 		.build()
 		.run()
-		.await
+		.await;
+	// The server waited for all saves to complete, and closed the region files.
+	match storage.delete() {
+		Ok(true) => log::info!("Deleted the world folder {}", storage.root().display()),
+		Ok(false) => {}
+		Err(e) => log::warn!("Cannot delete the world folder: {e:#}"),
+	}
+	result
 }
