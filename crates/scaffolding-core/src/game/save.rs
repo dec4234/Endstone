@@ -11,7 +11,7 @@ use crate::instance::{InstanceId, SaveBatch, SavePolicy, SaveResult};
 use crate::player::store::{PlayerStore, SavedPlayer};
 use crate::player::{Player, PlayerId};
 use log::{debug, error, info, warn};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -30,6 +30,8 @@ pub(crate) struct Saves {
 	store: Option<Arc<dyn PlayerStore>>,
 	/// The number of save jobs that did not come back yet.
 	in_flight: usize,
+	/// A queue exists while one job for the instance is running. New copies wait in submission order.
+	chunk_queues: HashMap<InstanceId, VecDeque<(SaveBatch, ChunkSave)>>,
 	/// The player data that is in a save now, with the number of the save.
 	pending_players: HashMap<Uuid, (u64, Arc<SavedPlayer>)>,
 	next_player_save: u64,
@@ -42,6 +44,7 @@ impl Default for Saves {
 		Self {
 			store: None,
 			in_flight: 0,
+			chunk_queues: HashMap::new(),
 			pending_players: HashMap::new(),
 			next_player_save: 0,
 			player_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -75,6 +78,12 @@ impl GameContext {
 		self.fire(&mut InstanceSave {
 			instance: id,
 		});
+		self.restore_chunk_entities();
+		self.spawn_generated_entities();
+		if let Some(instance) = self.instances.get(id).filter(|instance| instance.can_save_entities()) {
+			let positions: Vec<_> = instance.loaded_chunks().map(|chunk| chunk.pos()).collect();
+			self.snapshot_entities_at(id, &positions);
+		}
 		let Some(batch) = self.instances.get_mut(id).and_then(|i| i.take_save_batch()) else {
 			self.fire(&mut InstanceSaved {
 				instance: id,
@@ -85,6 +94,13 @@ impl GameContext {
 		};
 		self.spawn_chunk_save(id, batch, ChunkSave::Full);
 		true
+	}
+
+	pub(super) fn snapshot_entities_at(&mut self, id: InstanceId, positions: &[crate::instance::chunk::ChunkPos]) {
+		let mut entities = self.entities_by_chunk();
+		for &pos in positions {
+			self.snapshot_chunk_entities(id, pos, &entities.remove(&(id, pos)).unwrap_or_default());
+		}
 	}
 
 	/// Save the data of all online players.
@@ -171,17 +187,25 @@ impl GameContext {
 	}
 
 	fn spawn_chunk_save(&mut self, id: InstanceId, batch: SaveBatch, kind: ChunkSave) {
+		self.saves.in_flight += 1;
+		match self.saves.chunk_queues.entry(id) {
+			Entry::Occupied(mut entry) => entry.get_mut().push_back((batch, kind)),
+			Entry::Vacant(entry) => {
+				entry.insert(VecDeque::new());
+				self.run_chunk_save(id, batch, kind);
+			}
+		}
+	}
+
+	fn run_chunk_save(&mut self, id: InstanceId, batch: SaveBatch, kind: ChunkSave) {
 		let SaveBatch {
 			loader,
-			lock,
 			chunks,
 		} = batch;
 		let count = chunks.len();
 		let backup = chunks.clone();
-		self.saves.in_flight += 1;
 		self.scheduler.spawn_async_then(
 			async move {
-				let _guard = lock.lock_owned().await;
 				let job = tokio::task::spawn_blocking(move || {
 					let mut results: Vec<SaveResult> = chunks
 						.into_iter()
@@ -212,6 +236,11 @@ impl GameContext {
 				} else {
 					results.iter().filter(|(_, _, r)| r.is_err()).count()
 				};
+				if let Some((batch, kind)) = ctx.saves.chunk_queues.get_mut(&id).and_then(VecDeque::pop_front) {
+					ctx.run_chunk_save(id, batch, kind);
+				} else {
+					ctx.saves.chunk_queues.remove(&id);
+				}
 				match kind {
 					ChunkSave::Full => ctx.fire(&mut InstanceSaved {
 						instance: id,
@@ -356,6 +385,163 @@ mod tests {
 		ctx.wait_for_saves().await;
 		assert_eq!(saved.block(ChunkPos::new(0, 0), 1, -60, 1), Some(STONE));
 		assert_eq!(never.save_count(), 0);
+	}
+
+	#[tokio::test]
+	async fn entities_leave_tracking_and_restore_from_pending_and_completed_saves() {
+		use crate::entity::meta::EntityFlag;
+		use crate::entity::{Entity, EntityType, EquipmentSlot};
+		use crate::item::ItemStack;
+		use sandstone::protocol::game::player::inventory::components::StructuredComponent;
+		use sandstone::protocol_types::datatypes::var_types::VarInt;
+
+		let mut ctx = GameContext::new(ServerConfig::default());
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let id = ctx.instances.add(instance(&loader, SavePolicy::OnUnload));
+		let pos = ChunkPos::new(-2, 3);
+		ctx.instances.get_mut(id).unwrap().load_chunk(pos);
+		let location = Vec3::new(-20.5, -60.0, 50.5);
+		let ty = EntityType::from_name("armor_stand").unwrap();
+		let old_id = ctx.spawn_entity(id, Entity::new(ty, location)).unwrap();
+		let entity = ctx.entities.get_mut(old_id).unwrap();
+		entity.metadata_mut().set_flag(EntityFlag::GLOWING, true);
+		entity.set_velocity(Vec3::new(0.125, 0.0, 0.0));
+		let mut helmet = ItemStack::of("iron_helmet").unwrap();
+		helmet.set_component(StructuredComponent::RepairCost(VarInt(7)));
+		entity.set_equipment(EquipmentSlot::Head, Some(helmet.clone()));
+		let uuid = entity.uuid();
+		let network_id = entity.network_id();
+		let rider = ctx.spawn_entity(id, Entity::new(ty, location)).unwrap();
+		let rider_uuid = ctx.entities.get(rider).unwrap().uuid();
+		assert!(ctx.mount(old_id, rider));
+
+		ctx.unload_unused_chunks();
+		assert!(ctx.entities.is_empty());
+		assert!(ctx.entities.by_network_id(network_id).is_none());
+		let world = ctx.instances.get_mut(id).unwrap();
+		assert!(world.entity_grid().in_chunk(pos).is_empty());
+		assert!(!world.is_chunk_loaded(pos));
+		assert!(world.has_pending_save(pos));
+
+		world.load_chunk(pos);
+		ctx.restore_chunk_entities();
+		ctx.restore_chunk_entities();
+		assert_eq!(ctx.entities.len(), 2);
+		let (restored_id, restored) = ctx.entities.iter().find(|(_, e)| e.uuid() == uuid).unwrap();
+		assert_ne!(restored_id, old_id);
+		assert_eq!(restored.position(), location);
+		assert_eq!(restored.velocity(), Vec3::new(0.125, 0.0, 0.0));
+		assert!(restored.metadata().has_flag(EntityFlag::GLOWING));
+		assert_eq!(restored.equipment().get(EquipmentSlot::Head), Some(&helmet));
+		let restored_rider = ctx.entities.iter().find(|(_, e)| e.uuid() == rider_uuid).unwrap().1;
+		assert_eq!(restored_rider.vehicle(), Some(restored_id.into()));
+		ctx.wait_for_saves().await;
+
+		let mut restarted = GameContext::new(ServerConfig::default());
+		let id = restarted.instances.add(instance(&loader, SavePolicy::OnUnload));
+		restarted.instances.get_mut(id).unwrap().load_chunk(pos);
+		restarted.restore_chunk_entities();
+		assert_eq!(restarted.entities.len(), 2);
+		let ids = restarted.entities.ids();
+		restarted.entities.get_mut(ids[0]).unwrap().set_velocity(Vec3::new(0.25, 0.0, 0.0));
+		assert!(restarted.save_instance(id));
+		for entity in ids {
+			restarted.remove_entity(entity);
+		}
+		restarted.unload_unused_chunks();
+		assert_eq!(restarted.saves_in_progress(), 2);
+		restarted.wait_for_saves().await;
+		restarted.instances.get_mut(id).unwrap().load_chunk(pos);
+		restarted.restore_chunk_entities();
+		assert!(restarted.entities.is_empty(), "a later save clears removed entities");
+	}
+
+	#[tokio::test]
+	async fn a_failed_unload_save_retains_entities_for_reload_and_retry() {
+		use crate::entity::{Entity, EntityType};
+		use crate::instance::chunk::Chunk;
+		use crate::instance::loader::ChunkLoader;
+		use std::sync::atomic::{AtomicBool, Ordering};
+
+		#[derive(Default)]
+		struct RetryLoader {
+			fail: AtomicBool,
+			memory: MemoryChunkLoader,
+		}
+		impl ChunkLoader for RetryLoader {
+			fn stores_entities(&self) -> bool {
+				true
+			}
+
+			fn load(&self, pos: ChunkPos, dimension: &DimensionType) -> anyhow::Result<Option<Chunk>> {
+				self.memory.load(pos, dimension)
+			}
+
+			fn save(&self, chunk: &Chunk) -> anyhow::Result<()> {
+				anyhow::ensure!(!self.fail.load(Ordering::Relaxed), "test write failure");
+				self.memory.save(chunk)
+			}
+		}
+
+		let mut ctx = GameContext::new(ServerConfig::default());
+		let loader = Arc::new(RetryLoader::default());
+		loader.fail.store(true, Ordering::Relaxed);
+		let world = Instance::new(DimensionType::OVERWORLD, crate::instance::generator::VoidGenerator);
+		let id = ctx.instances.add(world.with_shared_loader(loader.clone()).with_save_policy(SavePolicy::OnUnload));
+		let pos = ChunkPos::new(0, 0);
+		ctx.instances.get_mut(id).unwrap().load_chunk(pos);
+		let entity = Entity::new(EntityType::from_name("chest_minecart").unwrap(), Vec3::new(0.5, 64.0, 0.5));
+		let uuid = entity.uuid();
+		ctx.spawn_entity(id, entity).unwrap();
+		ctx.unload_unused_chunks();
+		assert!(ctx.entities.is_empty());
+		ctx.wait_for_saves().await;
+		assert!(loader.memory.is_empty());
+		ctx.restore_chunk_entities();
+		assert_eq!(ctx.entities.iter().next().unwrap().1.uuid(), uuid);
+
+		loader.fail.store(false, Ordering::Relaxed);
+		ctx.unload_unused_chunks();
+		ctx.wait_for_saves().await;
+		ctx.instances.get_mut(id).unwrap().load_chunk(pos);
+		ctx.restore_chunk_entities();
+		assert_eq!(ctx.entities.len(), 1);
+		assert_eq!(ctx.entities.iter().next().unwrap().1.uuid(), uuid);
+	}
+
+	#[test]
+	fn entities_in_a_nonsaving_world_keep_their_runtime_state() {
+		use crate::entity::{Entity, EntityBehavior, EntityId, EntityType};
+
+		struct Behavior;
+		impl EntityBehavior for Behavior {
+			fn tick(&mut self, ctx: &mut GameContext, id: EntityId) {
+				if let Some(count) = ctx.entities.get_mut(id).and_then(|entity| entity.get_mut::<u32>()) {
+					*count += 1;
+				}
+			}
+		}
+
+		let mut ctx = GameContext::new(ServerConfig::default());
+		let loader = Arc::new(MemoryChunkLoader::new());
+		let id = ctx.instances.add(instance(&loader, SavePolicy::Never));
+		let pos = ChunkPos::new(0, 0);
+		ctx.instances.get_mut(id).unwrap().load_chunk(pos);
+		let ty = EntityType::from_name("armor_stand").unwrap();
+		let mut entity = Entity::new(ty, Vec3::new(0.5, -60.0, 0.5)).with_behavior(Behavior);
+		entity.attach(7u32);
+		let uuid = entity.uuid();
+		ctx.spawn_entity(id, entity).unwrap();
+		ctx.unload_unused_chunks();
+		ctx.tick_entities();
+		assert!(ctx.entities.is_empty());
+		assert!(loader.is_empty());
+		ctx.instances.get_mut(id).unwrap().load_chunk(pos);
+		ctx.restore_chunk_entities();
+		ctx.tick_entities();
+		let entity = ctx.entities.iter().next().unwrap().1;
+		assert_eq!(entity.uuid(), uuid);
+		assert_eq!(entity.get::<u32>(), Some(&8));
 	}
 
 	#[tokio::test]

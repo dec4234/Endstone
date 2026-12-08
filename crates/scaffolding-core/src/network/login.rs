@@ -41,7 +41,7 @@ use uuid::Uuid;
 pub use sandstone::network::server::server_login_impl::offline_uuid;
 
 /// One property of a player profile. The `textures` property holds the skin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProfileProperty {
 	pub name: String,
 	pub value: String,

@@ -110,7 +110,7 @@ impl GameContext {
 		for &pos in &positions {
 			ready &= self.request_chunk(id, pos, true, Priority::Pregen);
 		}
-		let Some(instance) = self.instances.get_mut(id) else { return };
+		let Some(instance) = self.instances.get(id) else { return };
 		if !ready || positions.iter().any(|&pos| instance.has_pending_save(pos)) {
 			return;
 		}
@@ -119,7 +119,10 @@ impl GameContext {
 			job.failed += blocked;
 			job.saving = true;
 		}
-		if let Some(batch) = instance.take_pregen_save(&positions) {
+		self.restore_chunk_entities();
+		self.spawn_generated_entities();
+		self.snapshot_entities_at(id, &positions);
+		if let Some(batch) = self.instances.get_mut(id).and_then(|instance| instance.take_pregen_save(&positions)) {
 			self.save_pregen(id, batch);
 		} else {
 			self.finish_pregen_batch(id, 0);

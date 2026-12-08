@@ -16,6 +16,11 @@ use std::sync::Mutex;
 /// Reads and writes the chunks of one instance. An instance without a loader makes all chunks
 /// with its generator.
 pub trait ChunkLoader: Send + Sync {
+	/// Whether this loader round-trips the chunk's saved entity snapshots.
+	fn stores_entities(&self) -> bool {
+		false
+	}
+
 	/// Read the chunk at `pos`. `Ok(None)` means that the chunk was never saved, so the instance
 	/// uses its generator. After an error, the instance uses the generator and does not save that
 	/// chunk, so the saved data stays.
@@ -70,6 +75,10 @@ impl MemoryChunkLoader {
 }
 
 impl ChunkLoader for MemoryChunkLoader {
+	fn stores_entities(&self) -> bool {
+		true
+	}
+
 	fn load(&self, pos: ChunkPos, _dimension: &DimensionType) -> anyhow::Result<Option<Chunk>> {
 		Ok(self.chunks.lock().expect("not poisoned").get(&pos).map(Chunk::save_copy))
 	}

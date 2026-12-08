@@ -118,7 +118,7 @@ fn set(v: &mut Vec3, axis: usize, value: f64) {
 }
 
 /// The physics state of one entity. All fields have vanilla values from `Physics::for_type`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Physics {
 	/// The size of the bounding box on X and Z, in blocks.
 	pub width: f64,

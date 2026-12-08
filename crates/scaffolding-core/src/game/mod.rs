@@ -85,8 +85,10 @@ pub struct GameContext {
 	pub resources: Attachments,
 	/// The placement rules of blocks (walls, fences, stairs). The core has none.
 	pub placement_rules: PlacementRules,
-	/// The attachment types that the player store saves.
+	/// The attachment types that player and entity saves preserve.
 	pub saved_attachments: SavedAttachments,
+	/// The codecs that save plugin-owned entity state with chunks.
+	pub entity_persistence: crate::entity::storage::EntityPersistence,
 	/// The login hooks: the authenticator (online mode) and the login checks (bans). See
 	/// `network::auth`.
 	pub login: LoginHooks,
@@ -147,6 +149,7 @@ impl GameContext {
 			resources: Attachments::new(),
 			placement_rules: PlacementRules::new(),
 			saved_attachments: SavedAttachments::new(),
+			entity_persistence: Default::default(),
 			login: LoginHooks::default(),
 			damage_types: DamageTypes::default(),
 			paths: Pathfinder::default(),
@@ -822,6 +825,7 @@ impl GameContext {
 	pub(crate) fn run_tick(&mut self) {
 		let ctx = self;
 		ctx.timed("scheduler", Self::run_scheduler);
+		ctx.timed("entity loading", Self::restore_chunk_entities);
 		let tick = ctx.tick;
 		ctx.timed("server tick event", |ctx| {
 			ctx.fire(&mut ServerTick {
@@ -850,7 +854,10 @@ impl GameContext {
 		ctx.timed("command tree", Self::sync_commands);
 		ctx.timed("block changes", Self::sync_blocks);
 		ctx.timed("chunk sending", Self::send_chunks);
-		ctx.timed("generated entities", Self::spawn_generated_entities);
+		ctx.timed("generated entities", |ctx| {
+			ctx.restore_chunk_entities();
+			ctx.spawn_generated_entities();
+		});
 		ctx.timed("inventories", Self::sync_inventories);
 		ctx.timed("entity sync", Self::sync_entities);
 		ctx.timed("player UI", Self::sync_ui);

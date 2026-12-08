@@ -25,6 +25,7 @@ pub mod weather;
 
 use crate::attachment::{Attachments, impl_attachments};
 use crate::entity::SpatialGrid;
+use crate::entity::storage::DormantEntity;
 use crate::instance::block::{BlockPos, is_valid_state};
 use crate::instance::chunk::{Chunk, ChunkPos, GeneratedEntity};
 use crate::instance::dimension::{DimensionKey, DimensionType};
@@ -38,7 +39,7 @@ use log::error;
 use sandstone::protocol::packets::{BlockEntityDataPacket, BlockUpdatePacket, Packet, SectionBlocksUpdatePacket, UpdateLightPacket};
 use sandstone::protocol::serialization::serializer_types::PrefixedArray;
 use sandstone::protocol_types::datatypes::game_types::{ChunkSectionPosition, SectionBlockEntry};
-use sandstone::protocol_types::datatypes::nbt::NbtTag;
+use sandstone::protocol_types::datatypes::nbt::{NbtCompound, NbtTag};
 use sandstone::protocol_types::datatypes::var_types::VarInt;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::{HashMap, HashSet};
@@ -92,13 +93,17 @@ pub(crate) struct PreparedChunk {
 /// The chunks to save in one job, and what the job needs to run off the game thread.
 pub(crate) struct SaveBatch {
 	pub loader: Arc<dyn ChunkLoader>,
-	/// One job at a time for each instance, so that the writes of one chunk stay in order.
-	pub lock: Arc<tokio::sync::Mutex<()>>,
 	pub chunks: Vec<PendingSave>,
 }
 
 /// The result of the save of one chunk.
 pub(crate) type SaveResult = (u64, Arc<Chunk>, Result<(), String>);
+
+pub(crate) struct ChunkEntityLoad {
+	pub pos: ChunkPos,
+	pub dormant: Vec<DormantEntity>,
+	pub saved: Vec<NbtCompound>,
+}
 
 /// A block position and a look direction. Players without a selected position appear here.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -158,7 +163,6 @@ pub struct Instance {
 	/// does not load again from the old saved data.
 	pending_saves: HashMap<ChunkPos, PendingSave>,
 	next_save: u64,
-	save_lock: Arc<tokio::sync::Mutex<()>>,
 	lighting: Lighting,
 	/// The light of the lit chunks (`Lighting::Calculated` only). A chunk becomes lit just before
 	/// its first send.
@@ -178,6 +182,11 @@ pub struct Instance {
 	/// The chunks whose generated entities this instance spawned. A chunk that the instance
 	/// generates again (it was not saved) does not spawn its entities a second time.
 	generated_spawned: HashSet<ChunkPos>,
+	/// Entities whose state must stay in memory while their chunks are unloaded.
+	dormant_entities: HashMap<ChunkPos, Vec<DormantEntity>>,
+	pending_entity_loads: HashSet<ChunkPos>,
+	/// A chunk saved before saving was disabled may have an older entity list on disk.
+	entity_load_overrides: HashSet<ChunkPos>,
 }
 
 impl_attachments!(Instance);
@@ -206,7 +215,6 @@ impl Instance {
 			chunk_performance: ChunkPerformance::default(),
 			pending_saves: HashMap::new(),
 			next_save: 0,
-			save_lock: Arc::new(tokio::sync::Mutex::new(())),
 			lighting: Lighting::default(),
 			light: LightStore::default(),
 			entity_grid: SpatialGrid::default(),
@@ -216,6 +224,9 @@ impl Instance {
 			attachments: Attachments::new(),
 			pending_generated: Vec::new(),
 			generated_spawned: HashSet::new(),
+			dormant_entities: HashMap::new(),
+			pending_entity_loads: HashSet::new(),
+			entity_load_overrides: HashSet::new(),
 		}
 	}
 
@@ -460,6 +471,10 @@ impl Instance {
 		self.loader.is_some() && self.save_policy != SavePolicy::Never
 	}
 
+	pub(crate) fn can_save_entities(&self) -> bool {
+		self.can_save() && self.loader.as_ref().is_some_and(|loader| loader.stores_entities())
+	}
+
 	/// The number of loaded chunks with changes that are not saved.
 	pub fn unsaved_chunk_count(&self) -> usize {
 		self.chunks.values().filter(|c| c.needs_save()).count()
@@ -598,7 +613,46 @@ impl Instance {
 		chunk.start_tracking();
 		self.block_stamp += 1;
 		chunk.stamp = self.block_stamp;
+		self.queue_entity_load(&chunk);
 		self.chunks.insert(chunk.pos(), chunk);
+	}
+
+	fn queue_entity_load(&mut self, chunk: &Chunk) {
+		if chunk.saved_entities().is_some_and(|entities| !entities.is_empty()) || self.dormant_entities.contains_key(&chunk.pos()) {
+			self.pending_entity_loads.insert(chunk.pos());
+		}
+	}
+
+	pub(crate) fn take_entity_loads(&mut self) -> Vec<ChunkEntityLoad> {
+		std::mem::take(&mut self.pending_entity_loads)
+			.into_iter()
+			.filter_map(|pos| {
+				let chunk = self.chunks.get(&pos)?;
+				let dormant = self.dormant_entities.remove(&pos).unwrap_or_default();
+				let saved = if self.entity_load_overrides.remove(&pos) {
+					Vec::new()
+				} else {
+					chunk.saved_entities().unwrap_or_default().to_vec()
+				};
+				Some(ChunkEntityLoad {
+					pos,
+					dormant,
+					saved,
+				})
+			})
+			.collect()
+	}
+
+	pub(crate) fn stash_entity(&mut self, pos: ChunkPos, entity: DormantEntity) {
+		self.dormant_entities.entry(pos).or_default().push(entity);
+	}
+
+	pub(crate) fn update_saved_entities(&mut self, pos: ChunkPos, entities: Vec<NbtCompound>) {
+		if let Some(chunk) = self.chunks.get_mut(&pos)
+			&& !chunk.save_blocked()
+		{
+			chunk.update_saved_entities(entities);
+		}
 	}
 
 	/// Take the entities of the generated chunks that were not spawned yet. The game loop spawns
@@ -613,6 +667,7 @@ impl Instance {
 		self.frames.invalidate_load(pos);
 		self.light.remove(pos);
 		self.frames.forget(pos);
+		self.pending_entity_loads.remove(&pos);
 		self.chunks.remove(&pos)
 	}
 
@@ -700,23 +755,36 @@ impl Instance {
 		out
 	}
 
-	/// Unload the chunks that are not in `keep`. If the instance can save, the changed chunks
-	/// go into the returned batch. If it cannot save, the changed chunks stay loaded.
-	pub(crate) fn unload_unused(&mut self, keep: &HashSet<ChunkPos>) -> Option<SaveBatch> {
+	/// Find the chunks outside `keep` whose changes can be saved or that have no changes.
+	pub(crate) fn unused_chunks(&self, keep: &HashSet<ChunkPos>) -> Vec<ChunkPos> {
 		let can_save = self.can_save();
-		let unload: Vec<ChunkPos> = self
-			.chunks
+		self.chunks
 			.iter()
 			.filter(|(pos, chunk)| !keep.contains(pos) && (can_save || !chunk.needs_save()) && !chunk.has_blocked_changes())
 			.map(|(pos, _)| *pos)
-			.collect();
+			.collect()
+	}
+
+	#[cfg(test)]
+	pub(crate) fn unload_unused(&mut self, keep: &HashSet<ChunkPos>) -> Option<SaveBatch> {
+		self.unload_chunks(self.unused_chunks(keep))
+	}
+
+	/// Remove the selected chunks and make a save batch for those with changes.
+	pub(crate) fn unload_chunks(&mut self, unload: Vec<ChunkPos>) -> Option<SaveBatch> {
+		let can_save = self.can_save();
+		let can_save_entities = self.can_save_entities();
 		let save_generated = can_save && self.save_generated;
 		let mut to_save = Vec::new();
 		for pos in unload {
+			self.pending_entity_loads.remove(&pos);
 			self.light.remove(pos);
 			self.frames.forget(pos);
 			let Some(chunk) = self.chunks.remove(&pos) else { continue };
-			if Self::wants_save(save_generated, &chunk) {
+			if !can_save_entities && chunk.saved_entities().is_some_and(|entities| !entities.is_empty()) {
+				self.entity_load_overrides.insert(pos);
+			}
+			if can_save && Self::wants_save(save_generated, &chunk) {
 				to_save.push(self.add_pending(chunk.save_copy()));
 			}
 		}
@@ -778,7 +846,6 @@ impl Instance {
 		}
 		Some(SaveBatch {
 			loader: self.loader.clone()?,
-			lock: self.save_lock.clone(),
 			chunks,
 		})
 	}
@@ -810,6 +877,7 @@ impl Instance {
 				let mut chunk = Arc::unwrap_or_clone(chunk);
 				chunk.start_tracking();
 				chunk.set_needs_save(true);
+				self.queue_entity_load(&chunk);
 				self.chunks.insert(pos, chunk);
 			}
 		}

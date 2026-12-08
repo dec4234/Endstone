@@ -3,12 +3,13 @@
 //! the tick that shows each player the players and entities near it.
 
 use crate::entity::ai::{distance_sq, eye_height, yaw_of};
+use crate::entity::storage::DormantEntity;
 use crate::entity::track::{Placement, SpawnInfo, Updates, prediction_interval, push_movement, spawn_packets, take_predicted_updates, take_shared_updates, take_updates};
 use crate::entity::{Entity, EntityId, EntityRef, EntityType, PerViewerFacing, SentState, Tracked};
 use crate::event::{EntityEnterView, EntityLeaveView, Event, PlayerAttackEntity, PlayerInteractEntity, PlayerSwing, PlayerToggleSneak, PlayerToggleSprint};
 use crate::game::GameContext;
 use crate::instance::chunk::ChunkPos;
-use crate::instance::{InstanceId, chunk_coord};
+use crate::instance::{ChunkEntityLoad, InstanceId, chunk_coord};
 use crate::player::{Hand, Player, PlayerId, Vec3};
 use log::debug;
 use sandstone::protocol::game::player::player_action::{AddPlayerData, EnumSet, PlayerAction, PlayerInfoEntry, PlayerInfoUpdateData};
@@ -135,6 +136,131 @@ impl GameContext {
 		}
 		for mut event in spawned {
 			self.fire(&mut event);
+		}
+	}
+
+	/// Bring back the entities of newly loaded chunks before ticking or sending them to clients.
+	pub(super) fn restore_chunk_entities(&mut self) {
+		let loads: Vec<_> = self
+			.instances
+			.iter_mut()
+			.filter_map(|(id, world)| {
+				let chunks = world.take_entity_loads();
+				(!chunks.is_empty()).then_some((id, chunks))
+			})
+			.collect();
+		for (instance, chunks) in loads {
+			let mut active: HashMap<Uuid, EntityId> = self.entities.in_instance(instance).map(|(id, entity)| (entity.uuid(), id)).collect();
+			let mut mounts = Vec::new();
+			for ChunkEntityLoad {
+				pos,
+				mut dormant,
+				saved,
+			} in chunks
+			{
+				let in_memory: HashSet<_> = dormant.iter().map(|record| record.entity.uuid()).collect();
+				for nbt in saved {
+					if nbt.get_string("uuid").and_then(|uuid| uuid.parse().ok()).is_some_and(|uuid| in_memory.contains(&uuid)) {
+						continue;
+					}
+					match Entity::from_chunk_snapshot(&nbt, &self.saved_attachments, &self.entity_persistence) {
+						Ok(record) if chunk_of(record.entity.position()) == pos => dormant.push(record),
+						Ok(_) => log::warn!("Saved entity has a position outside its chunk {pos:?}"),
+						Err(e) => log::warn!("Cannot restore an entity in chunk {pos:?}: {e:#}"),
+					}
+				}
+				for DormantEntity {
+					mut entity,
+					vehicle,
+				} in dormant
+				{
+					let uuid = entity.uuid();
+					if active.contains_key(&uuid) {
+						continue;
+					}
+					let spawn_rotation = entity.spawn_rotation;
+					entity.reset_tracking();
+					if let Some(id) = self.spawn_entity(instance, entity) {
+						if let Some(entity) = self.entities.get_mut(id) {
+							entity.spawn_rotation = spawn_rotation;
+						}
+						active.insert(uuid, id);
+						if let Some(vehicle) = vehicle {
+							mounts.push((id, vehicle));
+						}
+					}
+				}
+			}
+			for (id, vehicle) in mounts {
+				if let Some(&vehicle) = active.get(&vehicle) {
+					self.mount(vehicle, id);
+				}
+			}
+		}
+	}
+
+	pub(super) fn entities_by_chunk(&self) -> HashMap<(InstanceId, ChunkPos), Vec<EntityId>> {
+		let mut chunks: HashMap<_, Vec<_>> = HashMap::new();
+		for (id, entity) in self.entities.iter() {
+			chunks.entry((entity.instance(), chunk_of(entity.position()))).or_default().push(id);
+		}
+		chunks
+	}
+
+	fn saved_vehicle(&self, entity: &Entity, pos: ChunkPos) -> Option<Uuid> {
+		let vehicle = self.entities.get(entity.vehicle()?.as_entity()?)?;
+		(!vehicle.is_dead() && chunk_of(vehicle.position()) == pos).then(|| vehicle.uuid())
+	}
+
+	/// Update the entity snapshots in the same chunk copies used by the block saving pipeline.
+	pub(super) fn snapshot_chunk_entities(&mut self, instance: InstanceId, pos: ChunkPos, ids: &[EntityId]) -> HashSet<EntityId> {
+		let mut saved = HashSet::new();
+		let Some(world) = self.instances.get(instance) else { return saved };
+		if !world.can_save_entities() || !world.chunk(pos).is_some_and(|chunk| !chunk.save_blocked()) {
+			return saved;
+		}
+		let mut snapshots = Vec::new();
+		for &id in ids {
+			let Some(entity) = self.entities.get(id).filter(|entity| !entity.is_dead()) else { continue };
+			match entity.chunk_snapshot(&self.saved_attachments, &self.entity_persistence, self.saved_vehicle(entity, pos)) {
+				Ok(snapshot) => {
+					snapshots.push((entity.uuid(), snapshot));
+					saved.insert(id);
+				}
+				Err(e) => log::warn!("Cannot save entity {} in chunk {pos:?}: {e:#}", entity.uuid()),
+			}
+		}
+		snapshots.sort_unstable_by_key(|(uuid, _)| *uuid);
+		if let Some(world) = self.instances.get_mut(instance) {
+			world.update_saved_entities(pos, snapshots.into_iter().map(|(_, snapshot)| snapshot).collect());
+		}
+		saved
+	}
+
+	pub(super) fn hibernate_chunk_entities(&mut self, instance: InstanceId, pos: ChunkPos, ids: &[EntityId]) {
+		let saved = self.snapshot_chunk_entities(instance, pos, ids);
+		// Capture mounts before removing either side: removal dismounts both entities.
+		let dormant: Vec<_> = ids
+			.iter()
+			.filter_map(|&id| {
+				let entity = self.entities.get(id)?;
+				let keep = !entity.is_dead() && (!saved.contains(&id) || entity.needs_runtime_state());
+				Some((id, keep, self.saved_vehicle(entity, pos)))
+			})
+			.collect();
+		for (id, keep, vehicle) in dormant {
+			if let Some(entity) = self.remove_entity(id)
+				&& keep
+				&& let Some(world) = self.instances.get_mut(instance)
+			{
+				world.stash_entity(
+					pos,
+					DormantEntity {
+						entity,
+						vehicle,
+					},
+				);
+			}
 		}
 	}
 

@@ -371,9 +371,13 @@ impl GameContext {
 	/// With calculated light, the neighbors of these chunks also stay: the light of a chunk
 	/// packet needs them (see `instance::stream`).
 	pub(crate) fn unload_unused_chunks(&mut self) {
+		self.restore_chunk_entities();
+		self.spawn_generated_entities();
 		let mut batches = Vec::new();
+		let mut entities = self.entities_by_chunk();
+		let mut evictions = Vec::new();
 		let pregen = self.pregen.as_ref().map(super::pregen::Pregen::kept_chunks);
-		for (instance_id, instance) in self.instances.iter_mut() {
+		for (instance_id, instance) in self.instances.iter() {
 			let mut keep: HashSet<ChunkPos> = self.players.values().filter(|p| p.instance == instance_id).flat_map(|p| p.chunks.wanted()).collect();
 			if instance.lighting() == Lighting::Calculated {
 				let wanted: Vec<ChunkPos> = keep.iter().copied().collect();
@@ -386,8 +390,20 @@ impl GameContext {
 			{
 				keep.extend(positions.iter().copied());
 			}
-			if let Some(batch) = instance.unload_unused(&keep) {
-				batches.push((instance_id, batch));
+			evictions.push((instance_id, instance.unused_chunks(&keep)));
+		}
+		for (id, positions) in evictions {
+			for &pos in &positions {
+				let ids = entities.remove(&(id, pos)).unwrap_or_default();
+				self.hibernate_chunk_entities(id, pos, &ids);
+			}
+			if let Some(batch) = self.instances.get_mut(id).and_then(|instance| instance.unload_chunks(positions)) {
+				batches.push((id, batch));
+			}
+		}
+		for ((id, pos), ids) in entities {
+			if self.instances.get(id).is_some_and(|instance| !instance.is_chunk_loaded(pos)) {
+				self.hibernate_chunk_entities(id, pos, &ids);
 			}
 		}
 		for (instance_id, batch) in batches {

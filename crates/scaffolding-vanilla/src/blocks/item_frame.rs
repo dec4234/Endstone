@@ -130,6 +130,10 @@ impl ItemFrame {
 }
 
 impl EntityBehavior for ItemFrame {
+	fn as_any(&self) -> Option<&dyn std::any::Any> {
+		Some(self)
+	}
+
 	fn tick(&mut self, ctx: &mut GameContext, entity: EntityId) {
 		self.check += 1;
 		if self.check < CHECK_INTERVAL {
@@ -183,7 +187,9 @@ impl EntityBehavior for ItemFrame {
 			self.break_frame(ctx, entity, Some(creative));
 			return;
 		}
-		let Some((instance, position)) = ctx.entities.get(entity).map(|e| (e.instance(), e.position())) else { return };
+		let Some((instance, position)) = ctx.entities.get(entity).map(|e| (e.instance(), e.position())) else {
+			return;
+		};
 		let item = self.item.clone();
 		self.set_item(ctx, entity, None);
 		ctx.play_sound(instance, position, &self.sound("remove_item"));
@@ -229,7 +235,9 @@ impl ItemFrame {
 	/// Break the frame: remove the entity, play the break sound, and drop the frame and its item
 	/// unless `creative` is `Some(true)` (the attacker is a creative player).
 	fn break_frame(&mut self, ctx: &mut GameContext, entity: EntityId, creative: Option<bool>) {
-		let Some((instance, position)) = ctx.entities.get(entity).map(|e| (e.instance(), e.position())) else { return };
+		let Some((instance, position)) = ctx.entities.get(entity).map(|e| (e.instance(), e.position())) else {
+			return;
+		};
 		let item = self.item.take();
 		ctx.remove_entity(entity);
 		if let Some(map) = item.as_ref().and_then(MapId::of) {
@@ -286,10 +294,57 @@ pub fn spawn_item_frame(ctx: &mut GameContext, instance: InstanceId, pos: BlockP
 
 /// The listeners of the item frames. `BlocksPlugin` calls it.
 pub(super) fn register_events(ctx: &mut GameContext) {
+	ctx.entity_persistence.register("scaffolding:item_frame", save_frame, load_frame);
 	ctx.events.on(place_frame);
 	ctx.events.on(|ctx: &mut GameContext, e: &mut GeneratedEntitySpawn| generated_frame(ctx, e));
 	ctx.events.on(|ctx: &mut GameContext, e: &mut EntityEnterView| view_changed(ctx, e.target));
 	ctx.events.on(|ctx: &mut GameContext, e: &mut EntityLeaveView| view_changed(ctx, e.target));
+}
+
+fn save_frame(entity: &Entity) -> Option<NbtCompound> {
+	let frame = entity.behavior::<ItemFrame>()?;
+	let mut nbt = NbtCompound::new_no_name();
+	nbt.add("facing", frame.facing as i8);
+	nbt.add("glow", frame.glow);
+	nbt.add("rotation", frame.rotation as i8);
+	nbt.add("fixed", frame.fixed);
+	nbt.add("check", i64::from(frame.check));
+	if let Some(item) = &frame.item {
+		nbt.add("item", item.to_nbt());
+	}
+	Some(nbt)
+}
+
+fn load_frame(entity: &mut Entity, nbt: &NbtCompound) -> anyhow::Result<()> {
+	let facing = match nbt.get("facing") {
+		Some(NbtTag::Byte(0)) => BlockFace::Bottom,
+		Some(NbtTag::Byte(1)) => BlockFace::Top,
+		Some(NbtTag::Byte(2)) => BlockFace::North,
+		Some(NbtTag::Byte(3)) => BlockFace::South,
+		Some(NbtTag::Byte(4)) => BlockFace::West,
+		Some(NbtTag::Byte(5)) => BlockFace::East,
+		_ => anyhow::bail!("invalid item frame facing"),
+	};
+	let mut frame = ItemFrame::new(facing, nbt.get_bool("glow").unwrap_or(false)).fixed(nbt.get_bool("fixed").unwrap_or(false));
+	if let Some(NbtTag::Byte(rotation)) = nbt.get("rotation") {
+		frame.rotation = rotation.rem_euclid(ROTATIONS as i8) as u8;
+	}
+	if let Some(NbtTag::Long(check)) = nbt.get("check") {
+		frame.check = u32::try_from(*check).unwrap_or_default();
+	}
+	frame.item = match entity.metadata().get(ITEM_INDEX) {
+		Some(MetadataValue::Slot(slot)) => ItemStack::from_slot(slot),
+		_ => match nbt.get("item") {
+			Some(NbtTag::Compound(item)) => ItemStack::from_nbt(item),
+			_ => None,
+		},
+	};
+	let metadata = entity.metadata_mut();
+	metadata.set(DIRECTION_INDEX, MetadataValue::Direction(direction(frame.facing)));
+	metadata.set(ITEM_INDEX, MetadataValue::Slot(ItemStack::slot_data(frame.item.as_ref())));
+	metadata.set(ROTATION_INDEX, MetadataValue::VarInt(VarInt(i32::from(frame.rotation))));
+	entity.set_behavior(frame);
+	Ok(())
 }
 
 /// A right click with an item frame on a block hangs a frame on the clicked face.
@@ -488,7 +543,9 @@ pub fn survives(ctx: &GameContext, instance: InstanceId, pos: BlockPos, facing: 
 			}
 		}
 	}
-	!ctx.entities.in_instance(instance).any(|(id, e)| Some(id) != except && hanging_box(e).is_some_and(|b| b.intersects(&area)))
+	!ctx.entities
+		.in_instance(instance)
+		.any(|(id, e)| Some(id) != except && hanging_box(e).is_some_and(|b| b.intersects(&area)))
 }
 
 /// Vanilla `BlockState.isSolid` (the legacy solid flag): the bounds of the collision shape are
@@ -543,7 +600,12 @@ struct FrameMaps {
 /// A frame came into or went out of the view of a player.
 fn view_changed(ctx: &mut GameContext, target: EntityRef) {
 	let Some(id) = target.as_entity() else { return };
-	let Some(map) = ctx.resources.get::<FrameMaps>().and_then(|f| f.frames.get(&id).copied()) else { return };
+	if let Some(map) = ctx.entities.get(id).and_then(|entity| entity.behavior::<ItemFrame>()).and_then(ItemFrame::item).and_then(MapId::of) {
+		ctx.resources.get_or_insert_with(FrameMaps::default).frames.insert(id, map);
+	}
+	let Some(map) = ctx.resources.get::<FrameMaps>().and_then(|f| f.frames.get(&id).copied()) else {
+		return;
+	};
 	refresh_map_viewers(ctx, map);
 }
 

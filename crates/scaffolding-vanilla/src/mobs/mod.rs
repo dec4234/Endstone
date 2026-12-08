@@ -50,6 +50,7 @@ use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::sandstone::protocol::packets::packet_parts::entity::EntityStatusEnum;
 use scaffolding_core::sandstone::protocol::packets::{Packet, WorldEventPacket};
 use scaffolding_core::sandstone::protocol_types::datatypes::game_types::{Position, WorldEventType};
+use scaffolding_core::sandstone::protocol_types::datatypes::nbt::NbtCompound;
 use scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt;
 use scaffolding_core::{BlockPos, Entity, EntityId, EntityRef, EntityType, GameContext, Hand, InstanceId, ItemStack, PlayerId, Plugin, Priority, Vec3};
 
@@ -84,7 +85,7 @@ pub const LOVE_TICKS: i32 = 600;
 pub const CREEPER_FUSE: i32 = 30;
 
 /// The mobs of this module.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MobKind {
 	Zombie,
 	Skeleton,
@@ -209,7 +210,7 @@ impl MobKind {
 }
 
 /// The vanilla state of a mob of this module (an attachment on the entity).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MobState {
 	pub kind: MobKind,
 	/// The age of an animal: less than 0 is a baby (it grows up at 0), more than 0 is the time
@@ -218,6 +219,7 @@ pub struct MobState {
 	/// The ticks of love mode that are left.
 	pub love: i32,
 	/// The player that fed the animal.
+	#[serde(skip)]
 	pub love_cause: Option<PlayerId>,
 	/// The sheep wool color (0 to 15, the dye order).
 	pub color: u8,
@@ -365,7 +367,6 @@ pub fn create_baby(kind: MobKind, position: Vec3) -> Entity {
 fn create_with(kind: MobKind, position: Vec3, baby: bool) -> Entity {
 	let ty = kind.entity_type();
 	let baby = baby && (kind.is_animal() || kind.is_zombie() || kind == MobKind::Villager);
-	let mut ai = goal_set(kind, ty);
 	let mut random = scaffolding_core::entity::ai::Random::from_counter();
 	let mut state = MobState::new(kind);
 	if baby {
@@ -374,10 +375,6 @@ fn create_with(kind: MobKind, position: Vec3, baby: bool) -> Entity {
 		} else {
 			BABY_AGE
 		};
-		if kind.is_zombie() {
-			// Vanilla: a baby zombie is 50 % faster.
-			ai.mob.movement_speed *= 1.5;
-		}
 	}
 	if kind == MobKind::Sheep {
 		state.color = random_sheep_color(random.below(100_000));
@@ -385,13 +382,7 @@ fn create_with(kind: MobKind, position: Vec3, baby: bool) -> Entity {
 	if kind == MobKind::Chicken {
 		state.egg_time = 6000 + random.below(6000) as i32;
 	}
-	if kind.is_animal() {
-		let food = kind.food();
-		ai = ai.on_interact(move |ctx, entity, player, hand| interact(ctx, entity, player, hand, food));
-	} else if kind == MobKind::Creeper {
-		ai = ai.on_interact(ignite_creeper);
-	}
-	let mut e = Entity::new(ty, position).with_rotation(random.range(-180.0, 180.0) as f32, 0.0).with_ai(ai);
+	let mut e = Entity::new(ty, position).with_rotation(random.range(-180.0, 180.0) as f32, 0.0).with_ai(mob_ai(&state));
 	if baby {
 		if let Some(p) = e.physics_mut() {
 			p.width *= 0.5;
@@ -407,6 +398,38 @@ fn create_with(kind: MobKind, position: Vec3, baby: bool) -> Entity {
 	}
 	e.attach(state);
 	e
+}
+
+fn mob_ai(state: &MobState) -> AiBehavior {
+	let kind = state.kind;
+	let mut ai = goal_set(kind, kind.entity_type());
+	if state.is_baby() && kind.is_zombie() {
+		// Vanilla: a baby zombie is 50 % faster.
+		ai.mob.movement_speed *= 1.5;
+	}
+	if kind.is_animal() {
+		let food = kind.food();
+		ai.on_interact(move |ctx, entity, player, hand| interact(ctx, entity, player, hand, food))
+	} else if kind == MobKind::Creeper {
+		ai.on_interact(ignite_creeper)
+	} else {
+		ai
+	}
+}
+
+fn save_mob(entity: &Entity) -> Option<NbtCompound> {
+	let state = entity.get::<MobState>()?;
+	let mut nbt = NbtCompound::new_no_name();
+	nbt.add("state", serde_json::to_string(state).ok()?);
+	Some(nbt)
+}
+
+fn load_mob(entity: &mut Entity, nbt: &NbtCompound) -> anyhow::Result<()> {
+	let state: MobState = serde_json::from_str(&nbt.get_string("state").ok_or_else(|| anyhow::anyhow!("missing mob state"))?)?;
+	anyhow::ensure!(state.kind.entity_type() == entity.entity_type(), "saved mob kind does not match the entity");
+	entity.set_behavior(mob_ai(&state));
+	entity.attach(state);
+	Ok(())
 }
 
 /// The vanilla goals of a kind.
@@ -797,6 +820,7 @@ impl Plugin for MobsPlugin {
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		ctx.resources.insert(self.rules.clone());
+		ctx.entity_persistence.register("scaffolding:mob", save_mob, load_mob);
 		crate::pvp::projectile::start_flights(ctx);
 		// LOW: before the drops, so that an infected villager drops nothing.
 		ctx.events.listen::<EntityDeath>().priority(Priority::LOW).ignore_cancelled().handle(infect_villager);

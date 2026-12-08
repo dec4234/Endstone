@@ -31,6 +31,8 @@ use std::sync::Mutex;
 
 /// The most region files that stay open. Vanilla keeps 256.
 const MAX_OPEN_REGIONS: usize = 256;
+/// Write entity snapshots with the blocks in the same region record.
+const SAVED_ENTITIES: &str = "scaffolding:entities";
 
 /// Reads and writes the region files of one dimension.
 pub struct AnvilChunkLoader {
@@ -141,6 +143,10 @@ fn keep_old_data(old: anvil::Chunk, new: &mut anvil::Chunk) {
 }
 
 impl ChunkLoader for AnvilChunkLoader {
+	fn stores_entities(&self) -> bool {
+		true
+	}
+
 	fn structure_starts(&self, pos: ChunkPos) -> anyhow::Result<Option<Vec<String>>> {
 		let Some(Some(chunk)) = self.with_region(pos, false, |region| Ok(region.read_chunk(pos.x, pos.z)?))? else {
 			return Ok(None);
@@ -172,7 +178,12 @@ impl ChunkLoader for AnvilChunkLoader {
 			return Ok(None);
 		}
 		let packet = anvil_chunk.to_packet(&self.anvil_dimension())?;
-		Ok(Some(Chunk::from_packet_data(pos, dimension, &packet.data)?))
+		let mut chunk = Chunk::from_packet_data(pos, dimension, &packet.data)?;
+		if let Some(tag) = anvil_chunk.other.get(SAVED_ENTITIES) {
+			let entities = Vec::try_from(tag.clone()).map_err(|e| anyhow::anyhow!("invalid saved entities in chunk {}, {}: {e:?}", pos.x, pos.z))?;
+			chunk.set_saved_entities(entities);
+		}
+		Ok(Some(chunk))
 	}
 
 	fn save(&self, chunk: &Chunk) -> anyhow::Result<()> {
@@ -186,6 +197,9 @@ impl ChunkLoader for AnvilChunkLoader {
 			// An old chunk that does not read is replaced.
 			if let Ok(Some(old)) = region.read_chunk(pos.x, pos.z) {
 				keep_old_data(old, &mut new);
+			}
+			if let Some(entities) = chunk.saved_entities() {
+				new.other.add(SAVED_ENTITIES, entities.to_vec());
 			}
 			Ok(region.write_chunk(&new, compression)?)
 		})?;
@@ -217,6 +231,31 @@ mod tests {
 		let mut chunk = Chunk::new(pos, &dimension);
 		generator.generate(pos, &mut chunk);
 		chunk
+	}
+
+	#[test]
+	fn entity_snapshots_round_trip_and_can_be_cleared() {
+		let dir = temp_dir("entities");
+		let pos = ChunkPos::new(-1, 2);
+		let mut chunk = flat_chunk(pos);
+		let mut entity = NbtCompound::new_no_name();
+		entity.add("id", "minecraft:chest_minecart");
+		chunk.set_saved_entities(vec![entity.clone()]);
+
+		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
+		loader.save(&chunk).unwrap();
+		loader.flush().unwrap();
+		drop(loader);
+
+		let loader = AnvilChunkLoader::new(&dir, DimensionType::OVERWORLD);
+		let mut loaded = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
+		assert_eq!(loaded.saved_entities(), Some([entity].as_slice()));
+		loaded.set_saved_entities(Vec::new());
+		loader.save(&loaded).unwrap();
+		let loaded = loader.load(pos, &DimensionType::OVERWORLD).unwrap().unwrap();
+		assert_eq!(loaded.saved_entities(), Some([].as_slice()));
+		drop(loader);
+		std::fs::remove_dir_all(dir).unwrap();
 	}
 
 	/// The save task calls flush after each group of saves. It must sync each region that a save

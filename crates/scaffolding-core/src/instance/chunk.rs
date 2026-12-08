@@ -324,6 +324,8 @@ pub struct Chunk {
 	block_entity_changes: Vec<BlockEntityKey>,
 	/// The entities that the generator made with the chunk, until the instance spawns them.
 	generated_entities: Vec<GeneratedEntity>,
+	/// The latest saved entity snapshots, including an empty list when a save clears them.
+	saved_entities: Option<Vec<NbtCompound>>,
 }
 
 impl Chunk {
@@ -398,6 +400,7 @@ impl Chunk {
 			block_entities: BTreeMap::new(),
 			block_entity_changes: Vec::new(),
 			generated_entities: Vec::new(),
+			saved_entities: None,
 		}
 	}
 
@@ -406,6 +409,7 @@ impl Chunk {
 	pub fn copy_at(&self, pos: ChunkPos) -> Chunk {
 		let mut copy = self.save_copy();
 		copy.pos = pos;
+		copy.saved_entities = None;
 		copy
 	}
 
@@ -540,6 +544,23 @@ impl Chunk {
 		std::mem::take(&mut self.generated_entities)
 	}
 
+	/// Saved entity snapshots for the chunk loader. `None` means no entity snapshot was written.
+	pub fn saved_entities(&self) -> Option<&[NbtCompound]> {
+		self.saved_entities.as_deref()
+	}
+
+	/// Supply the entity snapshots when reading a chunk from storage.
+	pub fn set_saved_entities(&mut self, entities: Vec<NbtCompound>) {
+		self.saved_entities = Some(entities);
+	}
+
+	pub(crate) fn update_saved_entities(&mut self, entities: Vec<NbtCompound>) {
+		if self.saved_entities().unwrap_or_default() != entities {
+			self.set_saved_entities(entities);
+			self.set_needs_save(true);
+		}
+	}
+
 	/// Fill one section (index 0 is the bottom section) with one state. This is fast and does not
 	/// record changes, so it is for generators.
 	pub fn fill_section(&mut self, section: usize, state: i32) {
@@ -610,11 +631,12 @@ impl Chunk {
 	}
 
 	/// A copy for a save: the blocks, biomes and block entities, with no recorded changes and no
-	/// generated entities.
+	/// generated spawn requests. Saved entity snapshots are included.
 	pub(crate) fn save_copy(&self) -> Chunk {
 		let mut copy = Chunk::from_sections(self.pos, self.min_y, self.sections.clone());
 		copy.unstored = self.unstored;
 		copy.block_entities.clone_from(&self.block_entities);
+		copy.saved_entities.clone_from(&self.saved_entities);
 		copy
 	}
 

@@ -66,7 +66,7 @@ pub(crate) fn set_skin_property(properties: &mut Vec<ProfileProperty>, skin: Opt
 ///
 /// The client shows a `player` entity only if it has a player list entry with the same UUID,
 /// so the server sends one before the entity, and removes it when the entity goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EntityProfile {
 	/// The name above the head. At most 16 characters.
 	pub name: String,

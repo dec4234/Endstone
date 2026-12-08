@@ -9,6 +9,9 @@
 //! Spawn an entity with `GameContext::spawn_entity` and remove it with
 //! `GameContext::remove_entity`. Change it with the setters. At the end of each tick, the sync
 //! pass sends the changes to the players that see the entity (its viewers).
+//! When a chunk unloads, its entities leave the active store and stop ticking. Loading the
+//! chunk restores them with the same UUIDs and new `EntityId`s. Without a saving loader their
+//! state is held in memory. Plugins can register disk codecs in `GameContext::entity_persistence`.
 //!
 //! Players are not in `ctx.entities`, but they are entities for the client. An `EntityRef`
 //! points to a player or to an entity, so the visibility, the passengers and the events use one
@@ -38,6 +41,7 @@ pub mod meta;
 pub mod npc;
 pub mod path;
 pub mod physics;
+pub mod storage;
 pub(crate) mod track;
 
 use crate::attachment::{Attachments, impl_attachments};
@@ -56,6 +60,7 @@ use sandstone::protocol::game::world::block_state_table::ENTITY_TYPES;
 use sandstone::protocol::packets::Packet;
 use sandstone::protocol::packets::packet_parts::{EquipmentEntry, EquipmentList};
 use sandstone::protocol_types::datatypes::game_types::EquipmentSlot as ProtocolSlot;
+use sandstone::protocol_types::datatypes::nbt::NbtCompound;
 use slotmap::{SlotMap, new_key_type};
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
@@ -262,7 +267,7 @@ pub const SWING_DURATION: i32 = 6;
 
 /// A client-side facing override. Each viewer in range sees the entity face their eyes.
 /// Viewers outside the range see its spawn rotation or the configured snapback rotation.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct PerViewerFacing {
 	pub(crate) range: f64,
 	pub(crate) snapback: Option<(f32, f32)>,
@@ -371,6 +376,11 @@ pub trait EntityBehavior: Send + 'static {
 	/// `PlayerAttackEntity`.
 	fn attack(&mut self, _ctx: &mut GameContext, _entity: EntityId, _player: PlayerId) {}
 
+	/// The behavior as `Any`, for read-only access through `Entity::behavior`.
+	fn as_any(&self) -> Option<&dyn std::any::Any> {
+		None
+	}
+
 	/// The behavior as `Any`, so that `Entity::behavior_mut` can give the concrete type.
 	/// Implement it as `Some(self)` to allow that. The default is `None`.
 	fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -407,6 +417,8 @@ pub struct Entity {
 	/// The state of an item entity (see `new_item`).
 	pub(crate) dropped: Option<Box<DroppedItem>>,
 	attachments: Attachments,
+	/// Data belonging to persistence callbacks that could not load it.
+	saved_plugin_data: Option<Box<NbtCompound>>,
 }
 
 impl_attachments!(Entity);
@@ -455,6 +467,7 @@ impl Entity {
 			invulnerable: false,
 			dropped: None,
 			attachments: Attachments::new(),
+			saved_plugin_data: None,
 		}
 	}
 
@@ -572,8 +585,12 @@ impl Entity {
 	}
 
 	pub fn with_behavior(mut self, behavior: impl EntityBehavior) -> Self {
-		self.behavior = Some(Box::new(behavior));
+		self.set_behavior(behavior);
 		self
+	}
+
+	pub fn set_behavior(&mut self, behavior: impl EntityBehavior) {
+		self.behavior = Some(Box::new(behavior));
 	}
 
 	/// The look direction. The head looks the same way.
@@ -820,6 +837,10 @@ impl Entity {
 
 	pub fn has_behavior(&self) -> bool {
 		self.behavior.is_some()
+	}
+
+	pub fn behavior<T: EntityBehavior>(&self) -> Option<&T> {
+		self.behavior.as_ref()?.as_any()?.downcast_ref::<T>()
 	}
 
 	/// The behavior as its concrete type, if it is a `T` and it implements
