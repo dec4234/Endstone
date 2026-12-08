@@ -19,6 +19,8 @@
 - Scoreboards, teams, boss bars, titles, tab lists, sounds, particles, dialogs, and display entities.
 - Multi-block placement and vanilla rules for directional, connected, and attached blocks.
 - Admin commands, online authentication, and skin support.
+- The vanilla operator commands (`/say`, `/ban`, `/ban-ip`, `/pardon`, `/pardon-ip`, `/banlist`, `/op`, `/deop`, `/whitelist`) are in `VanillaCommandsPlugin`, with the vanilla list files. `AdminPlugin` keeps only `/broadcast` and `/tempban`.
+- Vanilla `/give` and `/clear` (`VanillaCommandsPlugin`) with item IDs, counts, `*`, and player selectors. `/give` splits stacks, keeps the vanilla limit of 100 stacks, and drops the items that do not fit. `/clear` also clears the cursor, and a max count of 0 only counts the items.
 - RCON and query servers (the `rcon` crate feature, off in the config by default). RCON commands run as `CommandSender::Remote` with level 4, and the output goes back to the client. RCON needs a password, binds to localhost by default, blocks an IP address after five wrong passwords, and logs each command. Query (GameSpy 4) shows the MOTD, the players, and the plugins.
 - Swim, fly, float, and climb navigation (ladders, vines, and spider walls) with fluid and climbing physics, the core `Float` and `CloseDoors` goals, and a cancellable `MobTargetChange` event.
 - NPC name tags through teams (prefix, suffix, hidden) and text displays, checked with a vanilla client in the AI testbed.
@@ -36,6 +38,7 @@
 - Check player knockback and legacy combat with two vanilla clients. Send a new projectile to viewers before it can hit in its first tick.
 - Use the biome for rain (no rain in deserts) and the light level for frosted ice melt.
 - Improve item component persistence and packet support. Add recipes and more menu types.
+- Add item components (`diamond[...]`) to `/give`, and item tags and component predicates to `/clear`.
 - Improve kick message delivery during packet floods.
 - See [PLAN2.md](PLAN2.md) and [TODO.md](TODO.md) for the extended backlog.
 

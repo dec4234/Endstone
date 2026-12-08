@@ -111,7 +111,7 @@ fn use_item(ctx: &mut GameContext, e: &mut ItemUse) {
 	let kind = match e.item.name() {
 		"minecraft:snowball" => Kind::Snowball,
 		"minecraft:egg" | "minecraft:brown_egg" | "minecraft:blue_egg" => Kind::Egg,
-		"minecraft:ender_pearl" if !super::combat_tagged(ctx, e.player) => Kind::Pearl,
+		"minecraft:ender_pearl" => Kind::Pearl,
 		"minecraft:splash_potion" => Kind::SplashPotion,
 		"minecraft:lingering_potion" => Kind::LingeringPotion,
 		"minecraft:trident" => {
@@ -431,10 +431,10 @@ fn step(ctx: &mut GameContext, id: EntityId) -> bool {
 	let damage = flight.damage;
 	let critical = flight.critical;
 	match kind {
-		Kind::Pearl if owner.as_player().is_none_or(|owner| super::combat_tagged(ctx, owner)) => {}
 		Kind::Pearl => {
-			let owner = owner.as_player().expect("checked above");
-			if let Some(p) = ctx.players.get_mut(owner).filter(|p| !p.is_dead()) {
+			if let Some(owner) = owner.as_player()
+				&& let Some(p) = ctx.players.get_mut(owner).filter(|p| !p.is_dead())
+			{
 				p.teleport(impact, p.yaw, p.pitch);
 				p.set_fall_distance(0.0);
 				ctx.damage(owner, 5.0, DamageSource::new(DamageType::ENDER_PEARL));

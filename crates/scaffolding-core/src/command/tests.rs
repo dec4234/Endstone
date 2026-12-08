@@ -306,6 +306,43 @@ fn graph_marks_server_suggestions_and_executable_nodes() {
 }
 
 #[test]
+fn item_and_players_arguments() {
+	let mut ctx = context();
+	let seen = Arc::new(Mutex::new(None));
+	let s = seen.clone();
+	ctx.commands.register(literal("i").then(
+		argument("who", ArgumentType::Players).then(argument("item", ArgumentType::Item).then(argument("filter", ArgumentType::ItemPredicate).executes(move |_, cmd| {
+			*s.lock().unwrap() = Some(cmd.args.clone());
+			Ok(())
+		}))),
+	));
+	let graph = <CommandGraph>::from_packet(&ctx.commands.packet_for(&ctx, CommandSender::Console)).unwrap();
+	let parser = |name| match &graph.nodes().iter().find(|n| n.name() == Some(name)).unwrap().kind {
+		CommandNodeKind::Argument {
+			parser,
+			..
+		} => parser.clone(),
+		_ => panic!("{name} is not an argument"),
+	};
+	assert_eq!(parser("who"), Parser::MinecraftEntity(2));
+	assert_eq!(parser("item"), Parser::MinecraftItemStack);
+	assert_eq!(parser("filter"), Parser::MinecraftItemPredicate);
+
+	let diamond = crate::item::item_id("diamond").unwrap();
+	ctx.execute_command(CommandSender::Console, "i @a minecraft:diamond *");
+	let args = seen.lock().unwrap().take().expect("the command ran");
+	assert!(args.entity("who").is_some());
+	assert_eq!(args.item("item"), Some(diamond));
+	assert_eq!(args.item_predicate("filter"), Some(ItemPredicate::Any));
+	ctx.execute_command(CommandSender::Console, "i Alex diamond diamond");
+	let args = seen.lock().unwrap().take().expect("the command ran");
+	assert_eq!(args.item_predicate("filter"), Some(ItemPredicate::Item(diamond)));
+	for bad in ["i @a stone #logs", "i @a stone{} *", "i @a nothing *", "i @a air *", "i @e stone *"] {
+		assert!(ctx.commands.parse(&ctx, CommandSender::Console, bad).is_err(), "{bad}");
+	}
+}
+
+#[test]
 fn suggestions() {
 	let mut ctx = context();
 	register_go(&mut ctx);

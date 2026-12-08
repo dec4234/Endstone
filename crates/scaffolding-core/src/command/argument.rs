@@ -1,9 +1,11 @@
 //! Argument types: the parser that the client gets, and how the server reads the value.
 //!
-//! Sandstone reads most types with the Brigadier rules of their parser. Only `Player` and
-//! `Position` need the game state, so this file has a sandstone `ArgumentType` for each of them.
+//! Sandstone reads most types with the Brigadier rules of their parser. `Player` and `Position`
+//! need the game state, and `Item` and `ItemPredicate` need the item registry, so this file has
+//! a sandstone `ArgumentType` for each of them.
 
 use super::{Source, SourceType};
+use crate::item::{ItemPredicate, is_item, item_id};
 use crate::player::{PlayerId, Vec3};
 use sandstone::game::command::{self as sc, ArgumentError, Coordinates, CustomValue, EntityArgument, EntitySelector, Suggestion, Vec3Argument, ask_server};
 use sandstone::protocol_types::datatypes::command::Parser;
@@ -30,6 +32,13 @@ pub enum ArgumentType {
 	Player,
 	/// A vanilla entity name, UUID or selector. The handler resolves it against game state.
 	Entity { single: bool },
+	/// A player name, UUID or selector for one or more players (`minecraft:entity` with the
+	/// players-only flag). The value is an `Entity` selector that the handler resolves.
+	Players,
+	/// A player name, or a selector for online players (`minecraft:game_profile`), as in `/ban`
+	/// and `/op`. A name can be the name of a player who is not online. The value is an `Entity`
+	/// selector: `EntitySelector::Name` for a name.
+	GameProfile,
 	/// A pair of yaw and pitch angles, each of which may start with `~`.
 	Rotation,
 	/// A namespaced resource ID or a tag (`#id`) in the given registry.
@@ -43,6 +52,12 @@ pub enum ArgumentType {
 	Coordinates,
 	/// One of a fixed list of words. Case is ignored, and the value is the word from the list.
 	Enum(Vec<String>),
+	/// An item ID, for example `diamond` or `minecraft:diamond` (`minecraft:item_stack`). The
+	/// value is the protocol ID of the item. Item components (`[...]`) are not supported yet.
+	Item,
+	/// An item ID, or `*` for all items (`minecraft:item_predicate`). The value is an
+	/// `ItemPredicate`. Tags (`#...`) and components are not supported yet.
+	ItemPredicate,
 }
 
 impl ArgumentType {
@@ -97,10 +112,14 @@ impl ArgumentType {
 			ArgumentType::Entity {
 				single,
 			} => Parser::MinecraftEntity(u8::from(*single)),
+			ArgumentType::Players => sc::ArgumentType::<SourceType>::parser(&EntityArgument::players()),
+			ArgumentType::GameProfile => Parser::MinecraftGameProfile,
 			ArgumentType::Rotation => Parser::MinecraftRotation,
 			ArgumentType::ResourceOrTagKey(registry) => Parser::MinecraftResourceOrTagKey(registry.clone()),
 			ArgumentType::ResourceOrTag(registry) => Parser::MinecraftResourceOrTag(registry.clone()),
 			ArgumentType::Position | ArgumentType::Coordinates => Parser::MinecraftVec3,
+			ArgumentType::Item => Parser::MinecraftItemStack,
+			ArgumentType::ItemPredicate => Parser::MinecraftItemPredicate,
 		}
 	}
 }
@@ -119,6 +138,9 @@ pub enum ArgumentValue {
 	/// The absolute position (relative and local coordinates are already resolved).
 	Position(Vec3),
 	Coordinates(Coordinates),
+	/// The protocol ID of an item.
+	Item(i32),
+	ItemPredicate(ItemPredicate),
 }
 
 impl ArgumentValue {
@@ -133,7 +155,9 @@ impl ArgumentValue {
 			sc::ArgumentValue::Coordinates(v) => ArgumentValue::Coordinates(v.clone()),
 			sc::ArgumentValue::Raw(v) => ArgumentValue::Rotation(v.clone()),
 			sc::ArgumentValue::Custom(v) => {
-				if let Some(id) = v.get::<PlayerId>() {
+				if let Some(value) = v.get::<ArgumentValue>() {
+					value.clone()
+				} else if let Some(id) = v.get::<PlayerId>() {
 					ArgumentValue::Player(*id)
 				} else {
 					ArgumentValue::Position(*v.get::<Vec3>()?)
@@ -229,5 +253,43 @@ impl sc::ArgumentType<SourceType> for PositionArgument {
 			return Err(ArgumentError::custom("The position is not a valid number"));
 		}
 		Ok((len, sc::ArgumentValue::Custom(CustomValue::new(Vec3::new(x, y, z)))))
+	}
+}
+
+/// `ArgumentType::Item` and `ArgumentType::ItemPredicate`: an item ID, and for a predicate also
+/// `*`. The value is an `ArgumentValue` in a `CustomValue`.
+pub(crate) struct ItemArgument {
+	pub predicate: bool,
+}
+
+impl sc::ArgumentType<SourceType> for ItemArgument {
+	fn parser(&self) -> Parser {
+		if self.predicate {
+			Parser::MinecraftItemPredicate
+		} else {
+			Parser::MinecraftItemStack
+		}
+	}
+
+	fn read(&self, _source: &Source, rest: &str) -> Result<(usize, sc::ArgumentValue), ArgumentError> {
+		let end = rest.find(|c: char| !matches!(c, 'a'..='z' | '0'..='9' | '_' | '-' | '.' | '/' | ':' | '#' | '*')).unwrap_or(rest.len());
+		let text = &rest[..end];
+		if rest[end..].starts_with(['[', '{']) {
+			return Err(ArgumentError::custom("Item components are not supported yet"));
+		}
+		let value = if self.predicate && text == "*" {
+			ArgumentValue::ItemPredicate(ItemPredicate::Any)
+		} else if self.predicate && text.starts_with('#') {
+			return Err(ArgumentError::custom("Item tags are not supported yet"));
+		} else {
+			let unknown = || ArgumentError::translatable("argument.item.id.invalid", vec![text.to_string()], format!("Unknown item '{text}'"));
+			let item = item_id(text).filter(|item| is_item(*item)).ok_or_else(unknown)?;
+			if self.predicate {
+				ArgumentValue::ItemPredicate(ItemPredicate::Item(item))
+			} else {
+				ArgumentValue::Item(item)
+			}
+		};
+		Ok((end, sc::ArgumentValue::Custom(CustomValue::new(value))))
 	}
 }

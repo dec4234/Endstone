@@ -1,6 +1,6 @@
 //! Optional vanilla combat rules. Install alongside `SurvivalPlugin` for the usual hurt
 //! cooldown and effect ticking. Select `CombatStyle::Legacy` for fast attacks and legacy
-//! knockback. Enable combat tagging with `PvpPlugin::combat_tag_ticks`.
+//! knockback.
 //!
 //! Melee attacks use the vanilla server reach rule (the interaction range plus 3 blocks). Add
 //! `checks::CombatChecksPlugin` for stricter reach and attack rate checks.
@@ -29,8 +29,6 @@ pub enum CombatStyle {
 pub struct PvpPlugin {
 	pub style: CombatStyle,
 	pub friendly_fire: bool,
-	/// How long an accepted hit tags both players, in ticks. Zero disables tagging.
-	pub combat_tag_ticks: u64,
 }
 
 /// Assign the same team to players to suppress their damage when friendly fire is disabled.
@@ -41,7 +39,6 @@ pub struct CombatTeam(pub String);
 struct CombatState {
 	last_attack: Option<u64>,
 	shield_disabled_until: u64,
-	tagged_until: u64,
 	last_weapon: Option<scaffolding_core::ItemStack>,
 }
 
@@ -49,11 +46,6 @@ struct CombatState {
 pub fn kill_credit(ctx: &GameContext, target: impl Into<EntityRef>) -> Option<EntityRef> {
 	let (attacker, tick) = ctx.health(target)?.last_attacker()?;
 	(ctx.tick.saturating_sub(tick) <= 200).then_some(attacker)
-}
-
-/// Check this before voluntary arena exits or plugin-owned teleports.
-pub fn combat_tagged(ctx: &GameContext, player: PlayerId) -> bool {
-	ctx.players.get(player).and_then(|p| p.get::<CombatState>()).is_some_and(|s| ctx.tick < s.tagged_until)
 }
 
 impl Plugin for PvpPlugin {
@@ -79,19 +71,6 @@ impl Plugin for PvpPlugin {
 		});
 		ctx.events.listen::<EntityDamage>().ignore_cancelled().handle(|ctx, e| {
 			gear::reduce_damage(ctx, e);
-		});
-		ctx.events.listen::<EntityDamage>().priority(Priority::MONITOR).ignore_cancelled().handle(move |ctx, e| {
-			if rules.combat_tag_ticks != 0
-				&& e.amount > 0.0
-				&& let (EntityRef::Player(victim), Some(EntityRef::Player(attacker))) = (e.target, e.source.attacker)
-				&& victim != attacker
-			{
-				for id in [victim, attacker] {
-					if let Some(p) = ctx.players.get_mut(id) {
-						p.attachments_mut().get_or_insert_with(CombatState::default).tagged_until = ctx.tick.saturating_add(rules.combat_tag_ticks);
-					}
-				}
-			}
 		});
 		ctx.events.listen::<ItemUse>().priority(Priority::MONITOR).ignore_cancelled().handle(|ctx, e| {
 			if e.item.name() == "minecraft:shield" && ctx.players.get(e.player).is_some_and(|p| p.get::<CombatState>().is_none_or(|s| s.shield_disabled_until <= ctx.tick)) {

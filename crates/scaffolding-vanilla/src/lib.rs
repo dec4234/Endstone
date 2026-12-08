@@ -1,10 +1,11 @@
 //! Optional vanilla parts for Scaffolding.
 //!
-//! `VanillaPlugin` opens a level folder in the vanilla 26.x layout: it makes the three vanilla
+//! `LevelPlugin` opens a level folder in the vanilla 26.x layout: it makes the three vanilla
 //! dimensions as instances that load and save Anvil region files, reads and writes `level.dat`,
 //! holds `session.lock`, and saves player data, so each player comes back where the player left.
-//! It also adds `/tp`, `/gamemode` and `/locate` (see `commands`), and a player respawns
-//! in the overworld. `DeathPlugin` (see `death`) adds the death messages and the item drops.
+//! A player respawns in the overworld. `VanillaCommandsPlugin` (see `commands`) adds the vanilla
+//! commands, with the bans, the operators and the whitelist in the vanilla files (see `lists`).
+//! `DeathPlugin` (see `death`) adds the death messages and the item drops.
 //! `SurvivalPlugin` (see `survival`) adds fall damage, hunger, eating, the damage of the world
 //! and the status effects (see `effects`). `BlocksPlugin` (see `blocks`) adds the vanilla
 //! placement rules: fences and walls connect, doors have two halves and open, and torches hang
@@ -22,6 +23,7 @@ pub mod experience;
 pub mod explosion;
 #[cfg(feature = "mobs")]
 pub mod lightning;
+pub mod lists;
 #[cfg(feature = "mobs")]
 pub mod mobs;
 pub mod potion;
@@ -35,6 +37,7 @@ pub mod worldgen;
 
 #[cfg(feature = "blocks")]
 pub use blocks::BlocksPlugin;
+pub use commands::VanillaCommandsPlugin;
 pub use death::DeathPlugin;
 #[cfg(feature = "mobs")]
 pub use mobs::MobsPlugin;
@@ -158,12 +161,12 @@ pub fn flat_vanilla_generator(dimension: &DimensionType) -> FlatGenerator {
 ///
 /// When it is enabled, the plugin puts a `VanillaLevel` in `ctx.resources`, so other plugins can
 /// find the vanilla instances.
-pub struct VanillaPlugin {
+pub struct LevelPlugin {
 	level: Option<VanillaLevel>,
 	instances: Vec<Instance>,
 }
 
-impl VanillaPlugin {
+impl LevelPlugin {
 	/// Open (or make) the level folder `level_name` (vanilla: `level-name`) with the vanilla
 	/// dimensions. Gives an error if another server holds the `session.lock` of the folder, or
 	/// if `level.dat` does not read.
@@ -250,7 +253,7 @@ impl VanillaPlugin {
 }
 
 /// The vanilla level: the folder, the instance of each dimension key and `level.dat`. It is in
-/// `ctx.resources` while `VanillaPlugin` is enabled.
+/// `ctx.resources` while `LevelPlugin` is enabled.
 #[derive(Debug)]
 pub struct VanillaLevel {
 	storage: LevelStorage,
@@ -269,7 +272,7 @@ pub struct VanillaLevel {
 }
 
 impl VanillaLevel {
-	/// The vanilla level of the server, if `VanillaPlugin` is enabled.
+	/// The vanilla level of the server, if `LevelPlugin` is enabled.
 	pub fn get(ctx: &GameContext) -> Option<&VanillaLevel> {
 		ctx.resources.get()
 	}
@@ -324,17 +327,16 @@ impl VanillaLevel {
 	}
 }
 
-impl Plugin for VanillaPlugin {
+impl Plugin for LevelPlugin {
 	fn name(&self) -> &str {
-		"vanilla"
+		"level"
 	}
 
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		let Some(mut level) = self.level.take() else {
-			error!("The vanilla plugin can be enabled one time only");
+			error!("The level plugin can be enabled one time only");
 			return;
 		};
-		commands::register(&mut ctx.commands);
 		for instance in self.instances.drain(..) {
 			let key = instance.dimension_key.clone();
 			if level.dimensions.contains_key(&key) {
@@ -413,8 +415,8 @@ mod tests {
 	fn open_sets_loaders_names_and_policy() {
 		let dir = std::env::temp_dir().join(format!("scaffolding-vanilla-open-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&dir);
-		let plugin = VanillaPlugin::open(&dir).unwrap();
-		assert!(VanillaPlugin::open(&dir).is_err(), "the session lock is held");
+		let plugin = LevelPlugin::open(&dir).unwrap();
+		assert!(LevelPlugin::open(&dir).is_err(), "the session lock is held");
 		let overworld = &plugin.instances[0];
 		assert_eq!(overworld.name(), Some(DimensionKey::OVERWORLD));
 		assert!(overworld.can_save());
@@ -447,8 +449,8 @@ mod tests {
 
 		// The vanilla structure dump has a fortress at chunk 6, -32 of the seed 12345.
 		let pos = ChunkPos::new(6, -32);
-		let nether = |plugin: VanillaPlugin| plugin.instances.into_iter().find(|i| i.name() == Some(DimensionKey::THE_NETHER)).unwrap();
-		let mut instance = nether(VanillaPlugin::open(&dir).unwrap());
+		let nether = |plugin: LevelPlugin| plugin.instances.into_iter().find(|i| i.name() == Some(DimensionKey::THE_NETHER)).unwrap();
+		let mut instance = nether(LevelPlugin::open(&dir).unwrap());
 		assert!(!instance.flat);
 		let generated = instance.load_chunk(pos).clone();
 		assert_eq!(instance.chunk_performance().generated, 1);
@@ -463,7 +465,7 @@ mod tests {
 		drop((loader, instance));
 		assert!(storage.region_dir(&DimensionKey::new(DimensionKey::THE_NETHER)).join("r.0.-1.mca").exists());
 
-		let mut instance = nether(VanillaPlugin::open(&dir).unwrap());
+		let mut instance = nether(LevelPlugin::open(&dir).unwrap());
 		let loaded = instance.load_chunk(pos).clone();
 		assert_eq!(instance.chunk_performance().loaded, 1);
 		assert_eq!(instance.chunk_performance().generated, 0);

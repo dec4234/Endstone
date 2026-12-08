@@ -111,7 +111,7 @@ impl Plugin for RespawnPlugin {
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		ctx.saved_attachments.register::<RespawnPoint>();
 		ctx.events.listen::<PlayerInteractBlock>().ignore_cancelled().handle(interact);
-		// After `VanillaPlugin` (LOW), which selects the world spawn.
+		// After `LevelPlugin` (LOW), which selects the world spawn.
 		ctx.events.listen::<PlayerRespawn>().priority(Priority::NORMAL).handle(respawn);
 	}
 }

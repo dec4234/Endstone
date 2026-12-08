@@ -9,7 +9,7 @@
 
 use scaffolding::plugin::builtin::LoggingPlugin;
 use scaffolding::vanilla::worldgen::structure::template::StructureTemplates;
-use scaffolding::vanilla::{BlocksPlugin, VanillaPlugin};
+use scaffolding::vanilla::{BlocksPlugin, LevelPlugin, VanillaCommandsPlugin};
 use scaffolding::{Server, ServerConfig};
 use scaffolding_example_tools::ExampleTools;
 use std::path::Path;
@@ -19,14 +19,16 @@ async fn main() -> anyhow::Result<()> {
 	let config = ServerConfig::load_or_create("scaffolding.toml")?;
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 
-	// `VanillaPlugin` opens (or makes) the world folder. `BlocksPlugin` adds the placement rules.
-	// `LoggingPlugin` logs joins and leaves.
-	let vanilla = match std::env::args_os().nth(1) {
-		Some(jar) => VanillaPlugin::open_with_structure_templates(&config.level_name, StructureTemplates::from_jar(Path::new(&jar))?)?,
-		None => VanillaPlugin::open(&config.level_name)?,
+	// `LevelPlugin` opens (or makes) the world folder. `VanillaCommandsPlugin` adds the vanilla
+	// commands, such as `/tp`, `/gamemode`, `/give`, `/locate`, `/ban`, `/op` and `/whitelist`. `BlocksPlugin` adds the placement rules. `LoggingPlugin` logs
+	// joins and leaves.
+	let level = match std::env::args_os().nth(1) {
+		Some(jar) => LevelPlugin::open_with_structure_templates(&config.level_name, StructureTemplates::from_jar(Path::new(&jar))?)?,
+		None => LevelPlugin::open(&config.level_name)?,
 	};
 	Server::builder(config)
-		.plugin(vanilla)
+		.plugin(level)
+		.plugin(VanillaCommandsPlugin::new())
 		.plugin(BlocksPlugin)
 		.plugin(LoggingPlugin)
 		.plugin(ExampleTools)

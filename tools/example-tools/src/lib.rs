@@ -2,12 +2,12 @@
 
 mod chunk_performance;
 
-use scaffolding_admin::{game_mode_command, teleport_command};
 use scaffolding_core::command::{ArgumentType, argument, literal};
 use scaffolding_core::{GameContext, Plugin};
 use scaffolding_debug::DebugScoreboardPlugin;
+use scaffolding_vanilla::commands::{game_mode_command, teleport_command};
 
-/// The debug scoreboard, `/chunkperformance`, and commands for teleporting, changing game mode and setting flight speed.
+/// The debug scoreboard, `/chunkperformance`, and commands for teleporting (operators only), changing game mode and setting flight speed.
 pub struct ExampleTools;
 
 impl Plugin for ExampleTools {
@@ -99,6 +99,10 @@ mod tests {
 		let (alex, _) = testing::add_player(&mut ctx, "Alex", world, spawn, GameMode::Creative);
 		let (steve, _) = testing::add_player(&mut ctx, "Steve", nether, spawn, GameMode::Creative);
 		let sender = CommandSender::Player(alex);
+		ctx.execute_command(sender, "/tp 8 70 8");
+		testing::tick(&mut ctx);
+		assert_eq!(ctx.players.get(alex).unwrap().position, spawn);
+		ctx.set_permission_level(alex, 2);
 		let mob = Entity::new(EntityType::from_name("minecraft:pig").unwrap(), spawn);
 		let mob = ctx.spawn_entity(world, mob).unwrap();
 

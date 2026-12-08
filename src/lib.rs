@@ -7,10 +7,10 @@
 //! | Module | Feature | What it has |
 //! |---|---|---|
 //! | `debug` | `debug` (default) | The debug scoreboard: TPS, tick time, memory and CPU. |
-//! | `admin` | `admin` | Operator commands, bans, operators and the whitelist. |
+//! | `admin` | `admin` | Operator commands that vanilla does not have: `/broadcast` and `/tempban`. |
 //! | `online` | `online` | Online mode with Mojang authentication. |
 //! | `skins` | `skins` | Skins from Mojang for players and NPCs. |
-//! | `vanilla` | `vanilla` | Vanilla folder layout, Anvil storage, player data, survival. |
+//! | `vanilla` | `vanilla` | Vanilla folder layout, Anvil storage, player data, survival, and the vanilla commands with bans, operators and the whitelist. |
 //!
 //! The vanilla parts have more features: `world-generation`, `mobs`, `blocks` and `pvp`. The
 //! engine has the features `velocity` (default), `timings` (default), `rcon` and `testing`. The `full` feature turns on all of them.

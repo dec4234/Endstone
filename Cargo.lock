@@ -1788,14 +1788,10 @@ dependencies = [
 name = "scaffolding-admin"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "chrono",
  "log",
  "scaffolding-core",
  "scaffolding-vanilla",
- "serde",
- "serde_json",
- "uuid",
 ]
 
 [[package]]
@@ -1832,9 +1828,9 @@ dependencies = [
 name = "scaffolding-example-tools"
 version = "0.1.0"
 dependencies = [
- "scaffolding-admin",
  "scaffolding-core",
  "scaffolding-debug",
+ "scaffolding-vanilla",
 ]
 
 [[package]]
@@ -1883,11 +1879,13 @@ name = "scaffolding-vanilla"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "flate2",
  "log",
  "md-5",
  "sandstone",
  "scaffolding-core",
+ "serde",
  "serde_json",
  "sha1",
  "sha2",

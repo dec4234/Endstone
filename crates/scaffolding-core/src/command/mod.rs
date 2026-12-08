@@ -31,9 +31,10 @@ pub use sandstone::game::command::{CommandParseError, CommandParseErrorKind, Sug
 
 use crate::event::{Event, PlayerCommand};
 use crate::game::GameContext;
+use crate::item::ItemPredicate;
 use crate::player::{PlayerId, Vec3};
 use crate::text::{TextColor, TextComponent};
-use argument::{PlayerArgument, PositionArgument, ResourceOrTagArgument};
+use argument::{ItemArgument, PlayerArgument, PositionArgument, ResourceOrTagArgument};
 use log::info;
 use sandstone::game::command::{CommandGraph, CommandSource, EnumArgument, NodeId, Suggestion, ask_server};
 use sandstone::protocol::packets::{CommandsGraphPacket, Packet, SystemChatMessagePacket};
@@ -275,6 +276,21 @@ impl Arguments {
 		}
 	}
 
+	/// The protocol ID of an `Item` argument.
+	pub fn item(&self, name: &str) -> Option<i32> {
+		match self.get(name)? {
+			ArgumentValue::Item(v) => Some(*v),
+			_ => None,
+		}
+	}
+
+	pub fn item_predicate(&self, name: &str) -> Option<ItemPredicate> {
+		match self.get(name)? {
+			ArgumentValue::ItemPredicate(v) => Some(*v),
+			_ => None,
+		}
+	}
+
 	pub fn iter(&self) -> impl Iterator<Item = (&str, &ArgumentValue)> {
 		self.0.iter().map(|(n, v)| (n.as_str(), v))
 	}
@@ -441,6 +457,20 @@ impl Commands {
 			} => match ty {
 				ArgumentType::Player => g.add_typed_argument(parent, name, PlayerArgument),
 				ArgumentType::Position => g.add_typed_argument(parent, name, PositionArgument),
+				ArgumentType::Item => g.add_typed_argument(
+					parent,
+					name,
+					ItemArgument {
+						predicate: false,
+					},
+				),
+				ArgumentType::ItemPredicate => g.add_typed_argument(
+					parent,
+					name,
+					ItemArgument {
+						predicate: true,
+					},
+				),
 				ty @ (ArgumentType::ResourceOrTagKey(_) | ArgumentType::ResourceOrTag(_)) => {
 					let id = g.add_typed_argument(parent, name, ResourceOrTagArgument(ty.parser()));
 					if let Some(provider) = suggestions.take() {

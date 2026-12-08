@@ -1,28 +1,24 @@
+use super::target::{command_origin, entity_location, one_entity, select};
 use scaffolding_core::command::{ArgumentType, CommandNode, Commands, argument, literal};
-use scaffolding_core::entity::ai::{Random, eye_height, yaw_of};
-use scaffolding_core::instance::dimension::DimensionType;
-use scaffolding_core::sandstone::game::command::{Coordinates, EntitySelector};
+use scaffolding_core::entity::ai::{eye_height, yaw_of};
+use scaffolding_core::sandstone::game::command::Coordinates;
 use scaffolding_core::{CommandContext, CommandError, CommandResult, CommandSender, EntityRef, GameContext, InstanceId, Location, Vec3};
 
 pub(super) fn register(commands: &mut Commands) {
 	for name in ["tp", "teleport"] {
-		commands.register(command(name, true).permission(2));
+		commands.register(teleport_command(name));
 	}
 }
 
-/// Build the Java Edition teleport command tree for either `tp` or `teleport`.
-/// Apply the root permission before registering the command on an operator-only server.
+/// Build the Java Edition teleport command tree for either `tp` or `teleport`. The command
+/// needs permission level 2 (operator), as in vanilla.
 pub fn teleport_command(name: &str) -> CommandNode {
-	command(name, false)
-}
-
-fn command(name: &str, respect_combat: bool) -> CommandNode {
-	let to_pos = move |ctx: &mut GameContext, cmd: &CommandContext| teleport_to_position(ctx, cmd, false, respect_combat);
-	let to_ent = move |ctx: &mut GameContext, cmd: &CommandContext| to_entity(ctx, cmd, respect_combat);
+	let to_pos = |ctx: &mut GameContext, cmd: &CommandContext| teleport_to_position(ctx, cmd, false);
+	let to_ent = |ctx: &mut GameContext, cmd: &CommandContext| to_entity(ctx, cmd);
 	let facing_entity = entity_argument("facing_entity", true)
 		.executes(to_pos)
 		.then(literal("feet").executes(to_pos))
-		.then(literal("eyes").executes(move |ctx, cmd| teleport_to_position(ctx, cmd, true, respect_combat)));
+		.then(literal("eyes").executes(move |ctx, cmd| teleport_to_position(ctx, cmd, true)));
 	let location = argument("location", ArgumentType::Coordinates)
 		.executes(to_pos)
 		.then(argument("rotation", ArgumentType::Rotation).executes(to_pos))
@@ -37,6 +33,7 @@ fn command(name: &str, respect_combat: bool) -> CommandNode {
 			.then(entity_argument("destination", true).executes(to_ent))
 			.then(location),
 	)
+	.permission(2)
 }
 
 fn entity_argument(name: &str, single: bool) -> CommandNode {
@@ -49,12 +46,11 @@ fn entity_argument(name: &str, single: bool) -> CommandNode {
 	.suggests(|ctx, _, _| ctx.players.values().map(|p| p.name.clone()).collect())
 }
 
-fn to_entity(ctx: &mut GameContext, cmd: &CommandContext, respect_combat: bool) -> CommandResult {
+fn to_entity(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
 	let (targets, destination) = match cmd.args.entity("destination") {
 		Some(destination) => (targets(ctx, cmd)?, destination),
 		None => (vec![cmd.player()?.into()], cmd.args.entity("targets").ok_or("Specify a destination")?),
 	};
-	check_combat(ctx, &targets, respect_combat)?;
 	let destination = one_entity(ctx, cmd.sender, destination)?;
 	let (instance, location) = entity_location(ctx, destination).ok_or("The destination entity is gone")?;
 	for target in targets {
@@ -63,11 +59,10 @@ fn to_entity(ctx: &mut GameContext, cmd: &CommandContext, respect_combat: bool) 
 	reply(ctx, cmd, instance, location.position)
 }
 
-fn teleport_to_position(ctx: &mut GameContext, cmd: &CommandContext, face_eyes: bool, respect_combat: bool) -> CommandResult {
+fn teleport_to_position(ctx: &mut GameContext, cmd: &CommandContext, face_eyes: bool) -> CommandResult {
 	let (instance, origin) = command_origin(ctx, cmd.sender).ok_or("There is no instance for this command")?;
 	let position = resolve_position(cmd.args.coordinates("location").ok_or("Specify a position")?, origin);
 	let targets = targets(ctx, cmd)?;
-	check_combat(ctx, &targets, respect_combat)?;
 	let facing = if let Some(selector) = cmd.args.entity("facing_entity") {
 		let target = one_entity(ctx, cmd.sender, selector)?;
 		let (_, location) = entity_location(ctx, target).ok_or("The entity to face is gone")?;
@@ -107,17 +102,6 @@ fn teleport_to_position(ctx: &mut GameContext, cmd: &CommandContext, face_eyes: 
 	reply(ctx, cmd, instance, position)
 }
 
-fn check_combat(ctx: &GameContext, targets: &[EntityRef], respect_combat: bool) -> CommandResult {
-	// Without the `pvp` feature, no player has a combat tag.
-	#[cfg(feature = "pvp")]
-	if respect_combat && targets.iter().any(|target| matches!(target, EntityRef::Player(id) if crate::pvp::combat_tagged(ctx, *id))) {
-		return Err("That player is in combat".into());
-	}
-	#[cfg(not(feature = "pvp"))]
-	let _ = (ctx, targets, respect_combat);
-	Ok(())
-}
-
 fn resolve_position(coordinates: &Coordinates, origin: Location) -> Vec3 {
 	let Vec3 {
 		x,
@@ -126,18 +110,6 @@ fn resolve_position(coordinates: &Coordinates, origin: Location) -> Vec3 {
 	} = origin.position;
 	let [x, y, z] = coordinates.resolve([x, y, z], origin.yaw, origin.pitch);
 	Vec3::new(x, y, z)
-}
-
-fn command_origin(ctx: &GameContext, sender: CommandSender) -> Option<(InstanceId, Location)> {
-	if let Some(player) = sender.player() {
-		return entity_location(ctx, player.into());
-	}
-	let (id, world) = ctx
-		.instances
-		.iter()
-		.find(|(_, world)| world.dimension_type == DimensionType::OVERWORLD)
-		.or_else(|| ctx.instances.iter().next())?;
-	Some((id, Location::new(world.spawn.position(), world.spawn.yaw, 0.0)))
 }
 
 fn angle(text: &str, base: f32) -> Result<f32, CommandError> {
@@ -151,19 +123,6 @@ fn angle(text: &str, base: f32) -> Result<f32, CommandError> {
 		return Err("The rotation must be finite".into());
 	}
 	Ok((angle + 180.0).rem_euclid(360.0) - 180.0)
-}
-
-fn entity_location(ctx: &GameContext, entity: EntityRef) -> Option<(InstanceId, Location)> {
-	match entity {
-		EntityRef::Player(id) => {
-			let player = ctx.players.get(id)?;
-			Some((player.instance(), player.location()))
-		}
-		EntityRef::Entity(id) => {
-			let entity = ctx.entities.get(id)?;
-			Some((entity.instance(), Location::new(entity.position(), entity.yaw(), entity.pitch())))
-		}
-	}
 }
 
 fn teleport(ctx: &mut GameContext, target: EntityRef, instance: InstanceId, location: Location) -> CommandResult {
@@ -202,90 +161,4 @@ fn targets(ctx: &GameContext, cmd: &CommandContext) -> Result<Vec<EntityRef>, Co
 		Some(selector) => select(ctx, cmd.sender, selector),
 		None => Ok(vec![cmd.player()?.into()]),
 	}
-}
-
-fn one_entity(ctx: &GameContext, sender: CommandSender, selector: &EntitySelector) -> Result<EntityRef, CommandError> {
-	match select(ctx, sender, selector)?.as_slice() {
-		[entity] => Ok(*entity),
-		_ => Err("Specify a single destination entity".into()),
-	}
-}
-
-fn select(ctx: &GameContext, sender: CommandSender, selector: &EntitySelector) -> Result<Vec<EntityRef>, CommandError> {
-	let matched = match selector {
-		EntitySelector::Name(name) => ctx.players.by_name(name).map(|p| p.id.into()).into_iter().collect(),
-		EntitySelector::Uuid(uuid) => ctx
-			.players
-			.values()
-			.find(|p| p.uuid == *uuid)
-			.map(|p| p.id.into())
-			.or_else(|| ctx.entities.iter().find(|(_, e)| e.uuid() == *uuid).map(|(id, _)| id.into()))
-			.into_iter()
-			.collect(),
-		EntitySelector::Selector {
-			kind,
-			options,
-		} => select_many(ctx, sender, *kind, options)?,
-	};
-	if matched.is_empty() {
-		return Err("No entities matched".into());
-	}
-	Ok(matched)
-}
-
-fn select_many(ctx: &GameContext, sender: CommandSender, kind: char, options: &[(String, String)]) -> Result<Vec<EntityRef>, CommandError> {
-	let player = sender.player().and_then(|id| ctx.players.get(id));
-	let origin = command_origin(ctx, sender).map_or(Vec3::default(), |(_, origin)| origin.position);
-	let mut matches: Vec<EntityRef> = if kind == 's' {
-		player.map(|p| p.id.into()).into_iter().collect()
-	} else {
-		ctx.players.values().map(|p| p.id.into()).collect()
-	};
-	if matches!(kind, 'e' | 'n') {
-		matches.extend(ctx.entities.iter().map(|(id, _)| EntityRef::from(id)));
-	}
-	let mut limit = if matches!(kind, 'p' | 'r' | 's' | 'n') {
-		1
-	} else {
-		usize::MAX
-	};
-	let mut order = match kind {
-		'p' | 'n' => "nearest",
-		'r' => "random",
-		_ => "arbitrary",
-	};
-	for (key, value) in options {
-		match key.as_str() {
-			"limit" => limit = value.parse::<usize>().ok().filter(|n| *n > 0).ok_or("Selector limit must be a positive integer")?,
-			"sort" => order = value,
-			"type" => {
-				let (name, negated) = value.strip_prefix('!').map_or((value.as_str(), false), |name| (name, true));
-				let name = name.strip_prefix("minecraft:").unwrap_or(name);
-				matches.retain(|target| {
-					let entity_type = match target {
-						EntityRef::Player(_) => Some("player"),
-						EntityRef::Entity(id) => ctx.entities.get(*id).map(|e| e.entity_type().name()),
-					};
-					entity_type.is_some_and(|ty| ty.strip_prefix("minecraft:").unwrap_or(ty) == name) != negated
-				});
-			}
-			_ => return Err(format!("Unsupported selector option: {key}").into()),
-		}
-	}
-	let distance = |target| {
-		ctx.position_of(target)
-			.map_or(f64::INFINITY, |(_, point)| (point.x - origin.x).powi(2) + (point.y - origin.y).powi(2) + (point.z - origin.z).powi(2))
-	};
-	match order {
-		"nearest" => matches.sort_by(|a, b| distance(*a).total_cmp(&distance(*b))),
-		"furthest" => matches.sort_by(|a, b| distance(*b).total_cmp(&distance(*a))),
-		"random" => {
-			let mut random = Random::from_counter();
-			matches.sort_by_cached_key(|_| random.next_u64());
-		}
-		"arbitrary" => {}
-		_ => return Err("Unknown selector sort order".into()),
-	}
-	matches.truncate(limit);
-	Ok(matches)
 }

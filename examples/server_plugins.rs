@@ -1,5 +1,6 @@
-//! The plugin crates: operator commands (`scaffolding-admin`), online mode (`scaffolding-online`) and
-//! skins (`scaffolding-skins`), with an NPC that has a skin.
+//! The plugin crates: the vanilla operator commands (`scaffolding-vanilla`), the other operator
+//! commands (`scaffolding-admin`), online mode (`scaffolding-online`) and skins
+//! (`scaffolding-skins`), with an NPC that has a skin.
 //!
 //! Run: `cargo run --features full --example server_plugins` (offline mode) or
 //! `cargo run --features full --example server_plugins -- --online` (online mode: only real Minecraft accounts
@@ -19,6 +20,7 @@ use scaffolding::instance::generator::{FlatGenerator, FlatLayer};
 use scaffolding::online::OnlineModePlugin;
 use scaffolding::sandstone::protocol::game::world::block_states::{BEDROCK, GRASS_BLOCK};
 use scaffolding::skins::SkinsPlugin;
+use scaffolding::vanilla::VanillaCommandsPlugin;
 use scaffolding::{Entity, EntityBehavior, EntityId, EntityProfile, EntityType, GameContext, Hand, Instance, PlayerId, Plugin, Server, ServerConfig, TextColor, TextComponent, Vec3};
 use scaffolding_example_tools::ExampleTools;
 
@@ -73,7 +75,12 @@ async fn main() -> anyhow::Result<()> {
 	simple_logger::SimpleLogger::new().with_level(config.log_level()).init()?;
 	let online = std::env::args().any(|a| a == "--online");
 
-	let mut server = Server::builder(config).plugin(ExampleTools).plugin(World).plugin(AdminPlugin::new()).plugin(SkinsPlugin::new());
+	let mut server = Server::builder(config)
+		.plugin(ExampleTools)
+		.plugin(World)
+		.plugin(VanillaCommandsPlugin::new())
+		.plugin(AdminPlugin::new())
+		.plugin(SkinsPlugin::new());
 	if online {
 		server = server.plugin(OnlineModePlugin::new());
 	}

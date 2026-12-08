@@ -1,6 +1,6 @@
 [package]
 name = "scaffolding-vanilla"
-description = "Optional vanilla parts for Scaffolding: vanilla folder layout, player data and the vanilla dimensions"
+description = "Optional vanilla parts for Scaffolding: vanilla folder layout, player data, the vanilla dimensions and the vanilla commands, with bans, operators and the whitelist"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,20 +10,23 @@ scaffolding-core.workspace = true
 sandstone.workspace = true
 log.workspace = true
 anyhow.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 flate2.workspace = true
 tokio.workspace = true
+# The vanilla list files (`ops.json`, `banned-players.json` and the others).
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+chrono.workspace = true
 # For world generation only.
 zip = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
-serde_json = { workspace = true, features = ["float_roundtrip"], optional = true }
 
 [features]
 default = ["world-generation", "mobs", "blocks", "pvp"]
 # The vanilla terrain, biomes, features and structures (`worldgen`), and `/locate`. Without it,
 # the vanilla dimensions are flat, and the build script does not get the structure templates.
-world-generation = ["blocks", "dep:zip", "dep:sha2", "dep:md-5", "dep:serde_json"]
+world-generation = ["blocks", "dep:zip", "dep:sha2", "dep:md-5"]
 # `MobsPlugin`: the vanilla mobs, their AI and spawning, and lightning (`mobs`, `lightning`).
 mobs = ["pvp"]
 # `BlocksPlugin`: the vanilla placement rules of blocks (`blocks`). Fences and walls connect,

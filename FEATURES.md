@@ -220,7 +220,7 @@ seeds are the same as before the change.
 
 - [x] Add `NetherGenerator` to `vanilla_generator_with_templates` and mark
   the Nether as vanilla terrain through `has_vanilla_terrain`. Use the
-  existing seeded `VanillaPlugin::open` path, template overrides, and chunk
+  existing seeded `LevelPlugin::open` path, template overrides, and chunk
   workers. Keep the explicit flat generator available. Exercise generation
   of missing chunks and loading of existing chunks through Anvil's
   `DIM-1` path, including a save and reopen of generated structure data.
@@ -251,7 +251,7 @@ cargo test --workspace
 `has_vanilla_terrain` is true for it. The 26.3 level layout keeps the Nether
 regions in `dimensions/minecraft/the_nether/region`, not in `DIM-1`, so the test
 uses that folder. A unit test opens a level with the seed `12345` through
-`VanillaPlugin::open`. It generates the fortress chunk `(6, -32)`, saves it, and
+`LevelPlugin::open`. It generates the fortress chunk `(6, -32)`, saves it, and
 opens the level again. The chunk then comes from the region file with the same
 blocks and block entities, and `/locate` with the loader finds the same
 fortress. Another unit test finds each of the four Nether structures with

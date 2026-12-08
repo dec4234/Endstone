@@ -19,12 +19,7 @@ fn duel(style: CombatStyle) -> (GameContext, InstanceId, PlayerId, PlayerId) {
 	let instance = ctx.instances.add(world);
 	let (attacker, _) = testing::add_player(&mut ctx, "Attacker", instance, Vec3::new(0.5, -60.0, 2.5), GameMode::Survival);
 	let (victim, _) = testing::add_player(&mut ctx, "Victim", instance, Vec3::new(0.5, -60.0, 0.5), GameMode::Survival);
-	PvpPlugin {
-		style,
-		combat_tag_ticks: 20,
-		..PvpPlugin::default()
-	}
-	.on_enable(&mut ctx);
+	PvpPlugin { style, ..PvpPlugin::default() }.on_enable(&mut ctx);
 	(ctx, instance, attacker, victim)
 }
 
@@ -50,7 +45,6 @@ fn same_tick_melee_uses_the_selected_style_and_weapon_component() {
 		attack(&mut ctx, attacker, instance, victim.into(), style);
 		attack(&mut ctx, attacker, instance, victim.into(), style);
 		assert!((ctx.health(victim).unwrap().current() - expected).abs() < 1e-4);
-		assert!(combat_tagged(&ctx, attacker));
 		assert_eq!(kill_credit(&ctx, victim), Some(attacker.into()));
 	}
 }

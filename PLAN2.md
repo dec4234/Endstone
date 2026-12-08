@@ -109,7 +109,7 @@ Status: the End and the overworld are done. The nether is not started. See
   `interpolated` fill of 8 x 4 x 8 cells, `squeeze`, and `TheEndBiomeSource`. `EndGenerator`
   is a `ChunkGenerator`.
 - `vanilla_generator(dimension, seed)` gives the overworld and End terrain and flat layers for
-  the nether. `VanillaPlugin::open` uses it with the level seed. The `world_generation` example
+  the nether. `LevelPlugin::open` uses it with the level seed. The `world_generation` example
   shows each vanilla dimension through this function.
 - Reference results for the three seeds (`compare --generator vanilla`): End biomes 100%,
   terrain shape 99.5 to 99.6%, block states 99.0 to 99.2%. Each remaining difference is a

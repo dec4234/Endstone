@@ -1,6 +1,6 @@
 [package]
 name = "scaffolding-admin"
-description = "Operator commands for Scaffolding: game mode, teleport, kick, bans, IP bans, operators, whitelist, broadcast"
+description = "Operator commands for Scaffolding that vanilla does not have: broadcast and temporary bans"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,7 @@ license.workspace = true
 scaffolding-core.workspace = true
 scaffolding-vanilla.workspace = true
 log.workspace = true
-anyhow.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 chrono.workspace = true
-uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+scaffolding-core = { workspace = true, features = ["testing"] }

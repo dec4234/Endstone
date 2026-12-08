@@ -1,101 +1,16 @@
 //! The commands of `AdminPlugin`.
 
-use crate::Shared;
-use crate::lists::{Ban, BanEntry, FOREVER, IpBanEntry, List, OpEntry, WhitelistEntry, format_date, now, parse_duration};
 use log::info;
-use scaffolding_core::command::{ArgumentType, CommandContext, CommandNode, CommandResult, argument, literal};
-use scaffolding_core::player::gamemode::GameMode;
-use scaffolding_core::{CommandSender, GameContext, PlayerId, TextColor, TextComponent};
-use std::net::IpAddr;
+use scaffolding_core::command::{ArgumentType, CommandContext, CommandResult, argument, literal};
+use scaffolding_core::{CommandSender, GameContext, TextColor, TextComponent};
+use scaffolding_vanilla::commands::{DEFAULT_BAN_REASON, add_ban, game_profiles};
+use scaffolding_vanilla::lists::{BanEntry, ServerLists, format_date, now};
 use std::time::Duration;
-use uuid::Uuid;
 
-const DEFAULT_BAN_REASON: &str = "Banned by an operator.";
-
-/// The names of the online players, for suggestions.
-fn online_names(ctx: &GameContext, _: CommandSender, _: &str) -> Vec<String> {
-	ctx.players.values().map(|p| p.name.clone()).collect()
-}
-
-/// The UUID and the correct name of a player who is online, or the name with no UUID.
-fn resolve(ctx: &GameContext, name: &str) -> (Option<Uuid>, String) {
-	match ctx.players.by_name(name) {
-		Some(p) => (Some(p.uuid), p.name.clone()),
-		None => (None, name.to_string()),
-	}
-}
-
-/// True if an entry with this UUID or name is for the player.
-fn same(entry_uuid: Option<Uuid>, entry_name: &str, uuid: Option<Uuid>, name: &str) -> bool {
-	(uuid.is_some() && entry_uuid == uuid) || entry_name.eq_ignore_ascii_case(name)
-}
-
-/// Tell the sender, and write it in the log if a player sent it (the console sees its reply).
-fn done(ctx: &GameContext, cmd: &CommandContext, text: String) {
-	if cmd.sender != CommandSender::Console {
-		info!("[{}: {text}]", cmd.sender.name(ctx));
-	}
-	cmd.reply(ctx, text);
-}
-
-pub(crate) fn register(ctx: &mut GameContext, lists: &Shared) {
-	ctx.commands.register(game_mode_command(true).permission(2));
-	for name in ["tp", "teleport"] {
-		ctx.commands.register(crate::teleport_command(name).permission(2));
-	}
-	register_chat(ctx);
-	register_bans(ctx, lists);
-	register_ops(ctx, lists);
-	register_whitelist(ctx, lists);
-}
-
-/// Build a game mode command for the caller, optionally with an online player target.
-/// Set the root permission before registering it on a server that requires operator access.
-pub fn game_mode_command(allow_target: bool) -> CommandNode {
-	fn set(ctx: &mut GameContext, cmd: &CommandContext, target: PlayerId) -> CommandResult {
-		let mode = match cmd.args.string("gamemode") {
-			Some("creative") => GameMode::Creative,
-			Some("adventure") => GameMode::Adventure,
-			Some("spectator") => GameMode::Spectator,
-			Some("survival") => GameMode::Survival,
-			_ => return Err("Specify a game mode".into()),
-		};
-		let player = ctx.players.get_mut(target).ok_or("The player is not online")?;
-		player.set_game_mode(mode);
-		let name = player.name.clone();
-		if cmd.sender != CommandSender::Player(target) {
-			player.send_message(format!("Your game mode has been updated to {mode:?}"));
-		}
-		done(ctx, cmd, format!("Set the game mode of {name} to {mode:?}"));
-		Ok(())
-	}
-
-	let modes = ArgumentType::enumeration(["survival", "creative", "adventure", "spectator"]);
-	let mut mode = argument("gamemode", modes).executes(|ctx, cmd| {
-		let target = cmd.player()?;
-		set(ctx, cmd, target)
-	});
-	if allow_target {
-		mode = mode.then(argument("target", ArgumentType::Player).executes(|ctx, cmd| {
-			let target = cmd.args.player("target").ok_or("Specify an online player")?;
-			set(ctx, cmd, target)
-		}));
-	}
-	literal("gamemode").then(mode)
-}
-
-fn register_chat(ctx: &mut GameContext) {
-	ctx.commands.register(literal("say").permission(2).then(argument("message", ArgumentType::Greedy).executes(|ctx, cmd| {
-		let message = cmd.args.string("message").expect("checked by the parse");
-		let text = format!("[{}] {message}", cmd.sender.name(ctx));
-		info!("{text}");
-		ctx.players.broadcast(text);
-		Ok(())
-	})));
-
+pub(crate) fn register(ctx: &mut GameContext) {
 	ctx.commands
 		.register(literal("broadcast").permission(2).then(argument("message", ArgumentType::Greedy).executes(|ctx, cmd| {
-			let message = cmd.args.string("message").expect("checked by the parse");
+			let message = cmd.args.string("message").ok_or("Specify a message")?;
 			info!("[Broadcast] {message}");
 			let text = TextComponent::new("[Broadcast] ")
 				.color(TextColor::Gold)
@@ -104,346 +19,110 @@ fn register_chat(ctx: &mut GameContext) {
 			ctx.players.broadcast(text);
 			Ok(())
 		})));
-}
 
-/// Add a ban of a player, and kick the player if it is online.
-fn ban_player(ctx: &mut GameContext, cmd: &CommandContext, lists: &Shared, duration: Option<Duration>) -> CommandResult {
-	let (uuid, name) = resolve(ctx, cmd.args.string("target").expect("checked by the parse"));
-	let reason = cmd.args.string("reason").unwrap_or(DEFAULT_BAN_REASON).to_string();
-	let created = now();
-	let expires = match duration {
-		Some(d) => format_date(created + chrono::Duration::from_std(d).map_err(|_| "The duration is too long")?),
-		None => FOREVER.to_string(),
-	};
-	let entry = BanEntry {
-		uuid,
-		name: name.clone(),
-		created: format_date(created),
-		source: cmd.sender.name(ctx),
-		expires,
-		reason: reason.clone(),
-	};
-	let message = entry.message();
-	{
-		let mut lists = lists.write().unwrap();
-		// A new ban replaces an old one, so /tempban can change a ban.
-		lists.bans.retain(|b| !same(b.uuid, &b.name, uuid, &name));
-		lists.bans.push(entry);
-		lists.save(List::Bans);
-	}
-	if let Some(p) = ctx.players.by_name(&name) {
-		p.kick(message);
-	}
-	let until = duration.map(|_| " (for a time)").unwrap_or_default();
-	done(ctx, cmd, format!("Banned {name}{until}: {reason}"));
-	Ok(())
-}
-
-fn ban_ip(ctx: &mut GameContext, cmd: &CommandContext, lists: &Shared) -> CommandResult {
-	let target = cmd.args.string("target").expect("checked by the parse");
-	let ip: IpAddr = match target.parse() {
-		Ok(ip) => ip,
-		Err(_) => ctx.players.by_name(target).and_then(|p| p.address()).map(|a| a.ip()).ok_or("Invalid IP address or unknown player")?,
-	};
-	let reason = cmd.args.string("reason").unwrap_or(DEFAULT_BAN_REASON).to_string();
-	let entry = IpBanEntry {
-		ip: ip.to_string(),
-		created: format_date(now()),
-		source: cmd.sender.name(ctx),
-		expires: FOREVER.to_string(),
-		reason: reason.clone(),
-	};
-	let message = entry.message();
-	{
-		let mut lists = lists.write().unwrap();
-		if lists.ip_ban(ip).is_some() {
-			return Err("Nothing changed. That IP is already banned".into());
-		}
-		lists.ip_bans.push(entry);
-		lists.save(List::IpBans);
-	}
-	let mut kicked = Vec::new();
-	for p in ctx.players.values().filter(|p| p.address().is_some_and(|a| a.ip() == ip)) {
-		p.kick(message.clone());
-		kicked.push(p.name.clone());
-	}
-	let names = if kicked.is_empty() {
-		String::new()
-	} else {
-		format!(" ({})", kicked.join(", "))
-	};
-	done(ctx, cmd, format!("Banned IP {ip}{names}: {reason}"));
-	Ok(())
-}
-
-fn register_bans(ctx: &mut GameContext, lists: &Shared) {
-	let l = lists.clone();
-	let ban = move |ctx: &mut GameContext, cmd: &CommandContext| ban_player(ctx, cmd, &l, None);
-	ctx.commands.register(
-		literal("ban").permission(3).then(
-			argument("target", ArgumentType::Word)
-				.suggests(online_names)
-				.executes(ban.clone())
-				.then(argument("reason", ArgumentType::Greedy).executes(ban)),
-		),
-	);
-
-	let l = lists.clone();
-	let tempban = move |ctx: &mut GameContext, cmd: &CommandContext| {
-		let text = cmd.args.string("duration").expect("checked by the parse");
-		let duration = parse_duration(text).ok_or("Invalid duration. Use for example 30m, 12h, 7d or 1d12h")?;
-		ban_player(ctx, cmd, &l, Some(duration))
-	};
 	ctx.commands.register(
 		literal("tempban").permission(3).then(
-			argument("target", ArgumentType::Word).suggests(online_names).then(
-				argument("duration", ArgumentType::Word)
-					.suggests(|_, _, _| ["30m", "1h", "12h", "1d", "7d", "30d"].map(String::from).to_vec())
-					.executes(tempban.clone())
-					.then(argument("reason", ArgumentType::Greedy).executes(tempban)),
-			),
-		),
-	);
-
-	let l = lists.clone();
-	let ban_ip = move |ctx: &mut GameContext, cmd: &CommandContext| ban_ip(ctx, cmd, &l);
-	ctx.commands.register(
-		literal("ban-ip").permission(3).then(
-			argument("target", ArgumentType::Word)
-				.suggests(online_names)
-				.executes(ban_ip.clone())
-				.then(argument("reason", ArgumentType::Greedy).executes(ban_ip)),
-		),
-	);
-
-	let l = lists.clone();
-	let suggest = lists.clone();
-	ctx.commands.register(
-		literal("pardon").permission(3).then(
-			argument("target", ArgumentType::Word)
-				.suggests(move |_, _, _| suggest.read().unwrap().bans.iter().map(|b| b.name.clone()).collect())
-				.executes(move |ctx, cmd| {
-					let (uuid, name) = resolve(ctx, cmd.args.string("target").expect("checked by the parse"));
-					let mut lists = l.write().unwrap();
-					let before = lists.bans.len();
-					lists.bans.retain(|b| !same(b.uuid, &b.name, uuid, &name));
-					if lists.bans.len() == before {
-						return Err("Nothing changed. The player isn't banned".into());
-					}
-					lists.save(List::Bans);
-					drop(lists);
-					done(ctx, cmd, format!("Unbanned {name}"));
-					Ok(())
-				}),
-		),
-	);
-
-	let l = lists.clone();
-	let suggest = lists.clone();
-	ctx.commands.register(
-		literal("pardon-ip").permission(3).then(
-			argument("target", ArgumentType::Word)
-				.suggests(move |_, _, _| suggest.read().unwrap().ip_bans.iter().map(|b| b.ip.clone()).collect())
-				.executes(move |ctx, cmd| {
-					let target = cmd.args.string("target").expect("checked by the parse");
-					let ip: IpAddr = target.parse().map_err(|_| "Invalid IP address")?;
-					let mut lists = l.write().unwrap();
-					let before = lists.ip_bans.len();
-					lists.ip_bans.retain(|b| b.ip.parse::<IpAddr>().ok() != Some(ip));
-					if lists.ip_bans.len() == before {
-						return Err("Nothing changed. That IP isn't banned".into());
-					}
-					lists.save(List::IpBans);
-					drop(lists);
-					done(ctx, cmd, format!("Unbanned IP {ip}"));
-					Ok(())
-				}),
-		),
-	);
-
-	let show = |ctx: &GameContext, cmd: &CommandContext, lists: &Shared, players: bool, ips: bool| {
-		let mut lists = lists.write().unwrap();
-		for list in lists.remove_expired() {
-			lists.save(list);
-		}
-		let mut lines = Vec::new();
-		if players {
-			lines.extend(lists.bans.iter().map(|b| format!("{} was banned by {}: {} (until {})", b.name, b.source, b.reason, b.expires)));
-		}
-		if ips {
-			lines.extend(lists.ip_bans.iter().map(|b| format!("{} was banned by {}: {} (until {})", b.ip, b.source, b.reason, b.expires)));
-		}
-		drop(lists);
-		if lines.is_empty() {
-			cmd.reply(ctx, "There are no bans");
-		} else {
-			cmd.reply(ctx, format!("There are {} ban(s):", lines.len()));
-			for line in lines {
-				cmd.reply(ctx, line);
-			}
-		}
-	};
-	let (all, players, ips) = (lists.clone(), lists.clone(), lists.clone());
-	ctx.commands.register(
-		literal("banlist")
-			.permission(3)
-			.executes(move |ctx, cmd| {
-				show(ctx, cmd, &all, true, true);
-				Ok(())
-			})
-			.then(literal("players").executes(move |ctx, cmd| {
-				show(ctx, cmd, &players, true, false);
-				Ok(())
-			}))
-			.then(literal("ips").executes(move |ctx, cmd| {
-				show(ctx, cmd, &ips, false, true);
-				Ok(())
-			})),
-	);
-}
-
-fn register_ops(ctx: &mut GameContext, lists: &Shared) {
-	let l = lists.clone();
-	ctx.commands.register(
-		literal("op")
-			.permission(3)
-			.then(argument("target", ArgumentType::Word).suggests(online_names).executes(move |ctx, cmd| {
-				let (uuid, name) = resolve(ctx, cmd.args.string("target").expect("checked by the parse"));
-				let level = ctx.config.op_permission_level.clamp(1, 4);
-				{
-					let mut lists = l.write().unwrap();
-					if lists.ops.iter().any(|o| same(o.uuid, &o.name, uuid, &name)) {
-						return Err("Nothing changed. The player already is an operator".into());
-					}
-					lists.ops.push(OpEntry {
-						uuid,
-						name: name.clone(),
-						level,
-						bypasses_player_limit: false,
-					});
-					lists.save(List::Ops);
-				}
-				if let Some(id) = ctx.players.by_name(&name).map(|p| p.id) {
-					ctx.set_permission_level(id, level);
-					if let Some(p) = ctx.players.get(id) {
-						p.send_message(TextComponent::new("You are now an operator").color(TextColor::Gray));
-					}
-				}
-				done(ctx, cmd, format!("Made {name} a server operator"));
-				Ok(())
-			})),
-	);
-
-	let l = lists.clone();
-	let suggest = lists.clone();
-	ctx.commands.register(
-		literal("deop").permission(3).then(
-			argument("target", ArgumentType::Word)
-				.suggests(move |_, _, _| suggest.read().unwrap().ops.iter().map(|o| o.name.clone()).collect())
-				.executes(move |ctx, cmd| {
-					let (uuid, name) = resolve(ctx, cmd.args.string("target").expect("checked by the parse"));
-					{
-						let mut lists = l.write().unwrap();
-						let before = lists.ops.len();
-						lists.ops.retain(|o| !same(o.uuid, &o.name, uuid, &name));
-						if lists.ops.len() == before {
-							return Err("Nothing changed. The player is not an operator".into());
-						}
-						lists.save(List::Ops);
-					}
-					if let Some(id) = ctx.players.by_name(&name).map(|p| p.id) {
-						ctx.set_permission_level(id, 0);
-						if let Some(p) = ctx.players.get(id) {
-							p.send_message(TextComponent::new("You are no longer an operator").color(TextColor::Gray));
-						}
-					}
-					done(ctx, cmd, format!("Made {name} no longer a server operator"));
-					Ok(())
-				}),
-		),
-	);
-}
-
-fn register_whitelist(ctx: &mut GameContext, lists: &Shared) {
-	fn switch(ctx: &mut GameContext, cmd: &CommandContext, lists: &Shared, on: bool) -> CommandResult {
-		let state = if on {
-			"on"
-		} else {
-			"off"
-		};
-		let mut l = lists.write().unwrap();
-		if l.settings.whitelist_enabled == on {
-			return Err(format!("Whitelist is already turned {state}").into());
-		}
-		l.settings.whitelist_enabled = on;
-		l.save(List::Settings);
-		drop(l);
-		done(ctx, cmd, format!("Whitelist is now turned {state}"));
-		Ok(())
-	}
-	let (on, off) = (lists.clone(), lists.clone());
-	let on = move |ctx: &mut GameContext, cmd: &CommandContext| switch(ctx, cmd, &on, true);
-	let off = move |ctx: &mut GameContext, cmd: &CommandContext| switch(ctx, cmd, &off, false);
-
-	let list = lists.clone();
-	let add = lists.clone();
-	let remove = lists.clone();
-	let suggest = lists.clone();
-	let reload = lists.clone();
-	ctx.commands.register(
-		literal("whitelist")
-			.permission(3)
-			.then(literal("on").executes(on))
-			.then(literal("off").executes(off))
-			.then(literal("list").executes(move |ctx, cmd| {
-				let names: Vec<String> = list.read().unwrap().whitelist.iter().map(|w| w.name.clone()).collect();
-				if names.is_empty() {
-					cmd.reply(ctx, "There are no whitelisted players");
-				} else {
-					cmd.reply(ctx, format!("There are {} whitelisted player(s): {}", names.len(), names.join(", ")));
-				}
-				Ok(())
-			}))
-			.then(literal("add").then(argument("target", ArgumentType::Word).suggests(online_names).executes(move |ctx, cmd| {
-				let (uuid, name) = resolve(ctx, cmd.args.string("target").expect("checked by the parse"));
-				let mut lists = add.write().unwrap();
-				if lists.whitelist.iter().any(|w| same(w.uuid, &w.name, uuid, &name)) {
-					return Err("Player is already whitelisted".into());
-				}
-				lists.whitelist.push(WhitelistEntry {
-					uuid,
-					name: name.clone(),
-				});
-				lists.save(List::Whitelist);
-				drop(lists);
-				done(ctx, cmd, format!("Added {name} to the whitelist"));
-				Ok(())
-			})))
-			.then(
-				literal("remove").then(
-					argument("target", ArgumentType::Word)
-						.suggests(move |_, _, _| suggest.read().unwrap().whitelist.iter().map(|w| w.name.clone()).collect())
-						.executes(move |ctx, cmd| {
-							let (uuid, name) = resolve(ctx, cmd.args.string("target").expect("checked by the parse"));
-							let mut lists = remove.write().unwrap();
-							let before = lists.whitelist.len();
-							lists.whitelist.retain(|w| !same(w.uuid, &w.name, uuid, &name));
-							if lists.whitelist.len() == before {
-								return Err("Player is not whitelisted".into());
-							}
-							lists.save(List::Whitelist);
-							drop(lists);
-							done(ctx, cmd, format!("Removed {name} from the whitelist"));
-							Ok(())
-						}),
+			argument("targets", ArgumentType::GameProfile)
+				.suggests(|ctx, _, _| ctx.players.values().map(|p| p.name.clone()).collect())
+				.then(
+					argument("duration", ArgumentType::Word)
+						.suggests(|_, _, _| ["30m", "1h", "12h", "1d", "7d", "30d"].map(String::from).to_vec())
+						.executes(tempban)
+						.then(argument("reason", ArgumentType::Greedy).executes(tempban)),
 				),
-			)
-			.then(literal("reload").executes(move |ctx, cmd| {
-				let mut lists = reload.write().unwrap();
-				*lists = crate::Lists::load(lists.dir().to_path_buf());
-				drop(lists);
-				done(ctx, cmd, "Reloaded the lists from the files".to_string());
-				Ok(())
-			})),
+		),
 	);
+}
+
+/// Ban for a time. A new ban replaces an old ban of the player, so `/tempban` can change a ban.
+fn tempban(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
+	let lists = ServerLists::get(ctx).cloned().ok_or("The ban list is not loaded. Enable VanillaCommandsPlugin")?;
+	let text = cmd.args.string("duration").ok_or("Specify a duration")?;
+	let duration = parse_duration(text).ok_or("Invalid duration. Use for example 30m, 12h, 7d or 1d12h")?;
+	let duration = chrono::Duration::from_std(duration).map_err(|_| "The duration is too long")?;
+	let reason = cmd.args.string("reason").unwrap_or(DEFAULT_BAN_REASON).to_string();
+	let created = now();
+	let expires = created.checked_add_signed(duration).ok_or("The duration is too long")?;
+	for profile in game_profiles(ctx, cmd, "targets")? {
+		let entry = BanEntry {
+			uuid: profile.uuid,
+			name: profile.name.clone(),
+			created: format_date(created),
+			source: cmd.sender.name(ctx),
+			expires: format_date(expires),
+			reason: reason.clone(),
+		};
+		add_ban(ctx, &lists, entry);
+		let text = format!("Banned {} until {}: {reason}", profile.name, format_date(expires));
+		if cmd.sender != CommandSender::Console {
+			info!("[{}: {text}]", cmd.sender.name(ctx));
+		}
+		cmd.reply(ctx, text);
+	}
+	Ok(())
+}
+
+/// Read a duration such as `30m`, `12h`, `7d`, `1w` or `1d12h`. The units are `s`, `m`, `h`,
+/// `d` and `w`.
+pub fn parse_duration(text: &str) -> Option<Duration> {
+	let mut total: u64 = 0;
+	let mut number = String::new();
+	for c in text.chars() {
+		if c.is_ascii_digit() {
+			number.push(c);
+			continue;
+		}
+		let n: u64 = number.parse().ok()?;
+		number.clear();
+		let seconds = match c.to_ascii_lowercase() {
+			's' => 1,
+			'm' => 60,
+			'h' => 3600,
+			'd' => 86_400,
+			'w' => 604_800,
+			_ => return None,
+		};
+		total = total.checked_add(n.checked_mul(seconds)?)?;
+	}
+	(number.is_empty() && total > 0).then(|| Duration::from_secs(total))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::AdminPlugin;
+	use scaffolding_core::Plugin;
+	use scaffolding_core::testing;
+	use scaffolding_vanilla::VanillaCommandsPlugin;
+
+	#[test]
+	fn durations() {
+		assert_eq!(parse_duration("30m"), Some(Duration::from_secs(1800)));
+		assert_eq!(parse_duration("1d12h"), Some(Duration::from_secs(129_600)));
+		assert_eq!(parse_duration("2w"), Some(Duration::from_secs(1_209_600)));
+		assert_eq!(parse_duration("10"), None, "a number needs a unit");
+		assert_eq!(parse_duration("5x"), None);
+		assert_eq!(parse_duration(""), None);
+	}
+
+	#[test]
+	fn tempban_uses_the_vanilla_ban_list() {
+		let dir = std::env::temp_dir().join(format!("scaffolding-admin-tempban-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let mut ctx = testing::context();
+		AdminPlugin.on_enable(&mut ctx);
+		assert_eq!(ctx.execute_remote_command("tempban Griefer 1h")[0], "The ban list is not loaded. Enable VanillaCommandsPlugin");
+
+		VanillaCommandsPlugin::new().data_dir(&dir).on_enable(&mut ctx);
+		assert!(ctx.execute_remote_command("tempban Griefer 1h Spam")[0].starts_with("Banned Griefer until "));
+		let lists = ServerLists::get(&ctx).unwrap().read();
+		assert_eq!(lists.bans.len(), 1);
+		assert_ne!(lists.bans[0].expires, scaffolding_vanilla::lists::FOREVER);
+		drop(lists);
+		// A tempban changes the old ban.
+		ctx.execute_remote_command("tempban Griefer 2d");
+		assert_eq!(ServerLists::get(&ctx).unwrap().read().bans.len(), 1);
+		assert!(ctx.execute_remote_command("tempban Griefer 5x")[0].starts_with("Invalid duration"));
+		let _ = std::fs::remove_dir_all(&dir);
+	}
 }

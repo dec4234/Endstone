@@ -36,8 +36,9 @@ testing = ["scaffolding-core/testing"]
 # Bundled plugins. Each one is a crate that uses only the public API.
 # `scaffolding::debug`: the debug scoreboard (TPS, tick time, memory and CPU).
 debug = ["dep:scaffolding-debug"]
-# `scaffolding::admin`: operator commands, bans, operators and the whitelist.
-admin = ["dep:scaffolding-admin"]
+# `scaffolding::admin`: the operator commands that vanilla does not have (`/broadcast`, `/tempban`).
+# The vanilla operator commands, bans and the whitelist are in `scaffolding::vanilla`.
+admin = ["dep:scaffolding-admin", "vanilla"]
 # `scaffolding::online`: online mode with Mojang authentication.
 online = ["dep:scaffolding-online"]
 # `scaffolding::skins`: get skins from Mojang and put them on players and NPCs.

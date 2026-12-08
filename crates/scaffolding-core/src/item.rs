@@ -80,6 +80,26 @@ pub fn equipment_slot(item: i32) -> Option<ItemEquipmentSlot> {
 	}
 }
 
+/// A filter for item stacks, for example the item argument of `/clear`. See
+/// `ArgumentType::ItemPredicate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ItemPredicate {
+	/// All items (`*`).
+	Any,
+	/// All stacks of one item type (a protocol ID), with all components.
+	Item(i32),
+}
+
+impl ItemPredicate {
+	/// True if `stack` matches the predicate.
+	pub fn matches(&self, stack: &ItemStack) -> bool {
+		match self {
+			Self::Any => true,
+			Self::Item(item) => stack.item() == *item,
+		}
+	}
+}
+
 /// A stack of items: an item type, a count (at least 1) and a component patch.
 ///
 /// An empty slot is `None` (`Option<ItemStack>`), so an `ItemStack` is never empty.

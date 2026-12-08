@@ -3,18 +3,64 @@
 //! so the files of a vanilla server work.
 //!
 //! In vanilla, each entry has a UUID. Here the UUID is optional: an entry for a player who was
-//! never online has only the name. The name is compared with no case. The plugin adds the UUID
-//! when the player joins.
+//! never online has only the name. The name is compared with no case. `VanillaCommandsPlugin`
+//! adds the UUID when the player joins, and puts the lists in `ctx.resources` as `ServerLists`.
 
 use chrono::{DateTime, FixedOffset, Local};
 use log::warn;
+use scaffolding_core::GameContext;
 use scaffolding_core::network::login::GameProfile;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use uuid::Uuid;
+
+/// The lists of the server, in `ctx.resources` while `VanillaCommandsPlugin` is enabled. The login
+/// check (on the connection tasks) and the commands share them, so other plugins can read them
+/// (for example, to show the ban reason on a web page).
+#[derive(Clone, Debug, Default)]
+pub struct ServerLists(pub Arc<RwLock<Lists>>);
+
+impl ServerLists {
+	pub fn new(lists: Lists) -> Self {
+		Self(Arc::new(RwLock::new(lists)))
+	}
+
+	/// The lists of the server, if `VanillaCommandsPlugin` is enabled.
+	pub fn get(ctx: &GameContext) -> Option<&ServerLists> {
+		ctx.resources.get()
+	}
+
+	/// Read the lists. A panic of another thread with the lock does not stop the lists.
+	pub fn read(&self) -> RwLockReadGuard<'_, Lists> {
+		self.0.read().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Change the lists. Call `Lists::save` for each list that changed.
+	pub fn write(&self) -> RwLockWriteGuard<'_, Lists> {
+		self.0.write().unwrap_or_else(PoisonError::into_inner)
+	}
+}
+
+/// The vanilla text of the disconnect screen for a player who is not on the whitelist.
+pub const NOT_WHITELISTED: &str = "You are not white-listed on this server!";
+
+/// The reason to refuse a login, or `None`: a ban of the player or of the address, or the
+/// whitelist (an operator can always join).
+pub fn refusal(lists: &Lists, profile: &GameProfile, address: Option<SocketAddr>) -> Option<String> {
+	if let Some(ban) = lists.ban(profile) {
+		return Some(ban.message());
+	}
+	if let Some(ban) = address.and_then(|a| lists.ip_ban(a.ip())) {
+		return Some(ban.message());
+	}
+	if !lists.whitelist_allows(profile.uuid, &profile.name) {
+		return Some(NOT_WHITELISTED.to_string());
+	}
+	None
+}
 
 /// The vanilla date format of the lists: `2026-11-27 13:45:00 +0000`.
 const DATE_FORMAT: &str = "%Y-%m-%d %H:%M:%S %z";
@@ -34,9 +80,14 @@ fn parse_date(text: &str) -> Option<DateTime<FixedOffset>> {
 }
 
 fn matches(uuid: Option<Uuid>, name: &str, profile: &GameProfile) -> bool {
+	matches_player(uuid, name, profile.uuid, &profile.name)
+}
+
+/// True if the entry with `uuid` and `name` is for the player with `player_uuid` and `player_name`.
+fn matches_player(uuid: Option<Uuid>, name: &str, player_uuid: Uuid, player_name: &str) -> bool {
 	match uuid {
-		Some(uuid) => uuid == profile.uuid,
-		None => name.eq_ignore_ascii_case(&profile.name),
+		Some(uuid) => uuid == player_uuid,
+		None => name.eq_ignore_ascii_case(player_name),
 	}
 }
 
@@ -82,6 +133,10 @@ pub struct WhitelistEntry {
 #[serde(default)]
 pub struct Settings {
 	pub whitelist_enabled: bool,
+	/// The vanilla `enforce-whitelist`. If true, the server kicks the online players who are not on
+	/// the whitelist (and are not operators) when `/whitelist on`, `/whitelist remove` or
+	/// `/whitelist reload` changes the whitelist.
+	pub enforce_whitelist: bool,
 }
 
 /// A ban of a player or an address.
@@ -242,6 +297,14 @@ impl Lists {
 		self.whitelist.iter().any(|w| matches(w.uuid, &w.name, profile))
 	}
 
+	/// True if the whitelist lets the player join: the whitelist is off, the player is on it, or
+	/// the player is an operator.
+	pub fn whitelist_allows(&self, uuid: Uuid, name: &str) -> bool {
+		!self.settings.whitelist_enabled
+			|| self.whitelist.iter().any(|w| matches_player(w.uuid, &w.name, uuid, name))
+			|| self.ops.iter().any(|o| matches_player(o.uuid, &o.name, uuid, name))
+	}
+
 	/// Remove the expired bans. Returns the lists that changed.
 	pub fn remove_expired(&mut self) -> Vec<List> {
 		let now = now();
@@ -282,31 +345,6 @@ impl Lists {
 	}
 }
 
-/// Read a duration such as `30m`, `12h`, `7d`, `1w` or `1d12h`. The units are `s`, `m`, `h`,
-/// `d` and `w`.
-pub fn parse_duration(text: &str) -> Option<Duration> {
-	let mut total: u64 = 0;
-	let mut number = String::new();
-	for c in text.chars() {
-		if c.is_ascii_digit() {
-			number.push(c);
-			continue;
-		}
-		let n: u64 = number.parse().ok()?;
-		number.clear();
-		let seconds = match c.to_ascii_lowercase() {
-			's' => 1,
-			'm' => 60,
-			'h' => 3600,
-			'd' => 86_400,
-			'w' => 604_800,
-			_ => return None,
-		};
-		total = total.checked_add(n.checked_mul(seconds)?)?;
-	}
-	(number.is_empty() && total > 0).then(|| Duration::from_secs(total))
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -328,16 +366,6 @@ mod tests {
 			expires: expires.into(),
 			reason: "Test".into(),
 		}
-	}
-
-	#[test]
-	fn durations() {
-		assert_eq!(parse_duration("30m"), Some(Duration::from_secs(1800)));
-		assert_eq!(parse_duration("1d12h"), Some(Duration::from_secs(129_600)));
-		assert_eq!(parse_duration("2w"), Some(Duration::from_secs(1_209_600)));
-		assert_eq!(parse_duration("10"), None, "a number needs a unit");
-		assert_eq!(parse_duration("5x"), None);
-		assert_eq!(parse_duration(""), None);
 	}
 
 	#[test]
@@ -405,7 +433,7 @@ mod tests {
 
 	#[test]
 	fn save_and_load() {
-		let dir = std::env::temp_dir().join(format!("scaffolding-admin-test-{}", std::process::id()));
+		let dir = std::env::temp_dir().join(format!("scaffolding-lists-test-{}", std::process::id()));
 		let mut lists = Lists::load(&dir);
 		lists.whitelist.push(WhitelistEntry {
 			uuid: None,
@@ -418,5 +446,40 @@ mod tests {
 		assert_eq!(loaded.whitelist, lists.whitelist);
 		assert!(loaded.settings.whitelist_enabled);
 		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn banned_players_and_addresses_are_refused() {
+		let mut lists = Lists::default();
+		lists.bans.push(ban("Griefer", None, FOREVER));
+		let refused = refusal(&lists, &profile("griefer", 1), None).unwrap();
+		assert!(refused.contains("banned") && refused.contains("Test"));
+		assert!(refusal(&lists, &profile("Builder", 2), None).is_none());
+	}
+
+	#[test]
+	fn whitelist_lets_operators_in() {
+		let mut lists = Lists::default();
+		lists.settings.whitelist_enabled = true;
+		lists.whitelist.push(WhitelistEntry {
+			uuid: None,
+			name: "Friend".into(),
+		});
+		lists.ops.push(OpEntry {
+			uuid: Some(Uuid::from_u128(1)),
+			name: "Admin".into(),
+			level: 4,
+			bypasses_player_limit: false,
+		});
+		assert!(refusal(&lists, &profile("Friend", 2), None).is_none());
+		assert!(refusal(&lists, &profile("Stranger", 3), None).is_some());
+		assert!(refusal(&lists, &profile("Admin", 1), None).is_none());
+	}
+
+	#[test]
+	fn settings_without_enforce_whitelist_parse() {
+		let settings: Settings = serde_json::from_str(r#"{"whitelist_enabled":true}"#).unwrap();
+		assert!(settings.whitelist_enabled);
+		assert!(!settings.enforce_whitelist);
 	}
 }

@@ -26,7 +26,7 @@ Add `scaffolding` to your server. The engine is always on. Turn on other parts w
 | `timings` (default) | `/timings`, the HTML timings reports, and the timings web server (report viewer, HTTP API). |
 | `debug` (default) | `scaffolding::debug`: the debug scoreboard. |
 | `rcon` | The RCON server and the query server. |
-| `admin` | `scaffolding::admin`: operator commands, bans, and the whitelist. |
+| `admin` | `scaffolding::admin`: the operator commands that vanilla does not have (`/broadcast`, `/tempban`). |
 | `online` | `scaffolding::online`: online mode with Mojang authentication. |
 | `skins` | `scaffolding::skins`: skins for players and NPCs. |
 | `vanilla` | `scaffolding::vanilla`: the vanilla folder layout, Anvil storage, player data, and survival. |
