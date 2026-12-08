@@ -21,6 +21,9 @@ hmac = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 # For the timings.
 sysinfo = { workspace = true, optional = true }
+# For the map pictures.
+image = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 
 [features]
 default = ["velocity", "timings"]
@@ -34,5 +37,8 @@ rcon = []
 # viewer and an HTTP API), in `[timings]` of the config. It
 # adds the sysinfo crate (memory and CPU in the reports).
 timings = ["dep:sysinfo"]
+# Map pictures (`ui::MapPicture`): decode PNG, JPEG, GIF, WebP and BMP images, and download them
+# over HTTP or HTTPS. It adds the image and reqwest crates.
+images = ["dep:image", "dep:reqwest"]
 # `testing`: a game context, test players and one tick, for the tests of plugins.
 testing = []

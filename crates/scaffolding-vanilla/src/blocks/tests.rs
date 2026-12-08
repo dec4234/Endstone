@@ -8,7 +8,7 @@ use scaffolding_core::player::gamemode::GameMode;
 use scaffolding_core::sandstone::protocol::game::player::inventory::slotdata::SlotData;
 use scaffolding_core::sandstone::protocol::game::world::block_states::STONE;
 use scaffolding_core::sandstone::protocol::packets::packet_parts::player::{PlayerActionStatus, UseItemHand};
-use scaffolding_core::sandstone::protocol::packets::{Packet, PlayerActionPacket, SetCreativeModeSlotPacket, SetHeldItemServerPacket, UseItemOnPacket};
+use scaffolding_core::sandstone::protocol::packets::{Packet, PickItemFromBlockPacket, PlayerActionPacket, SetCreativeModeSlotPacket, SetHeldItemServerPacket, UseItemOnPacket};
 use scaffolding_core::sandstone::protocol_types::datatypes::game_types::Position;
 use scaffolding_core::sandstone::protocol_types::datatypes::var_types::VarInt;
 use scaffolding_core::testing::{self, TestClient};
@@ -89,7 +89,7 @@ impl World {
 			components_to_add: vec![],
 			components_to_remove: vec![],
 		};
-		testing::receive(&mut self.ctx, self.player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(36, item)));
+		testing::receive(&mut self.ctx, self.player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(36, item.into())));
 		testing::receive(&mut self.ctx, self.player, Packet::SetHeldItemServer(SetHeldItemServerPacket::new(0)));
 	}
 
@@ -117,12 +117,49 @@ impl World {
 		self.click(pos.offset(0, -1, 0), BlockFace::Top);
 	}
 
+	/// Use the pick block key on a block.
+	fn pick(&mut self, pos: BlockPos) {
+		testing::receive(&mut self.ctx, self.player, Packet::PickItemFromBlock(PickItemFromBlockPacket::new(position(pos), false)));
+	}
+
+	fn hotbar(&self, index: u8) -> Option<&'static str> {
+		let player = self.ctx.players.get(self.player).unwrap();
+		player.inventory().get(scaffolding_core::inventory::slot::hotbar(index)).map(|s| short_name_item(s.name()))
+	}
+
 	/// Break a block in creative mode.
 	fn dig(&mut self, pos: BlockPos) {
 		self.sequence += 1;
 		let packet = PlayerActionPacket::new(PlayerActionStatus::StartedDigging, position(pos), BlockFace::Top, VarInt(self.sequence));
 		testing::receive(&mut self.ctx, self.player, Packet::PlayerAction(packet));
 	}
+}
+
+fn short_name_item(name: &'static str) -> &'static str {
+	name.trim_start_matches("minecraft:")
+}
+
+#[test]
+fn pick_block_selects_the_item_and_gives_it_in_creative_mode() {
+	let mut w = World::new();
+	let torch = BlockPos::new(1, Y, 0);
+	w.set_block(torch, "wall_torch");
+	w.hold("stone");
+	// The item is not in the inventory: a creative player gets it in the first empty slot.
+	w.pick(torch);
+	assert_eq!(w.hotbar(1), Some("torch"));
+	assert_eq!(w.ctx.players.get(w.player).unwrap().held_slot(), 1);
+	// The floor is stone, and stone is in slot 0: the player selects it.
+	w.pick(BlockPos::new(0, Y - 1, 0));
+	assert_eq!(w.ctx.players.get(w.player).unwrap().held_slot(), 0);
+	assert_eq!(w.hotbar(0), Some("stone"));
+
+	// A survival player does not get new items.
+	w.ctx.players.get_mut(w.player).unwrap().set_game_mode(GameMode::Survival);
+	w.set_block(torch, "oak_planks");
+	w.pick(torch);
+	assert_eq!(w.ctx.players.get(w.player).unwrap().held_slot(), 0);
+	assert!((0..9).all(|i| w.hotbar(i) != Some("oak_planks")));
 }
 
 #[test]
@@ -605,4 +642,216 @@ fn campfires_grindstones_and_bells() {
 	assert_eq!(w.prop(bell, "facing"), Some("west"));
 	w.dig(west);
 	assert_eq!(w.name(bell), "air");
+}
+
+mod item_frames {
+	use super::*;
+	use crate::blocks::item_frame::{ITEM_INDEX, ItemFrame, ROTATION_INDEX};
+	use scaffolding_core::entity::meta::MetadataValue;
+	use scaffolding_core::inventory::slot;
+	use scaffolding_core::sandstone::protocol::packets::packet_parts::InteractHand;
+	use scaffolding_core::sandstone::protocol::packets::{AttackPacket, InteractPacket};
+	use scaffolding_core::sandstone::protocol_types::datatypes::internal_types::LpVec3;
+	use scaffolding_core::ui::{MapData, MapId};
+	use scaffolding_core::{EntityId, Hand, ItemStack};
+
+	/// The wall that the frames hang on, and the block of a frame on its west face.
+	const WALL: BlockPos = BlockPos::new(2, Y, 0);
+	const FRAME: BlockPos = BlockPos::new(1, Y, 0);
+
+	fn world(mode: GameMode) -> World {
+		let mut w = World::new();
+		w.set_block(WALL, "stone");
+		w.ctx.players.get_mut(w.player).unwrap().set_game_mode(mode);
+		w
+	}
+
+	/// Put a stack in the first hotbar slot and select it, in any game mode.
+	fn give(w: &mut World, item: ItemStack) {
+		let player = w.ctx.players.get_mut(w.player).unwrap();
+		player.inventory_mut().set(slot::hotbar(0), item);
+		player.set_held_slot(0);
+	}
+
+	fn held(w: &World) -> Option<ItemStack> {
+		w.ctx.players.get(w.player).unwrap().item_in_hand(Hand::Main).cloned()
+	}
+
+	fn frames(w: &World) -> Vec<EntityId> {
+		w.ctx
+			.entities
+			.in_instance(w.instance)
+			.filter(|(_, e)| e.entity_type().name().ends_with("item_frame"))
+			.map(|(id, _)| id)
+			.collect()
+	}
+
+	/// The items on the ground, by name and count.
+	fn drops(w: &World) -> Vec<(&'static str, i32)> {
+		let mut drops: Vec<_> =
+			w.ctx.entities.in_instance(w.instance).filter_map(|(_, e)| e.dropped_item()).map(|d| (d.stack().name(), d.stack().count())).collect();
+		drops.sort();
+		drops
+	}
+
+	fn interact(w: &mut World, frame: EntityId) {
+		let id = w.ctx.entities.get(frame).unwrap().network_id();
+		let offset = LpVec3 {
+			x: 0.0,
+			y: 0.0,
+			z: 0.0,
+		};
+		testing::receive(&mut w.ctx, w.player, Packet::Interact(InteractPacket::new(VarInt(id), InteractHand::Main, offset, false)));
+	}
+
+	fn attack(w: &mut World, frame: EntityId) {
+		let id = w.ctx.entities.get(frame).unwrap().network_id();
+		testing::receive(&mut w.ctx, w.player, Packet::Attack(AttackPacket::new(VarInt(id))));
+	}
+
+	fn frame_item(w: &World, frame: EntityId) -> Option<ItemStack> {
+		match w.ctx.entities.get(frame).unwrap().metadata().get(ITEM_INDEX) {
+			Some(MetadataValue::Slot(slot)) => ItemStack::from_slot(slot),
+			other => panic!("no item metadata: {other:?}"),
+		}
+	}
+
+	/// Hang a frame on the west face of the wall, and let the player see it.
+	fn hang(w: &mut World) -> EntityId {
+		w.click(WALL, BlockFace::West);
+		testing::tick(&mut w.ctx);
+		let frames = frames(w);
+		assert_eq!(frames.len(), 1, "one frame hangs on the wall");
+		frames[0]
+	}
+
+	#[test]
+	fn a_frame_hangs_on_the_clicked_face() {
+		let mut w = world(GameMode::Creative);
+		give(&mut w, ItemStack::of("item_frame").unwrap());
+		let frame = hang(&mut w);
+		let e = w.ctx.entities.get(frame).unwrap();
+		assert_eq!(e.entity_type().name(), "minecraft:item_frame");
+		assert_eq!(e.spawn_data(), BlockFace::West as i32, "the spawn data is the direction");
+		assert_eq!(BlockPos::containing(e.position().x, e.position().y, e.position().z), FRAME);
+		assert!(e.position().x > 1.9, "the frame is against the wall: {:?}", e.position());
+		assert_eq!(held(&w).map(|i| i.count()), Some(1), "a creative player keeps the frame");
+		assert_eq!(w.name(FRAME), "air", "no block is placed");
+
+		// A second frame does not fit in the same place.
+		w.click(WALL, BlockFace::West);
+		assert_eq!(frames(&w).len(), 1);
+
+		// A frame on the top of the floor and a glow frame on the other side of the wall.
+		w.click(BlockPos::new(0, Y - 1, 2), BlockFace::Top);
+		give(&mut w, ItemStack::of("glow_item_frame").unwrap());
+		w.click(WALL, BlockFace::East);
+		assert_eq!(frames(&w).len(), 3);
+		assert!(w.ctx.entities.in_instance(w.instance).any(|(_, e)| e.entity_type().name() == "minecraft:glow_item_frame"));
+	}
+
+	#[test]
+	fn a_frame_needs_a_solid_block() {
+		let mut w = world(GameMode::Creative);
+		w.set_block(BlockPos::new(2, Y, 3), "white_carpet");
+		give(&mut w, ItemStack::of("item_frame").unwrap());
+		w.click(BlockPos::new(2, Y, 3), BlockFace::West);
+		w.set_block(BlockPos::new(1, Y, 4), "stone");
+		w.set_block(BlockPos::new(0, Y, 4), "stone");
+		w.click(BlockPos::new(1, Y, 4), BlockFace::West);
+		assert_eq!(frames(&w).len(), 0, "a frame hangs only on a solid block with space in front of it");
+	}
+
+	#[test]
+	fn a_door_uses_the_click_first() {
+		let mut w = world(GameMode::Creative);
+		let door = BlockPos::new(0, Y, 2);
+		w.place("oak_door", door);
+		give(&mut w, ItemStack::of("item_frame").unwrap());
+		w.click(door, BlockFace::North);
+		assert_eq!(frames(&w).len(), 0);
+		assert_eq!(w.prop(door, "open"), Some("true"));
+	}
+
+	#[test]
+	fn survival_players_fill_turn_and_empty_frames() {
+		let mut w = world(GameMode::Survival);
+		give(&mut w, ItemStack::of("item_frame").unwrap().with_count(2));
+		let frame = hang(&mut w);
+		assert_eq!(held(&w).map(|i| i.count()), Some(1), "a survival player uses one frame");
+
+		give(&mut w, ItemStack::of("diamond").unwrap().with_count(5));
+		interact(&mut w, frame);
+		assert_eq!(frame_item(&w, frame).map(|i| (i.name(), i.count())), Some(("minecraft:diamond", 1)));
+		assert_eq!(held(&w).map(|i| i.count()), Some(4), "one diamond goes in the frame");
+
+		for rotation in 1..=9 {
+			interact(&mut w, frame);
+			let value = w.ctx.entities.get(frame).unwrap().metadata().get(ROTATION_INDEX).cloned();
+			assert_eq!(value, Some(MetadataValue::VarInt(VarInt(rotation % 8))));
+		}
+		assert_eq!(held(&w).map(|i| i.count()), Some(4), "a turn uses no item");
+
+		attack(&mut w, frame);
+		assert_eq!(frame_item(&w, frame), None);
+		assert_eq!(drops(&w), vec![("minecraft:diamond", 1)]);
+
+		attack(&mut w, frame);
+		assert!(frames(&w).is_empty(), "the empty frame breaks");
+		assert_eq!(drops(&w), vec![("minecraft:diamond", 1), ("minecraft:item_frame", 1)]);
+	}
+
+	#[test]
+	fn creative_players_get_no_drops() {
+		let mut w = world(GameMode::Creative);
+		give(&mut w, ItemStack::of("item_frame").unwrap());
+		let frame = hang(&mut w);
+		give(&mut w, ItemStack::of("diamond").unwrap());
+		interact(&mut w, frame);
+		assert_eq!(held(&w).map(|i| i.count()), Some(1));
+		attack(&mut w, frame);
+		attack(&mut w, frame);
+		assert!(frames(&w).is_empty());
+		assert!(drops(&w).is_empty());
+	}
+
+	#[test]
+	fn a_frame_breaks_when_its_block_goes() {
+		let mut w = world(GameMode::Creative);
+		give(&mut w, ItemStack::of("item_frame").unwrap());
+		let frame = hang(&mut w);
+		assert!(w.ctx.entities.get_mut(frame).unwrap().behavior_mut::<ItemFrame>().is_some_and(|f| f.item().is_none()));
+		assert!(w.ctx.instances.get_mut(w.instance).unwrap().set_block(WALL, AIR));
+		for _ in 0..100 {
+			testing::tick(&mut w.ctx);
+		}
+		assert!(frames(&w).is_empty());
+		assert_eq!(drops(&w), vec![("minecraft:item_frame", 1)]);
+	}
+
+	#[test]
+	fn a_map_in_a_frame_shows_to_the_players_that_see_it() {
+		let mut w = world(GameMode::Creative);
+		give(&mut w, ItemStack::of("item_frame").unwrap());
+		let frame = hang(&mut w);
+		let map = w.ctx.maps.create(MapData::new());
+		give(&mut w, map.item().unwrap());
+		interact(&mut w, frame);
+		assert!(w.ctx.maps.get(map).unwrap().viewers().contains(&w.player));
+		attack(&mut w, frame);
+		assert!(!w.ctx.maps.get(map).unwrap().viewers().contains(&w.player));
+	}
+
+	#[test]
+	fn a_frame_keeps_the_id_of_the_map() {
+		let mut w = world(GameMode::Survival);
+		give(&mut w, ItemStack::of("item_frame").unwrap());
+		let frame = hang(&mut w);
+		w.ctx.maps.create(MapData::new());
+		w.ctx.maps.create(MapData::new());
+		let map = w.ctx.maps.create(MapData::new());
+		give(&mut w, map.item().unwrap());
+		interact(&mut w, frame);
+		assert_eq!(frame_item(&w, frame).as_ref().and_then(MapId::of), Some(map));
+	}
 }

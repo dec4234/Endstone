@@ -13,11 +13,14 @@
 //! - `/picture wall`: the same image on 2 x 2 maps, for item frames.
 //! - `/picture live`: a map that the server changes each tick. Only the changed pixels go to the
 //!   client.
+//! - `/picture url <url> [width]`: download an image (PNG, JPEG, GIF, WebP or BMP) and make it
+//!   `width` maps wide (1 by default). The height comes from the shape of the image. Operators
+//!   only, because the server downloads the URL.
 
-use scaffolding::command::{CommandResult, literal};
+use scaffolding::command::{ArgumentType, CommandResult, argument, literal};
 use scaffolding::event::ServerTick;
 use scaffolding::plugin::builtin::LoggingPlugin;
-use scaffolding::ui::{Dither, MapCanvas, MapColor, MapData, MapIcon, MapIconType, MapId, MapShade};
+use scaffolding::ui::{Dither, MAX_PICTURE_SIDE, MapCanvas, MapColor, MapData, MapIcon, MapIconType, MapId, MapPicture, MapShade};
 use scaffolding::vanilla::worldgen::structure::template::StructureTemplates;
 use scaffolding::vanilla::{BlocksPlugin, LevelPlugin, MapsPlugin, VanillaCommandsPlugin};
 use scaffolding::{CommandContext, GameContext, Plugin, Server, ServerConfig, TextComponent};
@@ -113,7 +116,10 @@ impl Plugin for PictureMaps {
 					let wall = pictures.wall.clone();
 					move |ctx, cmd| give_maps(ctx, cmd, &wall)
 				}))
-				.then(literal("live").executes(move |ctx, cmd| give_maps(ctx, cmd, &[live]))),
+				.then(literal("live").executes(move |ctx, cmd| give_maps(ctx, cmd, &[live])))
+				// A URL has `:` and `/`, which a word argument does not allow. So the rest of the
+				// input is one greedy argument, and `picture_from_url` reads the width at the end.
+				.then(literal("url").permission(2).then(argument("url", ArgumentType::Greedy).executes(picture_from_url))),
 		);
 		ctx.events.on(move |ctx: &mut GameContext, e: &mut ServerTick| draw_live(ctx, live, e.tick));
 	}
@@ -141,6 +147,55 @@ fn give_maps(ctx: &mut GameContext, cmd: &CommandContext, maps: &[MapId]) -> Com
 	}
 	player.send_message(TextComponent::new(format!("You got {} map(s)", maps.len())));
 	Ok(())
+}
+
+/// `/picture url <url> [width]`: download the image off the game loop, then give the maps to the
+/// player.
+fn picture_from_url(ctx: &mut GameContext, cmd: &CommandContext) -> CommandResult {
+	let player_id = cmd.player()?;
+	let input = cmd.args.string("url").ok_or("Give the URL of an image")?;
+	let (url, width) = split_width(input).map_err(|e| e.to_string())?;
+	cmd.reply(ctx, format!("Downloading the image, {width} map(s) wide..."));
+	ctx.scheduler.spawn_async_then(MapPicture::download(url, width, Dither::FloydSteinberg), move |ctx, picture| {
+		let picture = match picture {
+			Ok(picture) => picture,
+			Err(e) => {
+				if let Some(player) = ctx.players.get(player_id) {
+					player.send_message(TextComponent::new(format!("Cannot make the picture: {e}")));
+				}
+				return;
+			}
+		};
+		let (columns, rows) = (picture.columns(), picture.rows());
+		let maps = ctx.maps.create_picture(picture);
+		for id in maps {
+			let (Some(item), Some(player)) = (id.item(), ctx.players.get_mut(player_id)) else { return };
+			// A full inventory drops the rest of the maps at the feet of the player.
+			if let Some(left) = player.inventory_mut().add_item(item) {
+				ctx.drop_item(player_id, left);
+			}
+		}
+		let Some(player) = ctx.players.get(player_id) else { return };
+		player.send_message(TextComponent::new(format!("You got a picture of {columns} x {rows} maps. Put them in item frames in rows of {columns}, from the top left.")));
+	});
+	Ok(())
+}
+
+/// Split `<url> [width]`: the width is the last word if it is a number. It must be 1 to
+/// `MAX_PICTURE_SIDE`.
+fn split_width(input: &str) -> Result<(String, usize), String> {
+	let input = input.trim();
+	let (url, width) = match input.rsplit_once(char::is_whitespace) {
+		Some((url, last)) if last.chars().all(|c| c.is_ascii_digit()) => (url.trim(), last.parse::<usize>().map_err(|_| format!("The width {last} is too large"))?),
+		_ => (input, 1),
+	};
+	if url.is_empty() || url.contains(char::is_whitespace) {
+		return Err("Use /picture url <url> [width]".to_string());
+	}
+	if width == 0 || width > MAX_PICTURE_SIDE {
+		return Err(format!("The width must be 1 to {MAX_PICTURE_SIDE} maps"));
+	}
+	Ok((url.to_string(), width))
 }
 
 /// Move a dot on the live map. `MapData::edit` sends only the area that changed.

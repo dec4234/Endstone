@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "timings", "debug", "admin", "online", "skins", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
+full = ["velocity", "rcon", "timings", "images", "debug", "admin", "online", "skins", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -30,6 +30,8 @@ rcon = ["scaffolding-core/rcon"]
 # `/timings`, `ctx.timings()`, the HTML reports, and the timings web server (the report viewer
 # and an HTTP API), in `[timings]` of the config.
 timings = ["scaffolding-core/timings"]
+# `ui::MapPicture`: images (PNG, JPEG, GIF, WebP, BMP) from bytes, files or URLs as walls of maps.
+images = ["scaffolding-core/images"]
 # `scaffolding::testing`: a game context, test players and one tick, for the tests of plugins.
 testing = ["scaffolding-core/testing"]
 
@@ -105,6 +107,8 @@ hmac = "0.13"
 sha2 = "0.11"
 md-5 = "0.11"
 sha1 = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # Use the local sandstone copy in ../ironcraft while its command changes are not on GitHub.

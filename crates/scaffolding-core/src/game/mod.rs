@@ -328,7 +328,7 @@ impl GameContext {
 		if player.is_dead()
 			&& matches!(
 				event.packet,
-				Packet::Attack(_) | Packet::Interact(_) | Packet::UseItem(_) | Packet::UseItemOn(_) | Packet::PlayerAction(_)
+				Packet::Attack(_) | Packet::Interact(_) | Packet::UseItem(_) | Packet::UseItemOn(_) | Packet::PlayerAction(_) | Packet::PickItemFromBlock(_)
 			) {
 			return;
 		}
@@ -381,6 +381,7 @@ impl GameContext {
 			Packet::PlayerAction(p) => self.handle_player_action(id, p.status, p.location, p.sequence_id.0),
 			Packet::UseItemOn(p) => self.handle_use_item_on(id, p),
 			Packet::UseItem(p) => self.handle_use_item(id, p.hand, p.sequence.0),
+			Packet::PickItemFromBlock(p) => self.handle_pick_block(id, p.location, p.include_data),
 			Packet::ChunkBatchReceived(p) => player.chunks.batch_received(p.rate),
 			Packet::SetHeldItemServer(p) => {
 				if let Ok(slot) = u8::try_from(p.slot) {
@@ -391,7 +392,7 @@ impl GameContext {
 					}
 				}
 			}
-			Packet::SetCreativeModeSlot(p) => self.handle_creative_slot(id, p.slot, &p.clicked_item),
+			Packet::SetCreativeModeSlot(p) => self.handle_creative_slot(id, p.slot, &p.clicked_item.0),
 			Packet::ChangeGameMode(p) => self.handle_change_game_mode(id, p.gamemode),
 			Packet::ClickContainer(p) => self.handle_click(id, p),
 			Packet::CloseContainerServer(p) => self.handle_close_window(id, p.window_id.0),

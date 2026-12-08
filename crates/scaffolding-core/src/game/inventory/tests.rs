@@ -312,19 +312,19 @@ fn creative_slot_sets_the_item_with_no_echo() {
 	let (mut ctx, player, _, mut rx) = setup(1);
 	ctx.sync_inventories();
 	packets(&mut rx);
-	ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(slot::hotbar(1) as i16, stone(64).to_slot())));
+	ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(slot::hotbar(1) as i16, stone(64).to_slot().into())));
 	assert_eq!(ctx.players.get(player).unwrap().inventory().get(slot::hotbar(1)), Some(&stone(64)));
 	ctx.sync_inventories();
 	assert!(packets(&mut rx).is_empty());
 
 	// Too many items for the stack size: the server keeps its item and sends it.
-	ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(slot::hotbar(1) as i16, stone(65).to_slot())));
+	ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(slot::hotbar(1) as i16, stone(65).to_slot().into())));
 	ctx.sync_inventories();
 	assert_eq!(count(&packets(&mut rx), |p| matches!(p, Packet::SetContainerSlot(s) if s.slot_data.item_count.0 == 64)), 1);
 
 	// Survival clients cannot do it.
 	ctx.players.get_mut(player).unwrap().game_mode = GameMode::Survival;
-	ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(slot::hotbar(2) as i16, stone(1).to_slot())));
+	ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(slot::hotbar(2) as i16, stone(1).to_slot().into())));
 	assert_eq!(ctx.players.get(player).unwrap().inventory().get(slot::hotbar(2)), None);
 }
 

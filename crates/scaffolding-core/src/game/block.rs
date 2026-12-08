@@ -5,7 +5,7 @@
 //! client keeps the server state of each predicted block: the new block if the server changed it,
 //! or the old block if a listener cancelled the change.
 
-use crate::event::{BlockBreak, BlockPlace, BlockUse, Event, PlayerInteractBlock};
+use crate::event::{BlockBreak, BlockPlace, BlockUse, Event, PlayerInteractBlock, PlayerPickBlock};
 use crate::game::GameContext;
 use crate::instance::InstanceId;
 use crate::instance::block::{ALL_FACES, BlockPos, block_for_item, block_name, is_air, opposite};
@@ -126,6 +126,21 @@ impl GameContext {
 			instance.set_block(pos, AIR);
 			self.update_neighbors(instance_id, pos);
 		}
+	}
+
+	/// Fire `PlayerPickBlock` if the block is loaded and in reach. Spectators do not pick blocks.
+	pub(crate) fn handle_pick_block(&mut self, id: PlayerId, location: Position, include_data: bool) {
+		let Some(player) = self.players.get(id) else { return };
+		if player.game_mode == GameMode::Spectator {
+			return;
+		}
+		let pos = BlockPos::from_position(&location);
+		if !within_reach(player, pos) {
+			return;
+		}
+		let instance = player.instance;
+		let Some(block) = self.instances.get(instance).and_then(|i| i.get_block(pos)) else { return };
+		self.fire(&mut PlayerPickBlock::new(id, instance, pos, block, include_data));
 	}
 
 	pub(crate) fn handle_use_item_on(&mut self, id: PlayerId, p: UseItemOnPacket) {
@@ -431,7 +446,7 @@ mod tests {
 			components_to_add: vec![],
 			components_to_remove: vec![],
 		};
-		ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(38, item)));
+		ctx.handle_packet(player, Packet::SetCreativeModeSlot(SetCreativeModeSlotPacket::new(38, item.into())));
 		ctx.handle_packet(player, Packet::SetHeldItemServer(SetHeldItemServerPacket::new(2)));
 	}
 

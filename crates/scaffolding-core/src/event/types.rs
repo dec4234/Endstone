@@ -1290,6 +1290,54 @@ impl Event for PlayerPickupItem {
 }
 cancellable!(PlayerPickupItem);
 
+/// A player used the pick block key (the middle mouse button) on a block. The block is loaded
+/// and in the reach of the player. Players in spectator mode and dead players do not pick
+/// blocks.
+///
+/// The core does nothing more. The `BlocksPlugin` of `scaffolding-vanilla` selects the item of
+/// the block, and in creative mode gives it. Cancel the event to stop the listeners that come
+/// after.
+#[derive(Debug, Clone)]
+pub struct PlayerPickBlock {
+	pub player: PlayerId,
+	pub instance: InstanceId,
+	pub position: BlockPos,
+	/// The state of the block.
+	pub block: i32,
+	/// True if the player held the control key: vanilla then copies the data of the block entity
+	/// into the item (creative mode only).
+	pub include_data: bool,
+	cancelled: bool,
+}
+
+impl PlayerPickBlock {
+	pub(crate) fn new(player: PlayerId, instance: InstanceId, position: BlockPos, block: i32, include_data: bool) -> Self {
+		Self {
+			player,
+			instance,
+			position,
+			block,
+			include_data,
+			cancelled: false,
+		}
+	}
+}
+
+impl Event for PlayerPickBlock {
+	fn player(&self) -> Option<PlayerId> {
+		Some(self.player)
+	}
+
+	fn instance(&self) -> Option<InstanceId> {
+		Some(self.instance)
+	}
+
+	fn is_cancelled(&self) -> bool {
+		self.cancelled
+	}
+}
+cancellable!(PlayerPickBlock);
+
 /// The answer of a client to `Player::request_cookie`. `payload` is `None` if the client has no
 /// cookie with this key. The client can change its cookies, so do not trust the data unless it
 /// is signed.

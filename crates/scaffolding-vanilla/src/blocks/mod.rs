@@ -9,15 +9,21 @@
 //! - `multi`: beds, tall plants (two blocks) and double chests.
 //! - `facing`: furnaces, pistons, observers, hoppers, rods, repeaters, bells, logs and other
 //!   blocks that turn when the player places them.
+//! - `item_frame`: item frames and glow item frames. They are entities, not blocks: a player
+//!   hangs them on blocks and puts items in them.
+//! - `pick`: the pick block key (the middle mouse button) selects the item of a block in the
+//!   inventory. In creative mode, the player gets the item if the inventory does not have it.
 //!
-//! `BlocksPlugin` registers all of them. Use `register` to add them to the rules without the
-//! plugin.
+//! `BlocksPlugin` registers all of them, and the item frame and pick block listeners. Use
+//! `register` to add the rules without the plugin. Item frames and pick block need the plugin.
 
 pub mod attached;
 pub mod connect;
 pub mod facing;
+pub mod item_frame;
 pub mod multi;
 pub mod openable;
+pub mod pick;
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +48,8 @@ impl Plugin for BlocksPlugin {
 	fn on_enable(&mut self, ctx: &mut GameContext) {
 		let count = register(&mut ctx.placement_rules);
 		debug!("Registered placement rules for {count} blocks");
+		item_frame::register_events(ctx);
+		pick::register_events(ctx);
 	}
 }
 

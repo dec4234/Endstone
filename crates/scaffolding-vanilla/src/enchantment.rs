@@ -20,6 +20,11 @@ pub const QUICK_CHARGE: i32 = 30;
 pub const RESPIRATION: i32 = 31;
 pub const SWEEPING_EDGE: i32 = 37;
 
+/// True if the item has one or more enchantments.
+pub fn is_enchanted(item: &ItemStack) -> bool {
+	matches!(item.component(ENCHANTMENTS_COMPONENT), Some(StructuredComponent::Enchantments(list)) if !list.entries.slice().is_empty())
+}
+
 /// The level of an enchantment on an item (0 if the item does not have it).
 pub fn level(item: &ItemStack, enchantment: i32) -> i32 {
 	match item.component(ENCHANTMENTS_COMPONENT) {

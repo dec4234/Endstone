@@ -11,7 +11,8 @@
 //!   latency icon of each player, and custom entries (`ctx.tab_list`).
 //! - Sounds (`Sound`) and particles (`ParticleEffect`).
 //! - Dialogs (`Dialog`, `GameContext::show_dialog`): screens with text, buttons and inputs.
-//! - Maps (`ctx.maps`): the pictures of filled map items, for example custom images.
+//! - Maps (`ctx.maps`): the pictures of filled map items, for example custom images. With the
+//!   `images` feature, `MapPicture` makes maps from an image file, image bytes or a URL.
 //!
 //! The display entities (text, block and item displays) for holograms are in
 //! `entity::display`.
@@ -24,6 +25,8 @@ pub mod bossbar;
 pub mod dialog;
 pub mod map;
 pub mod particle;
+#[cfg(feature = "images")]
+pub mod picture;
 pub mod scoreboard;
 pub mod sidebar;
 pub mod sound;
@@ -35,6 +38,8 @@ pub use bossbar::{BossBar, BossBarColor, BossBarId, BossBarStyle, BossBars};
 pub use dialog::{Button, ButtonAction, Dialog, DialogResponse, Input};
 pub use map::{Dither, MapCanvas, MapColor, MapData, MapIcon, MapIconType, MapId, MapImageError, MapShade, Maps};
 pub use particle::{Particle, ParticleEffect};
+#[cfg(feature = "images")]
+pub use picture::{MAX_PICTURE_SIDE, MapPicture, PictureError};
 pub use scoreboard::{DisplaySlot, NumberFormat, Objective, RenderType, Score, Scoreboard};
 pub use sidebar::{Sidebar, SidebarLine, Sidebars};
 pub use sound::{Sound, SoundCategory};
