@@ -1,0 +1,10 @@
+[package]
+name = "scaffolding-pictures"
+description = "Picture maps for Scaffolding: custom images, walls of maps, live maps and images from URLs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scaffolding-core = { workspace = true, features = ["images"] }
+log.workspace = true

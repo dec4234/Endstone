@@ -19,7 +19,7 @@ license = "MIT"
 # The features of the core engine, and the bundled plugins that are on by default.
 default = ["velocity", "timings", "debug"]
 # All features, for development and for the examples.
-full = ["velocity", "rcon", "timings", "images", "debug", "admin", "online", "skins", "daylight", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
+full = ["velocity", "rcon", "timings", "images", "debug", "admin", "online", "skins", "daylight", "pictures", "vanilla", "world-generation", "mobs", "blocks", "pvp"]
 
 # Core engine features (`scaffolding-core`).
 # Velocity modern forwarding (`ForwardingMode::Velocity`). Without it, the server refuses each
@@ -47,6 +47,9 @@ online = ["dep:scaffolding-online"]
 skins = ["dep:scaffolding-skins"]
 # `scaffolding::daylight`: a daylight cycle with a day length and a night length that you set.
 daylight = ["dep:scaffolding-daylight"]
+# `scaffolding::pictures`: `/picture`, maps with custom images, walls of maps, live maps and
+# images from URLs. It turns on `images`.
+pictures = ["dep:scaffolding-pictures", "images"]
 
 # Vanilla mechanics (`scaffolding::vanilla`): the vanilla folder layout, Anvil storage, player
 # data, survival, death and respawn. The features below add more vanilla parts.
@@ -68,6 +71,7 @@ scaffolding-admin = { workspace = true, optional = true }
 scaffolding-online = { workspace = true, optional = true }
 scaffolding-skins = { workspace = true, optional = true }
 scaffolding-daylight = { workspace = true, optional = true }
+scaffolding-pictures = { workspace = true, optional = true }
 scaffolding-vanilla = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -91,6 +95,7 @@ scaffolding-admin = { path = "crates/scaffolding-admin" }
 scaffolding-online = { path = "crates/scaffolding-online" }
 scaffolding-skins = { path = "crates/scaffolding-skins" }
 scaffolding-daylight = { path = "crates/scaffolding-daylight" }
+scaffolding-pictures = { path = "crates/scaffolding-pictures" }
 scaffolding-example-tools = { path = "tools/example-tools" }
 # Use the GitHub version of sandstone. Cargo.lock pins the commit; run `cargo update -p sandstone` to move it.
 sandstone = { git = "https://github.com/dec4234/sandstone" }

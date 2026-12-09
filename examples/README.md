@@ -8,7 +8,7 @@ Run from the workspace root and connect with a supported Minecraft Java Edition 
 cargo run --example hello_world
 ```
 
-The `vanilla`, `world_generation` and `server_plugins` examples use optional crate features. Run them with `--features full`:
+The `vanilla`, `world_generation`, `server_plugins` and `wild` examples use optional crate features. Run them with `--features full`:
 
 ```sh
 cargo run --release --features full --example vanilla
@@ -24,6 +24,7 @@ cargo run --release --features full --example vanilla
 | [vanilla](vanilla.rs) | Open a vanilla-style world with persistent data and vanilla commands. Operators can use `/pregen <radius>` to persist a square of chunks. |
 | [server_plugins](server_plugins.rs) | Add administration commands and player and NPC skins. |
 | [world_generation](world_generation.rs) | Explore the vanilla Overworld (terrain, caves, ores, snow and ice, and the world spawn), a flat Nether, and the End with its features from one world seed. |
+| [wild](wild.rs) | Try features that vanilla does not have in a superflat world, such as `/picture` for maps with custom images and images from URLs. |
 | [player_ui](player_ui.rs) | Show a sidebar, a boss bar countdown, titles, the tab list, teams, sounds, particles, holograms and a dialog form. |
 
 See the [testbeds](../tools/testbeds/README.md) for manual scenarios and headless clients.

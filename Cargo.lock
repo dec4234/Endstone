@@ -1813,6 +1813,7 @@ dependencies = [
  "scaffolding-debug",
  "scaffolding-example-tools",
  "scaffolding-online",
+ "scaffolding-pictures",
  "scaffolding-skins",
  "scaffolding-vanilla",
  "simple_logger",
@@ -1885,6 +1886,14 @@ dependencies = [
  "log",
  "scaffolding-core",
  "uuid",
+]
+
+[[package]]
+name = "scaffolding-pictures"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "scaffolding-core",
 ]
 
 [[package]]
